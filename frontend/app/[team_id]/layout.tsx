@@ -17,7 +17,7 @@ import {
   Database,
   Box,
   Server,
-  Shield,
+  // Shield, // TEMP: Guardrails hidden
   Infinity,
   ShieldCheck,
   Settings,
@@ -157,7 +157,8 @@ const toolsItems = [
 
 const workflowItems = [
   { name: "CI / CD", path: "ci_cd", icon: Link2 },
-  { name: "Guardrails", path: "guardrails", icon: Shield },
+  // TEMP: Guardrails removed from sidebar — restore when ready
+  // { name: "Guardrails", path: "guardrails", icon: Shield },
 ];
 
 function UserFooter() {

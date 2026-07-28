@@ -148,7 +148,7 @@ export default function TeamPage() {
   } satisfies ChartConfig;
 
   const integrationsChartConfig = {
-    Guardrails: { label: "Guardrails", color: "#dc2626" }, // red-600 for stroke + gradient
+    // TEMP: Guardrails series hidden
     cicd: { label: "CI/CD", color: BLUE_SHADES.blue6 },
   } satisfies ChartConfig;
 
@@ -807,31 +807,19 @@ export default function TeamPage() {
             </div>
             Your Team's Integrations
           </h2>
-          <p className="text-sm text-muted-foreground mb-4 mt-1">Guardrails and CI/CD integrations created by date</p>
+          <p className="text-sm text-muted-foreground mb-4 mt-1">CI/CD integrations created by date</p>
           <div className="min-h-[220px] mt-9">
             {(() => {
-              const guardrailsByDate = aggregateByDate(
-                dashboard.guardrails_integrations_created_at_data ?? []
-              );
+              // TEMP: Guardrails series hidden
               const cicdByDate = aggregateByDate(
                 dashboard.cicd_integrations_created_at_data ?? []
               );
-              const allDates = new Set([
-                ...guardrailsByDate.map((d) => d.date),
-                ...cicdByDate.map((d) => d.date),
-              ]);
-              const integrationsBarData = Array.from(allDates)
-                .sort()
-                .map((date) => {
-                  const g = guardrailsByDate.find((x) => x.date === date)?.count ?? 0;
-                  const c = cicdByDate.find((x) => x.date === date)?.count ?? 0;
-                  return {
-                    label: formatDateLabel(date),
-                    Guardrails: g,
-                    cicd: c,
-                    total: g + c,
-                  };
-                })
+              const integrationsBarData = cicdByDate
+                .map((d) => ({
+                  label: formatDateLabel(d.date),
+                  cicd: d.count,
+                  total: d.count,
+                }))
                 .filter((d) => d.total > 0);
               if (integrationsBarData.length === 0) {
                 return (
@@ -847,11 +835,6 @@ export default function TeamPage() {
                 >
                   <AreaChart data={integrationsBarData} margin={{ bottom: 28 }}>
                     <defs>
-                      <linearGradient id="fillIntegrationsGuardrails" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#f87171" stopOpacity={0.9} />
-                        <stop offset="50%" stopColor="#dc2626" stopOpacity={0.5} />
-                        <stop offset="100%" stopColor="#991b1b" stopOpacity={0.15} />
-                      </linearGradient>
                       <linearGradient id="fillIntegrationsCicd" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="5%" stopColor="var(--color-cicd)" stopOpacity={0.8} />
                         <stop offset="95%" stopColor="var(--color-cicd)" stopOpacity={0.1} />
@@ -870,13 +853,6 @@ export default function TeamPage() {
                     <ChartTooltip
                       cursor={false}
                       content={<ChartTooltipContent indicator="dot" />}
-                    />
-                    <Area
-                      dataKey="Guardrails"
-                      type="monotone"
-                      fill="url(#fillIntegrationsGuardrails)"
-                      stroke="var(--color-Guardrails)"
-                      strokeWidth={2}
                     />
                     <Area
                       dataKey="cicd"
