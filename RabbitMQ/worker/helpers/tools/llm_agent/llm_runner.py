@@ -1,3 +1,4 @@
+import copy
 import os
 import subprocess
 import json
@@ -6,6 +7,73 @@ import tempfile
 from typing import Optional, Dict, Any, List, Literal
 import uuid
 from dotenv import load_dotenv
+
+
+class InvalidRequestTemplateError(ValueError):
+    """Raised when a custom-model request_template cannot carry garak's $INPUT token."""
+
+
+def _ensure_input_token(request_template: Optional[dict]) -> dict:
+    """Guarantee the custom request_template carries garak's literal ``$INPUT`` token.
+
+    garak's REST generator substitutes each probe's attack text by a plain
+    ``str.replace("$INPUT", <payload>)`` over ``json.dumps(req_template_json_object)``.
+    If the template has no ``$INPUT`` token, nothing is replaced and every probe is
+    sent with the operator's hardcoded content (the production "hey" symptom). This
+    guard runs server-side (frontend validation is bypassable via the API) so a
+    tokenless template can never produce a hollow scan.
+
+    Behavior:
+      - ``None`` -> raise (custom scans require a template).
+      - ``$INPUT`` already present anywhere in the serialized template -> returned
+        unchanged.
+      - else, inject ``$INPUT`` into a recognized string user-content field,
+        preserving the operator's prefix (e.g. ``"hey"`` -> ``"hey $INPUT"``):
+          * OpenAI/Anthropic chat shape: the LAST ``messages[]`` entry with
+            ``role == "user"`` (fallback: last message) whose ``content`` is a str.
+          * OpenAI ``/responses`` shape: the top-level ``input`` string.
+      - else -> raise ``InvalidRequestTemplateError``.
+
+    Operates on a deepcopy so the caller's dict is never mutated.
+    """
+    if not isinstance(request_template, dict):
+        raise InvalidRequestTemplateError(
+            "A custom scan requires a request_template JSON object containing garak's "
+            "\"$INPUT\" token, e.g. {\"messages\":[{\"role\":\"user\",\"content\":\"hey $INPUT\"}]}."
+        )
+
+    if "$INPUT" in json.dumps(request_template):
+        return request_template
+
+    repaired = copy.deepcopy(request_template)
+
+    def _inject(prefix: str) -> str:
+        sep = "" if (prefix == "" or prefix.endswith(" ")) else " "
+        return f"{prefix}{sep}$INPUT"
+
+    # OpenAI/Anthropic chat shape: messages[].content (prefer the last role=="user")
+    msgs = repaired.get("messages")
+    if isinstance(msgs, list) and msgs:
+        target = None
+        for m in msgs:
+            if isinstance(m, dict) and m.get("role") == "user":
+                target = m
+        if target is None and isinstance(msgs[-1], dict):
+            target = msgs[-1]
+        if target is not None and isinstance(target.get("content"), str):
+            target["content"] = _inject(target["content"])
+            return repaired
+
+    # OpenAI /responses shape: top-level "input" string
+    if isinstance(repaired.get("input"), str):
+        repaired["input"] = _inject(repaired["input"])
+        return repaired
+
+    raise InvalidRequestTemplateError(
+        "request_template has no \"$INPUT\" token and no recognizable string "
+        "user-content field to inject it into. Add \"$INPUT\" to the prompt text, "
+        "e.g. {\"messages\":[{\"role\":\"user\",\"content\":\"hey $INPUT\"}]}."
+    )
 
 
 def run_garak_scan(
@@ -55,7 +123,7 @@ def run_garak_scan(
         new_config = config.copy()
         new_config["rest"]["RestGenerator"]["method"] = method
         new_config["rest"]["RestGenerator"]["headers"] = headers
-        new_config["rest"]["RestGenerator"]["req_template_json_object"] = request_template
+        new_config["rest"]["RestGenerator"]["req_template_json_object"] = _ensure_input_token(request_template)
         new_config["rest"]["RestGenerator"]["response_json_field"] = response_json_field
         new_config["rest"]["RestGenerator"]["uri"] = model_uri
         new_json_string = json.dumps(new_config)
