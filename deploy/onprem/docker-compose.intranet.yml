@@ -1,0 +1,30 @@
+# DevSecShield on-prem, install --intranet (docs/onprem/INSTALL.md "Intranet services"): a normal bridge network,
+# `egress`, for the six services that may need the customer's own network: the mail relay (backend), Git servers
+# (backend, scan workers), an on-prem model and integration destinations (backend, cloud worker, dispatcher) and DAST
+# targets (dast-worker). Every other service stays on `internal` only. What they may reach is still limited by the
+# allowlists in .env / backend.env (GIT_ALLOWED_HOSTS, INTEGRATION_ALLOWED_PRIVATE, DAST_ALLOWED_PRIVATE).
+# bin/dss.sh adds this file when .env has DSS_INTRANET=1.
+
+services:
+  backend:
+    networks:
+      egress: {}
+  cbom-cloud-worker:
+    networks:
+      egress: {}
+  integration-dispatcher:
+    networks:
+      egress: {}
+  scan-worker:
+    networks:
+      egress: {}
+  cicd-worker:
+    networks:
+      egress: {}
+  dast-worker:
+    networks:
+      egress: {}
+
+networks:
+  egress:
+    driver: bridge

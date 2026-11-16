@@ -55,6 +55,14 @@ deploy/staging/releases/
 deploy/staging/node-artifacts/
 # Scan-node release archives (scripts/release/scan_node_image.sh)
 dist/scan-node/
+# On-prem kit: bundles (scripts/onprem/build-bundle.sh --out) and an install's generated files (install.sh --dir);
+# neither ever belongs in the repository
+/dist/onprem/
+deploy/onprem/.env
+deploy/onprem/backend.env
+deploy/onprem/tls/
+deploy/onprem/backups/
+deploy/onprem/state/
 
 # Cursor debug-mode traces (they recorded credential fragments once)
 .cursor/debug-*.log

@@ -1,0 +1,12 @@
+# Infrastructure images of the on-prem bundle. scripts/onprem/build-bundle.sh pulls each by its digest (never by tag)
+# and retags it <image prefix>/<name>:<upstream tag>-<bundle version>.
+# One line per image: <name> <upstream ref>@sha256:<index digest>
+# To update one, read the new index digest (the "Digest:" line) with
+#   docker buildx imagetools inspect <upstream ref>
+# and change the tag and the digest together.
+# postgres: the ci.yml pin; mailpit: the deploy/local pin.
+postgres postgres:15-alpine@sha256:aae6554de426ae1990f1a939ff183a0299146cf7142a6f4c379c3357af9cc2d8
+mongo mongo:8.0.6@sha256:ab6556e6d71d9773dd74002db924dc637abb49d079d6ef945982af3078fdf22c
+rabbitmq rabbitmq:4.1-management-alpine@sha256:42c6214e0e2093caa2484718faacb733631cc9ddc869b3298397613237dbea4a
+nginx nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+mailpit axllent/mailpit:v1.33.1@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce

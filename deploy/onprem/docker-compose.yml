@@ -1,0 +1,567 @@
+# DevSecShield on-prem: the whole platform on one host, with no route out (docs/onprem/INSTALL.md).
+#
+# install.sh puts this file in the install directory next to .env and backend.env (both generated, mode 600) and
+# starts it; bin/dss.sh compose ... runs compose for that install. Nothing here is a secret.
+#
+# Exposure: every application service is on `internal` only (internal: true: no route off the host, no DNS for outside
+# names). nginx alone is also on `edge` (a bridge with IP masquerade off: it publishes the TLS ports and cannot open
+# outbound connections) because Docker does not publish ports from an internal-only network. The backend trusts
+# X-Forwarded-For only from nginx's fixed address (FORWARDED_ALLOW_IPS = DSS_PROXY_IP).
+# docker-compose.intranet.yml (install --intranet) adds a normal network to the six services that may need the
+# customer's mail relay, Git server, model or integrations.
+#
+# Images: ${DSS_IMAGE_*} are <tag>@sha256:<digest> (containerd image store) from the bundle, never pulled
+# (pull_policy: never). Limits: <SERVICE>_MEM_LIMIT / _CPUS in .env (defaults below).
+# Env files: .env       compose interpolation and the shared values of every application container;
+#            backend.env secrets only the backend-image containers read (JWT, encryption key, mail).
+
+name: ${COMPOSE_PROJECT_NAME:-devsecshield}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+# Offline defaults of the backend-image containers (docs/onprem/INSTALL.md "Air gap"); the values come from .env.
+x-backend-env: &backend-env
+  DSS_SBOM_REGISTRY: ${DSS_SBOM_REGISTRY:-0}
+  CBOM_CT_DISCOVERY: ${CBOM_CT_DISCOVERY:-0}
+  UV_NO_SYNC: ${UV_NO_SYNC:-1}
+  UV_OFFLINE: ${UV_OFFLINE:-1}
+
+# Offline defaults of the scan workers: no database or app update checks, no telemetry, no model hub, no uv resolve.
+x-worker-env: &worker-env
+  GRYPE_DB_AUTO_UPDATE: ${GRYPE_DB_AUTO_UPDATE:-false}
+  GRYPE_DB_VALIDATE_AGE: ${GRYPE_DB_VALIDATE_AGE:-false}
+  GRYPE_CHECK_FOR_APP_UPDATE: ${GRYPE_CHECK_FOR_APP_UPDATE:-false}
+  SYFT_CHECK_FOR_APP_UPDATE: ${SYFT_CHECK_FOR_APP_UPDATE:-false}
+  SEMGREP_SEND_METRICS: ${SEMGREP_SEND_METRICS:-off}
+  SEMGREP_ENABLE_VERSION_CHECK: ${SEMGREP_ENABLE_VERSION_CHECK:-0}
+  ANONYMIZED_TELEMETRY: ${ANONYMIZED_TELEMETRY:-False}
+  HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-1}
+  HF_HUB_DISABLE_TELEMETRY: ${HF_HUB_DISABLE_TELEMETRY:-1}
+  TRANSFORMERS_OFFLINE: ${TRANSFORMERS_OFFLINE:-1}
+  LANGCHAIN_TRACING_V2: ${LANGCHAIN_TRACING_V2:-false}
+  LANGSMITH_TRACING: ${LANGSMITH_TRACING:-false}
+  DO_NOT_TRACK: ${DO_NOT_TRACK:-1}
+  UV_NO_SYNC: ${UV_NO_SYNC:-1}
+  UV_OFFLINE: ${UV_OFFLINE:-1}
+
+x-backend-service: &backend-service
+  image: ${DSS_IMAGE_BACKEND:?run install.sh}
+  pull_policy: never
+  env_file: [.env, backend.env]
+  logging: *logging
+  security_opt: [no-new-privileges:true]
+  networks:
+    internal: {}
+  volumes:
+    # rbi_posture / cert-in rollups resolve at /aibom/config; the backend image does not contain them.
+    - ./aibom-config-overlay:/aibom/config:ro
+
+# A loop service proves it is alive by touching a heartbeat file after every iteration (backend/workers/heartbeat.py).
+x-heartbeat: &heartbeat
+  DSS_HEARTBEAT_DIR: /run/dss-heartbeat
+
+services:
+  postgres:
+    image: ${DSS_IMAGE_POSTGRES:?run install.sh}
+    pull_policy: never
+    restart: unless-stopped
+    logging: *logging
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${POSTGRES_MEM_LIMIT:-2g}
+    cpus: ${POSTGRES_CPUS:-2}
+    environment:
+      POSTGRES_USER: ${PG_USER:?run install.sh}
+      POSTGRES_PASSWORD: ${PG_USER_PASS:?run install.sh}
+      POSTGRES_DB: ${PG_DB:?run install.sh}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      internal: {}
+    healthcheck:
+      # -h 127.0.0.1: TCP, so it passes only once the real server (not the init-time socket server) is up.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  mongo:
+    image: ${DSS_IMAGE_MONGO:?run install.sh}
+    pull_policy: never
+    restart: unless-stopped
+    logging: *logging
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${MONGO_MEM_LIMIT:-2g}
+    cpus: ${MONGO_CPUS:-1}
+    command: ["--wiredTigerCacheSizeGB", "${MONGO_WT_CACHE_GB:-1}"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?run install.sh}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?run install.sh}
+    volumes:
+      - mongodata:/data/db
+      - mongoconfig:/data/configdb
+    networks:
+      internal: {}
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--norc", "--eval", "quit(db.adminCommand({ping: 1}).ok === 1 ? 0 : 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
+
+  rabbitmq:
+    image: ${DSS_IMAGE_RABBITMQ:?run install.sh}
+    pull_policy: never
+    restart: unless-stopped
+    logging: *logging
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${RABBITMQ_MEM_LIMIT:-1g}
+    cpus: ${RABBITMQ_CPUS:-1}
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBIT_ADMIN_USERNAME:?run install.sh}
+      RABBITMQ_DEFAULT_PASS: ${RABBIT_ADMIN_PASSWORD:?run install.sh}
+    volumes:
+      - rabbitmq:/var/lib/rabbitmq
+    networks:
+      internal: {}
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 18
+      start_period: 20s
+
+  # S3 for scan uploads and reports (deploy/local/minio, built from the MinIO source). Its root credentials are the
+  # AWS_* of .env, read inside the container (never compose interpolation: a key exported in a shell must not win).
+  minio:
+    image: ${DSS_IMAGE_MINIO:?run install.sh}
+    pull_policy: never
+    restart: unless-stopped
+    logging: *logging
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${MINIO_MEM_LIMIT:-1g}
+    cpus: ${MINIO_CPUS:-1}
+    env_file: [.env]
+    environment:
+      MINIO_UPDATE: "off"  # no update check against dl.min.io at start
+    entrypoint: ["/bin/sh", "-c", "MINIO_ROOT_USER=\"$$AWS_ACCESS_KEY_ID\" MINIO_ROOT_PASSWORD=\"$$AWS_SECRET_ACCESS_KEY\" exec minio server /data"]
+    volumes:
+      - miniodata:/data
+    networks:
+      internal: {}
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /minio/health/live HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # One-shot: the bucket devsecshield-storage. Everything that uses the database or S3 waits for it.
+  minio-init:
+    <<: *backend-service
+    restart: "no"
+    mem_limit: ${MINIO_INIT_MEM_LIMIT:-512m}
+    cpus: ${MINIO_INIT_CPUS:-0.5}
+    environment:
+      <<: *backend-env
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/backend/.venv/bin/python", "-c"]
+    command:
+      - |
+        import os, boto3
+        s3 = boto3.client("s3", endpoint_url=os.environ["AWS_ENDPOINT_URL_S3"], region_name=os.environ["AWS_DEFAULT_REGION"])
+        if "devsecshield-storage" not in [b["Name"] for b in s3.list_buckets().get("Buckets", [])]:
+            s3.create_bucket(Bucket="devsecshield-storage")
+        print("bucket devsecshield-storage ready")
+
+  # Mail catcher for sign-in codes, invitations and set-password links (profile "mailpit": on unless install was given
+  # an SMTP relay). Internal only, never published: bin/dss.sh mail <address> prints the newest message to it.
+  mailpit:
+    image: ${DSS_IMAGE_MAILPIT:?run install.sh}
+    profiles: ["mailpit"]
+    pull_policy: never
+    restart: unless-stopped
+    logging: *logging
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${MAILPIT_MEM_LIMIT:-256m}
+    cpus: ${MAILPIT_CPUS:-0.5}
+    environment:
+      MP_DISABLE_VERSION_CHECK: "true"  # no release lookup on api.github.com
+      MP_MAX_MESSAGES: "5000"
+      MP_SMTP_DISABLE_RDNS: "true"
+    networks:
+      internal: {}
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # One-shot: alembic upgrade head (the image entrypoint; env.py holds a Postgres advisory lock), then exits 0.
+  migrate:
+    <<: *backend-service
+    restart: "no"
+    mem_limit: ${MIGRATE_MEM_LIMIT:-2g}
+    cpus: ${MIGRATE_CPUS:-1}
+    environment:
+      <<: *backend-env
+      SKIP_ALEMBIC: "0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+    command: ["true"]
+
+  backend:
+    <<: *backend-service
+    restart: unless-stopped
+    mem_limit: ${BACKEND_MEM_LIMIT:-4g}
+    cpus: ${BACKEND_CPUS:-2}
+    environment:
+      <<: *backend-env
+      SKIP_ALEMBIC: "1"
+      FORWARDED_ALLOW_IPS: ${DSS_PROXY_IP:?run install.sh}
+      # Scan node downloads (Add scan node: image file, Helm chart, OVA/AMI build kits) of this bundle.
+      CBOM_NODE_ARTIFACT_DIR: /node-artifacts
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+        required: false  # only with the mailpit profile
+    command: ["uv", "run", "gunicorn", "main:app", "-k", "uvicorn.workers.UvicornWorker",
+              "--workers", "${BACKEND_WORKERS:-4}", "--bind", "0.0.0.0:8080", "--timeout", "300",
+              "--graceful-timeout", "30", "--keep-alive", "5"]
+    volumes:
+      - backend-data:/backend/data
+      - ./aibom-config-overlay:/aibom/config:ro
+      - ./node-artifacts:/node-artifacts:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      retries: 30
+      start_period: 60s
+
+  # CBOM sources without a node (cloud accounts, identity-provider metadata) and the expired-job reaper. The
+  # scheduler, repository scheduler and integration dispatcher run as their own services below (threads off here).
+  cbom-cloud-worker:
+    <<: *backend-service
+    restart: unless-stopped
+    mem_limit: ${CBOM_CLOUD_WORKER_MEM_LIMIT:-2g}
+    cpus: ${CBOM_CLOUD_WORKER_CPUS:-1}
+    # SIGTERM: claims stop, running jobs get CBOM_CLOUD_SHUTDOWN_GRACE_S, then give their lease back to the queue
+    stop_grace_period: 60s
+    environment:
+      <<: [*backend-env, *heartbeat]
+      SKIP_ALEMBIC: "1"
+      CBOM_SCHEDULER: "0"
+      REPO_SCHEDULER: "0"
+      INTEGRATION_DISPATCHER: "0"
+    tmpfs: [/run/dss-heartbeat]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    command: ["uv", "run", "python", "-m", "backend.workers.cbom_cloud_worker"]
+    healthcheck:
+      test: ["CMD", "/backend/.venv/bin/python", "-m", "backend.workers.heartbeat", "check", "cbom-cloud-worker", "--max-age", "120"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+  cbom-scheduler:
+    <<: *backend-service
+    restart: unless-stopped
+    mem_limit: ${CBOM_SCHEDULER_MEM_LIMIT:-1g}
+    cpus: ${CBOM_SCHEDULER_CPUS:-0.5}
+    environment:
+      <<: [*backend-env, *heartbeat]
+      SKIP_ALEMBIC: "1"
+    tmpfs: [/run/dss-heartbeat]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    command: ["uv", "run", "python", "-m", "backend.workers.cbom_scheduler"]
+    healthcheck:
+      test: ["CMD", "/backend/.venv/bin/python", "-m", "backend.workers.heartbeat", "check", "cbom-scheduler", "--max-age", "180"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+  repo-scheduler:
+    <<: *backend-service
+    restart: unless-stopped
+    mem_limit: ${REPO_SCHEDULER_MEM_LIMIT:-1g}
+    cpus: ${REPO_SCHEDULER_CPUS:-0.5}
+    environment:
+      <<: [*backend-env, *heartbeat]
+      SKIP_ALEMBIC: "1"
+    tmpfs: [/run/dss-heartbeat]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+    command: ["uv", "run", "python", "-m", "backend.workers.repo_scheduler"]
+    healthcheck:
+      # the dispatch loop (every 5 s); the discovery-sync loop beats repo-sync
+      test: ["CMD", "/backend/.venv/bin/python", "-m", "backend.workers.heartbeat", "check", "repo-queue", "--max-age", "120"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+  integration-dispatcher:
+    <<: *backend-service
+    restart: unless-stopped
+    mem_limit: ${INTEGRATION_DISPATCHER_MEM_LIMIT:-512m}
+    cpus: ${INTEGRATION_DISPATCHER_CPUS:-0.5}
+    environment:
+      <<: [*backend-env, *heartbeat]
+      SKIP_ALEMBIC: "1"
+    tmpfs: [/run/dss-heartbeat]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    command: ["uv", "run", "python", "-m", "backend.workers.integration_dispatcher"]
+    healthcheck:
+      test: ["CMD", "/backend/.venv/bin/python", "-m", "backend.workers.heartbeat", "check", "integration-dispatcher", "--max-age", "120"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+  dast-scheduler:
+    <<: *backend-service
+    restart: unless-stopped
+    mem_limit: ${DAST_SCHEDULER_MEM_LIMIT:-512m}
+    cpus: ${DAST_SCHEDULER_CPUS:-0.5}
+    environment:
+      <<: [*backend-env, *heartbeat]
+      SKIP_ALEMBIC: "1"
+    tmpfs: [/run/dss-heartbeat]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+    command: ["uv", "run", "python", "-m", "backend.utilities.dast.beat"]
+    healthcheck:
+      test: ["CMD", "/backend/.venv/bin/python", "-m", "backend.workers.heartbeat", "check", "dast-scheduler", "--max-age", "300"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+  # Celery workers. Health: `celery inspect ping` of this container's own node; the broker URL is assembled by the
+  # health check's shell from the container's environment, so no password is ever in a command line.
+  scan-worker:
+    image: ${DSS_IMAGE_SCAN_WORKER:?run install.sh}
+    pull_policy: never
+    restart: unless-stopped
+    logging: *logging
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${SCAN_WORKER_MEM_LIMIT:-8g}
+    cpus: ${SCAN_WORKER_CPUS:-4}
+    pids_limit: ${SCAN_WORKER_PIDS_LIMIT:-2048}
+    env_file: [.env]
+    environment:
+      <<: *worker-env
+      IS_DOCKER_CONTAINER: "True"
+      GRYPE_DB_CACHE_DIR: /var/cache/grype
+    volumes:
+      - grype-db:/var/cache/grype
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    command: ["uv", "run", "celery", "-A", "scan_worker", "worker", "-P", "threads", "--loglevel=info",
+              "-Q", "scan_worker_queue", "--concurrency", "${SCAN_WORKER_CONCURRENCY:-4}"]
+    networks:
+      internal: {}
+    healthcheck:
+      test: ["CMD-SHELL", "CELERY_BROKER_URL=\"amqp://$${RABBIT_ADMIN_USERNAME}:$${RABBIT_ADMIN_PASSWORD}@$${RABBITMQ_HOST}:$${RABBITMQ_PORT}\" exec /build/RabbitMQ/worker/.venv/bin/celery inspect ping -d \"celery@$${HOSTNAME}\" --timeout 10 >/dev/null"]
+      interval: 30s
+      timeout: 30s
+      retries: 3
+      start_period: 120s
+
+  cicd-worker:
+    image: ${DSS_IMAGE_SCAN_WORKER:?run install.sh}
+    pull_policy: never
+    restart: unless-stopped
+    logging: *logging
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${CICD_WORKER_MEM_LIMIT:-4g}
+    cpus: ${CICD_WORKER_CPUS:-2}
+    pids_limit: ${CICD_WORKER_PIDS_LIMIT:-2048}
+    env_file: [.env]
+    environment:
+      <<: *worker-env
+      IS_DOCKER_CONTAINER: "True"
+      GRYPE_DB_CACHE_DIR: /var/cache/grype
+    volumes:
+      - grype-db:/var/cache/grype
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    command: ["uv", "run", "celery", "-A", "scan_worker", "worker", "-P", "threads", "--loglevel=info",
+              "-Q", "cicd_worker_queue", "--concurrency", "2"]
+    networks:
+      internal: {}
+    healthcheck:
+      test: ["CMD-SHELL", "CELERY_BROKER_URL=\"amqp://$${RABBIT_ADMIN_USERNAME}:$${RABBIT_ADMIN_PASSWORD}@$${RABBITMQ_HOST}:$${RABBITMQ_PORT}\" exec /build/RabbitMQ/worker/.venv/bin/celery inspect ping -d \"celery@$${HOSTNAME}\" --timeout 10 >/dev/null"]
+      interval: 30s
+      timeout: 30s
+      retries: 3
+      start_period: 120s
+
+  dast-worker:
+    image: ${DSS_IMAGE_DAST_WORKER:?run install.sh}
+    pull_policy: never
+    restart: unless-stopped
+    logging: *logging
+    security_opt: [no-new-privileges:true]
+    init: true
+    mem_limit: ${DAST_WORKER_MEM_LIMIT:-4g}
+    memswap_limit: ${DAST_WORKER_MEM_LIMIT:-4g}
+    cpus: ${DAST_WORKER_CPUS:-2}
+    pids_limit: ${DAST_WORKER_PIDS_LIMIT:-2048}
+    env_file: [.env]
+    environment:
+      <<: *worker-env
+      IS_DOCKER_CONTAINER: "True"
+      DAST_REAP_BROWSERS: "1"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    command: ["uv", "run", "celery", "-A", "dast_worker", "worker", "-P", "threads", "--concurrency=1", "--loglevel=info",
+              "-Q", "dast_worker_queue", "--time-limit=43200", "--soft-time-limit=41400"]
+    networks:
+      internal: {}
+    healthcheck:
+      test: ["CMD-SHELL", "CELERY_BROKER_URL=\"amqp://$${RABBIT_ADMIN_USERNAME}:$${RABBIT_ADMIN_PASSWORD}@$${RABBITMQ_HOST}:$${RABBITMQ_PORT}\" exec /app/.venv/bin/celery inspect ping -d \"celery@$${HOSTNAME}\" --timeout 10 >/dev/null"]
+      interval: 30s
+      timeout: 30s
+      retries: 3
+      start_period: 120s
+
+  # The browser calls the API at the URL inlined when the image was built (the bundle's --api-url).
+  frontend:
+    image: ${DSS_IMAGE_FRONTEND:?run install.sh}
+    pull_policy: never
+    restart: unless-stopped
+    logging: *logging
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${FRONTEND_MEM_LIMIT:-1g}
+    cpus: ${FRONTEND_CPUS:-1}
+    environment:
+      NEXT_TELEMETRY_DISABLED: "1"
+    networks:
+      internal: {}
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:3000/login', (r) => process.exit(r.statusCode < 500 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 10s
+      timeout: 6s
+      retries: 18
+      start_period: 20s
+
+  # TLS for FRONTEND_HOST -> frontend:3000 and API_HOST -> backend:8080 (nginx/40-dss-site.sh renders the site; no
+  # certificate, no start). Only the leaf key and the chain are mounted, one file each: never the CA key.
+  nginx:
+    image: ${DSS_IMAGE_NGINX:?run install.sh}
+    pull_policy: never
+    restart: unless-stopped
+    logging: *logging
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${NGINX_MEM_LIMIT:-256m}
+    cpus: ${NGINX_CPUS:-1}
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    environment:
+      FRONTEND_HOST: ${FRONTEND_HOST:?run install.sh}
+      API_HOST: ${API_HOST:?run install.sh}
+      HTTPS_PORT: ${HTTPS_PORT:-443}
+    ports:
+      - "${DSS_BIND:-0.0.0.0}:${HTTP_PORT:-80}:80"
+      - "${DSS_BIND:-0.0.0.0}:${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./nginx/40-dss-site.sh:/docker-entrypoint.d/40-dss-site.sh:ro
+      - ./nginx/https.conf.template:/etc/dss-nginx/https.conf.template:ro
+      - ./tls/fullchain.pem:/etc/nginx/certs/fullchain.pem:ro
+      - ./tls/privkey.pem:/etc/nginx/certs/privkey.pem:ro
+    networks:
+      internal:
+        ipv4_address: ${DSS_PROXY_IP:?run install.sh}
+      edge: {}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/nginx-health"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 5s
+
+volumes:
+  pgdata:
+  mongodata:
+  mongoconfig:
+  rabbitmq:
+  miniodata:
+  backend-data:
+  # Grype's vulnerability database, shared by scan-worker and cicd-worker. Offline: import one (INSTALL.md).
+  grype-db:
+
+networks:
+  # No route off the host, no DNS for outside names: the application services live here. Docker hands out addresses
+  # from the upper half only (ip_range), so nginx's fixed .10 is never given to a container that started before it.
+  internal:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${DSS_INTERNAL_SUBNET:-172.30.240.0/24}
+          ip_range: ${DSS_INTERNAL_IP_RANGE:-172.30.240.128/25}
+  # nginx's published ports. IP masquerade off: containers on it cannot reach outside addresses.
+  edge:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+    ipam:
+      config:
+        - subnet: ${DSS_EDGE_SUBNET:-172.30.241.0/24}
