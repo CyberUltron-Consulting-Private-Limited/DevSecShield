@@ -2391,6 +2391,8 @@ export interface CBOMListResponse {
   runs_list_error?: boolean
 }
 
+/** What started a CBOM Sources run: Start a scan, a schedule, or a new asset (Scan new assets automatically). */
+export type CbomRunTrigger = "manual" | "schedule" | "new_asset"
 /** CB-38: one CBOM Sources run as a row of the CBOM Scans table (GET /{team_id}/cbom/scans `runs_list_data`). */
 export interface RunListRow {
   kind: "run"
@@ -2427,6 +2429,8 @@ export interface RunListRow {
   linked_scan_id: number | null
   /** the severity counts are those judged when the run collected the assets */
   counts_basis: "as_collected"
+  /** what started the run (absent on older backends) */
+  trigger?: CbomRunTrigger | null
 }
 
 export interface CBOMConversationResponse {
@@ -4847,6 +4851,8 @@ export interface CbomRun {
     jobs?: CbomJob[]
     job_counts?: Partial<Record<CbomJobStatus, number>>
     asset_count?: number
+    /** what started the run (absent on older backends) */
+    trigger?: CbomRunTrigger | null
     // CB-19 PR-2: the grade model and inputs recorded at Start; inputs_changed when the team's Mosca differs now
     grades?: {
         model_version: string | null

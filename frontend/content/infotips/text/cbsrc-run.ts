@@ -79,11 +79,11 @@ const TEXT = {
     why: "Comparing runs shows what changed: new weak keys, fixed ones, expired certificates.",
     example: "Run #42 · Done · 9 done · 1,284 assets · 12.40 charged / 1.00 refunded.",
   },
-  // src: frontend/components/cbom/sources/ReviewRunTab.tsx:449 — run number
+  // src: frontend/components/cbom/sources/ReviewRunTab.tsx:459,473-476, frontend/components/cbom/sources/runTrigger.ts:8-20 — run number and what started it
   "cbsrc.rr.col.run": {
-    what: "The run's number, unique within ZeroShield.",
-    why: "Reports and exports name the run by this number.",
-    example: "#42, the run started on 13 Nov.",
+    what: "The run's number, unique within ZeroShield, and what started it: a Scheduled badge for a scheduled run, a New asset badge for a run started by Scan new assets automatically, and no badge for a run started by hand.",
+    why: "Reports and exports name the run by this number, and the badge tells you which runs nobody started by hand.",
+    example: "#52 New asset, started after a CMDB import added web-07.bank.local.",
   },
   // src: frontend/components/cbom/sources/ReviewRunTab.tsx:450 — when the run was created
   "cbsrc.rr.col.started": {
@@ -177,6 +177,73 @@ const TEXT = {
     what: "What the next run's quantum risk grades use, recorded when you start it: the team's Mosca X, Y and Z, each source's own data lifetime (its X), and the evidence Q0 gaps. Later changes apply to new runs only.",
     why: "Without X, Y and Z, quantum-vulnerable assets grade as Unknown, and the record lets an old run's grade be explained later.",
     example: "X 10, Y 3, Z 12; Core banking DB keeps data 25 y; 2 Q0 gaps.",
+  },
+  // ────────────────────────────────────────────────────────────── CBOM Sources: Review & Run, Scan new assets automatically (components/cbom/sources/NewAssetPolicyCard.tsx)
+  // src: frontend/components/cbom/sources/NewAssetPolicyCard.tsx:159-160, backend/utilities/cbom_sources/new_assets.py:378,392 — one run of the whole source, for the owner, charged like Start a scan
+  "cbsrc.rr.newasset.card": {
+    what: "When a new asset of a kind you switch on is found, ZeroShield starts a run of that asset's whole source by itself. The run belongs to the person who turned this on, is charged like Start a scan, and the window and daily limits below apply.",
+    why: "New hosts and sources get a CBOM soon after they appear, instead of waiting for the next schedule or for someone to press Start.",
+    example: "A CMDB import adds web-07.bank.local: run #52 (New asset) starts within a minute and charges 0.2 credits.",
+  },
+  // src: frontend/components/cbom/sources/NewAssetPolicyCard.tsx:112-117, backend/utilities/cbom_sources/new_assets.py:579-583 — the master switch; off by default
+  "cbsrc.rr.newasset.enabled": {
+    what: "Turns automatic runs for new assets on or off for the team. It is off until someone saves it on; turning it on ticks every kind this server offers, and Save keeps it. The first person to save it owns it.",
+    why: "Only the owner or a team admin can change it later, and its runs are started in the owner's name.",
+    example: "On, with CMDB imports and host agents ticked.",
+  },
+  // src: frontend/components/cbom/sources/NewAssetPolicyCard.tsx:33,121-129, backend/utilities/cbom_sources/new_assets.py:101-113 — a fleet host, once it is in a managed source
+  "cbsrc.rr.newasset.kind.inventory_host": {
+    what: "A host added to the fleet inventory (CSV or JSON import, the API, or an AWS inventory sync). The run starts once the fleet has put the host in a managed source, and collects that whole source.",
+    why: "A managed source holds up to 100 hosts, so one new host can start a run of up to 20 credits; the daily credit limit caps it.",
+    example: "web-12 imported from a CSV joins managed source linux-batch-3, which is collected once.",
+  },
+  // src: frontend/components/cbom/sources/NewAssetPolicyCard.tsx:34,121-129, backend/utilities/cbom_sources/new_assets.py:162-173 — a source created by a CMDB import
+  "cbsrc.rr.newasset.kind.cmdb_source": {
+    what: "A source created by a CMDB import (a CSV file or a ServiceNow pull). The new source is the asset, and the run collects it.",
+    why: "Servers your CMDB adds get a CBOM without anyone opening this page.",
+    example: "A ServiceNow pull adds db-07.bank.local: one run of that source.",
+  },
+  // src: frontend/components/cbom/sources/NewAssetPolicyCard.tsx:35,121-129, backend/utilities/cbom_sources/new_assets.py:162-173 — the source of a newly enrolled host agent
+  "cbsrc.rr.newasset.kind.host_agent": {
+    what: "A host agent that enrolls for the first time (a single agent, or a pod of a Kubernetes agent pool on a new cluster node). The run collects that host's own source; enrolling the same host again starts nothing.",
+    why: "A host that joins the fleet through its agent is read at once, charged like one server.",
+    example: "A new node joins the cluster: its agent enrolls and one 0.2-credit run collects it.",
+  },
+  // src: frontend/components/cbom/sources/NewAssetPolicyCard.tsx:134-136, backend/utilities/cbom_sources/new_assets.py:57,180-183 — one automatic run per source per window
+  "cbsrc.rr.newasset.window": {
+    what: "At most one automatic run per source in this many minutes (15 by default, 5 to 1440). New assets of a source found inside the window wait, and one run covers all of them when it ends.",
+    why: "An import of 50 hosts into one source starts one run, not 50.",
+    example: "15: hosts added at 10:00 and 10:05 are collected by runs at 10:00 and 10:15.",
+  },
+  // src: frontend/components/cbom/sources/NewAssetPolicyCard.tsx:137-139, backend/utilities/cbom_sources/new_assets.py:58,71-73 — the daily run cap
+  "cbsrc.rr.newasset.run_cap": {
+    what: "The most automatic runs the team starts in one day, counted in the team's time zone (20 by default, 1 to 500). A run past the limit is skipped and listed with the reason.",
+    why: "Keeps a large import from starting runs all day.",
+    example: "20: the 21st automatic run today is skipped as daily limit reached.",
+  },
+  // src: frontend/components/cbom/sources/NewAssetPolicyCard.tsx:140-142, backend/utilities/cbom_sources/new_assets.py:59,392 — the daily credit cap, counted at Start
+  "cbsrc.rr.newasset.credit_cap": {
+    what: "The most credits automatic runs may charge in one day (50 by default). Credits count when a run starts; a refund for a failed job goes back to the team balance but not to today's limit. A run that would pass it is skipped and charges nothing.",
+    why: "Bounds what automatic runs can spend, whatever is imported.",
+    example: "50: with 48 used, a 4-credit run is skipped as daily credit limit.",
+  },
+  // src: frontend/components/cbom/sources/NewAssetPolicyCard.tsx:144-146, backend/utilities/cbom_sources/new_assets.py:71-78 — network ranges need the SOC agreement
+  "cbsrc.rr.newasset.soc": {
+    what: "Confirms your SOC has agreed the network ranges and scan windows for automatic runs, as Start a scan asks each time. It is kept with the policy, with who agreed and when.",
+    why: "Without it, an automatic run of a network range is skipped as SOC agreement missing.",
+    example: "Ticked by the network owner after the SOC signed off the ranges.",
+  },
+  // src: frontend/components/cbom/sources/NewAssetPolicyCard.tsx:165-169, backend/utilities/cbom_sources/new_assets.py:550-567 — today's use of the caps
+  "cbsrc.rr.newasset.today": {
+    what: "Automatic runs started and credits charged today against the two daily limits, in the team's time zone, and how many new assets are waiting for their run.",
+    why: "Shows how close the team is to the limits before runs start being skipped.",
+    example: "3 of 20 runs · 12.4 of 50 credits today (Asia/Kolkata).",
+  },
+  // src: frontend/components/cbom/sources/NewAssetPolicyCard.tsx:50-84, backend/utilities/cbom_sources/new_assets.py:520-547 — the last 10 decisions
+  "cbsrc.rr.newasset.recent": {
+    what: "The last 10 decisions: each automatic run started (with a link to its results), new assets a run of their source already covered, and skipped ones with the reason, such as too few credits or the never-scan list.",
+    why: "Tells you why a new asset was or was not collected, without reading the audit log.",
+    example: "Skipped · db-02 · Not enough credits: nothing was charged.",
   },
 } as const satisfies TipAreaText;
 

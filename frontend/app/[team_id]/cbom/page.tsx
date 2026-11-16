@@ -79,6 +79,7 @@ import { EstateCbomDownload } from "@/components/cbom/estate/EstateCbomDownload"
 import { isActiveStatus } from "@/components/cbom/results/statusBuckets";
 import { createOutageGate, listView } from "@/components/cbom/results/listErrors";
 import { cbomResultsListKey, cbomSourcesKeys } from "@/components/cbom/sources/keys";
+import { runTriggerBadge } from "@/components/cbom/sources/runTrigger";
 import { AgilityBaselineSection } from "@/components/cbom/grade/AgilityBaseline";
 import { CertHygieneSection } from "@/components/cbom/certificates/CertHygiene";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -1097,6 +1098,15 @@ export default function CBOMPage() {
                                     Sources run
                                   </Badge>
                                 )}
+                                {run && (() => {
+                                  // what started the run: "Scheduled" or "New asset" (nothing for a run started by hand)
+                                  const trigger = runTriggerBadge(run.run?.trigger);
+                                  return trigger ? (
+                                    <Badge variant="outline" className="mt-1 ml-1 text-[10px] py-0 border-violet-500/50 text-violet-600 dark:text-violet-400" data-testid={`cbom-result-run-trigger-${run.id}`}>
+                                      {trigger.label}
+                                    </Badge>
+                                  ) : null;
+                                })()}
                               </TableCell>
                               <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm">{row.created_at ? formatDate(row.created_at) : "—"}</TableCell>
                               <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm">{row.last_updated ? formatDate(row.last_updated) : "—"}</TableCell>

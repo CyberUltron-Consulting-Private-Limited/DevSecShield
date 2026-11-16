@@ -113,11 +113,11 @@ const TEXT = {
     example: "Create a CBOM scan of payments-api, then start a Sources run of the Mumbai servers.",
   },
   // ────────────────────────────────────────────────────────────── CBOM list: code scans and Sources runs in one table (CB-38 #117)
-  // src: frontend/app/[team_id]/cbom/page.tsx:1112-1136, backend/utilities/cbom_sources/run_list.py:1-6 — code scans and Sources runs in one table
+  // src: frontend/app/[team_id]/cbom/page.tsx:1086-1110, backend/utilities/cbom_sources/run_list.py:1-6 — code scans and Sources runs in one table; the trigger badge
   "cbom.table.title": {
-    what: "The scan's title, or for a CBOM Sources run \"Sources run #<id>\" with the names of its sources and a Sources run badge. Click it to open the results.",
-    why: "Code scans and infrastructure runs land in one list, so the badge tells them apart.",
-    example: "Sources run #42 · dc-mumbai-linux, aws-prod.",
+    what: "The scan's title, or for a CBOM Sources run \"Sources run #<id>\" with the names of its sources and a Sources run badge. A second badge says Scheduled or New asset when a schedule or Scan new assets automatically started the run. Click it to open the results.",
+    why: "Code scans and infrastructure runs land in one list, so the badges tell them apart and show which runs nobody started by hand.",
+    example: "Sources run #42 · dc-mumbai-linux, aws-prod · New asset.",
   },
   // src: frontend/app/[team_id]/cbom/page.tsx:142-152, contracts/cbom/status_buckets.json:1 — code-scan statuses; a run's queued, running, done, partial, failed, cancelled
   "cbom.table.status": {

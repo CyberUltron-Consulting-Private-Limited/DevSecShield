@@ -69,6 +69,8 @@ const EVENT_LABEL: Record<IntegrationEventKind, string> = {
   q0_closed: "Quantum risk Q0 gap closed",
   agility_asset_moved: "Crypto-agility: an asset's fix class changed",
   agility_system_changed: "Crypto-agility: a system's fix-class mix changed",
+  auto_new_asset: "Automatic run started for new assets",
+  auto_skipped: "Automatic run skipped",
 };
 
 const CA_FIELD: FieldDef = {

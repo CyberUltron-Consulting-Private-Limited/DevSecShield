@@ -30,6 +30,8 @@ import { runResultsHref } from "@/components/cbom/results/resultsHref";
 import { cbomSourcesKeys, invalidateRunViews, TERMINAL_RUN } from "./keys";
 import { skipText } from "@/components/cbom/results/RunJobsTable";
 import { CriticalityCard } from "./RunPosture";
+import NewAssetPolicyCard from "./NewAssetPolicyCard";
+import { runTriggerBadge } from "./runTrigger";
 import SchedulesCard from "./SchedulesCard";
 import { startRefusal } from "./startRefusal";
 import { SourceMetadataCard } from "./SourceMetadata";
@@ -152,6 +154,12 @@ function skipTab(item: CbomPlanItem): string | null {
   if (g === "evidence") return "evidence";
   if (g === "scan_node") return "scan-nodes";
   return null;
+}
+
+/** "Scheduled" or "New asset" beside the run number; nothing for a run started by hand. */
+function TriggerBadge({ trigger }: { trigger: string | null | undefined }) {
+  const badge = runTriggerBadge(trigger);
+  return badge ? <StatusBadge tone={badge.tone} className="ml-2">{badge.label}</StatusBadge> : null;
 }
 
 function jobSummary(counts: CbomRun["job_counts"]): string {
@@ -462,7 +470,10 @@ export default function ReviewRunTab({ teamId, onNavigate }: { teamId: number; o
                 <TableBody>
                   {runs.map((run) => (
                     <TableRow key={run.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800" data-testid={`review-run-${run.id}`}>
-                      <TableCell className="font-medium text-zinc-900 dark:text-white">#{run.id}</TableCell>
+                      <TableCell className="font-medium text-zinc-900 dark:text-white" data-testid={`review-run-id-${run.id}`}>
+                        #{run.id}
+                        <TriggerBadge trigger={run.trigger} />
+                      </TableCell>
                       <TableCell className="text-zinc-600 dark:text-zinc-400">{formatDateTime(run.created_at)}</TableCell>
                       <TableCell>
                         <RunStatusBadge status={run.status} />
@@ -525,6 +536,7 @@ export default function ReviewRunTab({ teamId, onNavigate }: { teamId: number; o
       )}
 
       <SchedulesCard teamId={teamId} />
+      <NewAssetPolicyCard teamId={teamId} />
 
       <ConfirmDialog
         open={!!cancelling}

@@ -172,6 +172,62 @@ export interface CbomSchedule {
 export type CbomScheduleWrite = Partial<Omit<CbomSchedule, "id" | "next_run_at" | "last_slot" | "last_run_id" |
   "last_status" | "last_message" | "row_version">> & { expected_version?: number }
 
+/** Scan new assets automatically: the kinds of new asset that can start a run (backend cbom_sources/new_assets.py). */
+export type CbomNewAssetKind = "inventory_host" | "cmdb_source" | "host_agent"
+
+export interface CbomNewAssetPolicy {
+  /** null (and row_version 0) while the team has never saved it: the values are the defaults */
+  id: number | null
+  enabled: boolean
+  kinds: CbomNewAssetKind[]
+  coalesce_minutes: number
+  daily_run_cap: number
+  /** credits */
+  daily_credit_cap: number
+  soc_ack: boolean
+  soc_ack_at: string | null
+  owner_user_id: number | null
+  updated_by_user_id: number | null
+  row_version: number
+  created_at: string | null
+  last_updated: string | null
+}
+
+export interface CbomNewAssetDecision {
+  status: "queued" | "covered" | "skipped"
+  run_id: number | null
+  source_id: number | null
+  source_name: string | null
+  /** a skip code (new_assets.SKIP_CODES) */
+  reason_code: string | null
+  reason: string | null
+  kinds: string[]
+  assets: string[]
+  count: number
+  decided_at: string
+}
+
+export interface CbomNewAssetPolicyView {
+  policy: CbomNewAssetPolicy
+  kinds: { key: CbomNewAssetKind; label: string; available: boolean; reason: string | null }[]
+  today: { day: string; timezone: string; runs: number; credits: number; daily_run_cap: number; daily_credit_cap: number }
+  pending: number
+  recent: CbomNewAssetDecision[]
+  viewer: { can_edit: boolean; is_admin: boolean }
+  limits: Record<"coalesce_minutes" | "daily_run_cap" | "daily_credit_cap", { min: number; max: number }>
+}
+
+/** The PUT body: a field left out keeps its value. */
+export interface CbomNewAssetPolicyWrite {
+  enabled?: boolean
+  kinds?: CbomNewAssetKind[]
+  coalesce_minutes?: number
+  daily_run_cap?: number
+  daily_credit_cap?: number
+  soc_ack?: boolean
+  expected_version?: number
+}
+
 export type CbomWaveStatus = "open" | "in_progress" | "done" | "accepted_risk"
 
 export interface CbomRemediationItem {
@@ -255,6 +311,14 @@ export async function deleteCbomSchedule(teamId: number, id: number): Promise<vo
   await api.delete(`${src(teamId)}/schedules/${id}`)
 }
 
+export async function getCbomNewAssetPolicy(teamId: number): Promise<CbomNewAssetPolicyView> {
+  return (await api.get(`${src(teamId)}/new-asset-policy`)).data
+}
+
+export async function putCbomNewAssetPolicy(teamId: number, body: CbomNewAssetPolicyWrite): Promise<CbomNewAssetPolicyView> {
+  return (await api.put(`${src(teamId)}/new-asset-policy`, body)).data
+}
+
 export async function getCbomRunRemediation(teamId: number, runId: number): Promise<CbomRemediation> {
   return (await api.get(`${src(teamId)}/runs/${runId}/remediation`)).data
 }
@@ -288,6 +352,7 @@ export const cbomOpsKeys = {
   heatmapCell: (teamId: number, runId: number, by: string, metric: string, row: string, column: string, page: number) =>
     ["cbom-sources", teamId, "run", runId, "heatmap-cell", by, metric, row, column, page] as const,
   schedules: (teamId: number) => ["cbom-sources", teamId, "schedules"] as const,
+  newAssetPolicy: (teamId: number) => ["cbom-sources", teamId, "new-asset-policy"] as const,
   runRemediation: (teamId: number, runId: number) => ["cbom-sources", teamId, "run", runId, "remediation"] as const,
   codeRemediation: (teamId: number, scanId: number) => ["cbom-sources", teamId, "code", scanId, "remediation"] as const,
   codeDiff: (teamId: number, scanId: number) => ["cbom-sources", teamId, "code", scanId, "diff"] as const,

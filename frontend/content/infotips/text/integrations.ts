@@ -349,9 +349,9 @@ const TEXT = {
     why: "Your receiver uses it to reject requests not sent by ZeroShield.",
     example: "A 43-character random value from Generate.",
   },
-  // src: frontend/components/integrations/IntegrationsPage.tsx:31-40,354, frontend/components/integrations/IntegrationsPage.tsx:351-364 — which events are sent
+  // src: frontend/components/integrations/IntegrationsPage.tsx:60-74,380, backend/utilities/integrations/events.py:40-41 — which events are sent
   "int.events": {
-    what: "Which events this destination receives: finding opened or resolved, asset added or removed, certificate renewed or expiring in 30 days, scheduled run skipped, run or code scan finished.",
+    what: "Which events this destination receives: finding opened or resolved, asset added or removed, certificate renewed or expiring in 30 days, scheduled run skipped, automatic run started for new assets or skipped, run or code scan finished.",
     why: "Send only what the destination acts on, to keep noise down.",
     example: "Finding opened and Certificate expiring for the SOC.",
   },
