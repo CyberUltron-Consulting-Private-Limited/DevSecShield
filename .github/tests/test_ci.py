@@ -161,6 +161,8 @@ class PathFilters(unittest.TestCase):
         "deploy/staging/docker-compose.yml": {"backend"},                    # test_staging_compose_minio
         "deploy/staging/nginx/http.conf.template": {"backend"},              # test_ratelimit
         "scripts/deploy/build_images.sh": {"backend"},                       # test_image_build_inputs
+        "scripts/onprem/build-bundle.sh": {"backend"},                       # test_onprem_build_bundle
+        "deploy/onprem/docker-compose.yml": {"backend"},                     # test_onprem_compose
         "scripts/crypto_kb/build_kb.py": {"backend"},                        # test_crypto_kb
         "e2e/scripts/compose_policy.py": {"backend", "aibom"},               # test_cbom_posture_airgap_policy
         "RabbitMQ/worker/helpers/context/git_hosts.py": {"backend", "worker", "aibom"},
