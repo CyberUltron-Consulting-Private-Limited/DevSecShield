@@ -36,6 +36,7 @@ from backend.get_db import get_db
 from backend.utilities.cbom_sources import jobs as J
 from backend.utilities.cbom_sources.common import frames, log, new_ref, utcnow
 from backend.utilities.cbom_sources.settings import get_or_create_settings
+from backend.workers.heartbeat import beat
 
 BATCH = 500
 REAP_EVERY_S = 60
@@ -553,6 +554,7 @@ def main() -> None:
             except Exception as exc:
                 log("cloud queue log FAILED", error=type(exc).__name__)
             last_queue = time.monotonic()
+        beat("cbom-cloud-worker")
         _stop.wait(1.0)
     for thread in threads:
         thread.join()

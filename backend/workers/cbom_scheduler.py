@@ -17,6 +17,7 @@ import threading
 from typing import Any
 
 from backend.utilities.cbom_sources.common import log, new_ref, utcnow
+from backend.workers.heartbeat import beat
 
 TICK_S = 30
 
@@ -69,6 +70,7 @@ def loop(engine, stop: threading.Event) -> None:
             tick(engine)
         except Exception as exc:  # a database hiccup: wait for the next tick
             log("scheduler tick FAILED", ref=new_ref(), error=type(exc).__name__)
+        beat("cbom-scheduler")
         stop.wait(TICK_S)
     log("scheduler stopped")
 

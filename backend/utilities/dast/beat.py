@@ -11,6 +11,7 @@ from backend.get_db import get_db
 from backend.new_models import DastScanProfile
 from backend.utilities.dast.dispatch import DispatchResult, run_dast_from_profile
 from backend.utilities.dast.schedule import compute_next_run_at, mirror_from_config, normalize_schedule_config
+from backend.workers.heartbeat import beat
 
 console = Console()
 TICK_SECONDS = 60
@@ -94,6 +95,7 @@ def main() -> None:
             tick()
         except Exception as exc:
             console.print(f"DAST scheduler tick error: {exc}", style="bold red")
+        beat("dast-scheduler")
         time.sleep(TICK_SECONDS)
 
 

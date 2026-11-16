@@ -16,6 +16,7 @@ import signal
 import threading
 
 from backend.utilities.cbom_sources.common import log, new_ref
+from backend.workers.heartbeat import beat
 
 TICK_S = 10
 
@@ -29,6 +30,7 @@ def loop(engine, stop: threading.Event) -> None:
             tick(engine)
         except Exception as exc:  # a database hiccup: wait for the next tick
             log("integration dispatcher tick FAILED", ref=new_ref(), error=type(exc).__name__)
+        beat("integration-dispatcher")
         stop.wait(TICK_S)
     log("integration dispatcher stopped")
 

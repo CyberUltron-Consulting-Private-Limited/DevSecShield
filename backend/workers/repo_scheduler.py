@@ -27,6 +27,7 @@ from sqlmodel import Session, select
 
 from backend.utilities.cbom_sources.common import new_ref, utcnow
 from backend.utilities.scm.common import log
+from backend.workers.heartbeat import beat
 
 SYNC_TICK_S = 30
 QUEUE_TICK_S = 5
@@ -74,6 +75,7 @@ def _loop(name: str, fn, period: float, engine, stop: threading.Event) -> None:
             fn(engine)
         except Exception as exc:  # a database or broker hiccup: wait for the next tick
             log(f"{name} tick FAILED", ref=new_ref(), error=type(exc).__name__)
+        beat(name.replace(" ", "-"))
         stop.wait(period)
     log(f"{name} stopped")
 
