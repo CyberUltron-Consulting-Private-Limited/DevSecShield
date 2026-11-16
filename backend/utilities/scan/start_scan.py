@@ -17,6 +17,7 @@ console = Console()
 # The worker task and queue of each scan type's run. Every task here must honour the withdrawal mark the backend
 # writes (utilities/scan/cancel_scan.py tell_workers): a reinitialize withdraws the run it replaces, and a revoke alone
 # is lost when no worker is up, on a worker restart and after 3 h (tests/test_reinitialize_withdraws_every_type.py).
+_FINAL_STATES = ("success", "failure")  # recorded only through the poller's compare-and-set (PR #57 review F4)
 SCAN_TASKS: dict[str, tuple[str, str]] = {
     "sast": ("scan_worker.sast", "scan_worker_queue"),
     "iac": ("scan_worker.iac", "scan_worker_queue"),
@@ -86,7 +87,10 @@ async def start_scan_and_update_db(
 
                 # getting the status of the task and adding it to the conversation in main db
                 async_result : AsyncResult = simple_app.AsyncResult(task_result.id)
-                SCAN_STATUS = str(async_result.state).lower()
+                observed = str(async_result.state).lower()
+                # a final state is never written here: the poller's compare-and-set (below) stores a run that a fast
+                # worker already finished, its results ingested and a failure refunded with its ledger line, once
+                SCAN_STATUS = "pending" if observed in _FINAL_STATES else observed
 
                 # get scan metadata for type
                 scan_metadata = get_scan_metadata_for_type(scan_type=scan_type,start_scan_payload=start_scan_payload)
@@ -112,6 +116,14 @@ async def start_scan_and_update_db(
                                     detail="This scan was cancelled, finished or reinitialized by another request "
                                            "while it was being reinitialized. Reload the scan.")
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This scan was cancelled.")
+        if observed in _FINAL_STATES:
+            from backend.utilities.celery.celery_connection import get_status_and_update_db
+
+            try:
+                get_status_and_update_db(scan_id=scan_id, task_id=task_result.id, table=Scan, engine=engine)
+            except Exception as err:  # recorded as pending: the next poll stores it
+                console.print(f"Scan {scan_id}: its run finished before it was recorded; left to the next poll "
+                              f"({type(err).__name__})", style="bold yellow")
         return task_result.id
     
     

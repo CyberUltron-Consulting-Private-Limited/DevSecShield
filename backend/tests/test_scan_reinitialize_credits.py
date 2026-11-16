@@ -49,6 +49,7 @@ os.environ.setdefault("JWT_SECRET_KEY", secrets.token_urlsafe(48))  # generated:
 from backend.new_models import Scan, Team, TeamMembership, User  # noqa: E402
 from backend.utilities.db.schemas import StartScanPayload  # noqa: E402
 from backend.utilities.scan import credit_estimate  # noqa: E402
+from run_gate_fake import GateCollection, worker_begins  # noqa: E402
 
 
 def _zip(content_size: int, fill: bytes = b"a") -> bytes:
@@ -113,7 +114,8 @@ class _Marks:
 
 
 class FakeCelery:
-    """send_task / AsyncResult / control.revoke / backend.database: what dispatch, the poller and cancel use."""
+    """send_task / AsyncResult / control.revoke / backend.database: what dispatch, the poller and cancel use (the
+    database holds the cancel marks and the run gate)."""
 
     def __init__(self):
         self.sent: list[tuple[str, dict, str, str]] = []
@@ -121,8 +123,9 @@ class FakeCelery:
         self.revoked: list[str] = []
         self.asked: list[str] = []  # the task ids the backend asked Celery about
         self.marks = _Marks()
+        self.gate = GateCollection()
         self.control = types.SimpleNamespace(revoke=lambda task_id, **_kw: self.revoked.append(task_id))
-        self.backend = types.SimpleNamespace(database={"scan_cancellations": self.marks})
+        self.backend = types.SimpleNamespace(database={"scan_cancellations": self.marks, "scan_run_gate": self.gate})
         self.fail_send = False
         self.on_send = None  # a hook run inside send_task, before the task id is returned
 
@@ -225,6 +228,9 @@ def http(monkeypatch):
     monkeypatch.setattr(cc, "get_mongo_client_db", lambda: {"scan_findings": types.SimpleNamespace(
         delete_many=lambda *_a, **_k: None)})
     monkeypatch.setattr(cc, "create_findings_in_mongo_db", lambda **k: calls["findings"].append(k["scan_id"]))
+    from backend.utilities.integrations import jira_ticketing
+
+    monkeypatch.setattr(jira_ticketing, "auto_create_tickets_for_successful_scan", lambda *_a: 0)
     from backend.main import app
 
     return TestClient(app), engine, celery, calls
@@ -799,7 +805,7 @@ def test_the_charge_and_its_give_back_are_keyed_by_the_run_so_neither_moves_cred
                                    ref_type="scan", ref_id=1, scan_id=1)
             s.rollback()
     assert _balance(engine) == 100.0 and len(_ledger(engine)) == 2
-    assert reinit_mod.give_back_claim(engine, scan_id=1, token="reinit-new-1.t-1", by="sweeper") is False
+    assert not reinit_mod.give_back_claim(engine, scan_id=1, token="reinit-new-1.t-1", by="sweeper")
     assert _balance(engine) == 100.0 and len(_ledger(engine)) == 2
 
 
@@ -1014,3 +1020,251 @@ def test_a_failed_scan_is_never_rerun_for_free_and_run_again_is_charged_at_start
                           files={"uploaded_file": ("code.zip", BIG, "application/zip")}, headers=hdr)
     assert started.status_code == 200, started.text
     assert _balance(engine) == 92.5 and _scan(engine, new_id).credit_charged == 7.5 and len(celery.sent) == 1
+
+
+# ===================================================================================== #57 review, round 2
+def _worker_of(kind: str) -> str:
+    return "dast_worker" if kind == "dast" else "scan_worker"
+
+
+def _run_upload(calls) -> list[str]:
+    """The objects deleted again: the reinitialize's own upload of the run's input is the last one."""
+    return calls["deleted"]
+
+
+@pytest.mark.parametrize("scan_id, kind, payload, data", [
+    (1, "cbom", ZIP_PAYLOAD, BIG),
+    (2, "dast", _dast(max_urls=500), None),
+])
+@pytest.mark.parametrize("state", ["STARTED", "SUCCESS"])
+def test_a_run_the_worker_picks_up_while_the_input_is_priced_is_never_replaced(http, monkeypatch, scan_id, kind,
+                                                                              payload, data, state):
+    """F1: the worker picks the queued run up (or even finishes it) while the new input is being priced, which takes a
+    worker estimate and can last minutes; nothing polls the scan meanwhile. The worker is asked again right before
+    the claim: 409 not_pending, nothing charged, no ledger line, the run not revoked or withdrawn, and no second run
+    sent (on da911dd the claim trusted the database row: 200, the difference charged and the started run revoked, so
+    a started DAST run kept scanning next to its replacement)."""
+    from backend.utilities.scan import estimate_scan
+
+    client, engine, celery, calls = http
+    old = f"t-{scan_id}"
+    real = estimate_scan.estimate_credits
+
+    async def picked_up_while_priced(**kwargs):
+        price = await real(**kwargs)
+        celery.states[old] = _Result(state, {"results": [{"id": 1}], "duration_of_scan": 1} if state == "SUCCESS"
+                                     else None)
+        return price
+
+    monkeypatch.setattr(estimate_scan, "estimate_credits", picked_up_while_priced)
+    paid = _scan(engine, scan_id).credit_charged
+    r = _reinit(client, scan_id, kind, payload, data)
+    assert r.status_code == 409 and r.json()["code"] == "not_pending", r.text
+    assert "Nothing was charged" in r.json()["detail"]
+    assert _balance(engine) == 100.0 and _ledger(engine) == []
+    scan = _scan(engine, scan_id)
+    assert (scan.task_id, scan.credit_charged) == (old, paid)
+    assert scan.scan_status == {"STARTED": "started", "SUCCESS": "success"}[state]
+    assert celery.sent == [] and celery.revoked == [] and old not in celery.gate.docs
+    if data is not None:  # the run's input was uploaded before the last check: deleted again
+        assert _run_upload(calls) == [f"obj-{len(calls['uploads'])}.zip"]
+
+
+@pytest.mark.parametrize("scan_id, kind, payload, data", [
+    (1, "cbom", ZIP_PAYLOAD, BIG),
+    (2, "dast", _dast(max_urls=500), None),
+])
+def test_a_worker_that_starts_the_run_after_the_last_check_wins_and_the_difference_is_given_back(
+        http, scan_id, kind, payload, data):
+    """F1: the last window, between the last question to the worker and the withdrawal. The run gate decides it: the
+    worker's start and the backend's withdrawal write the same document, the first one wins. Here the worker wins
+    (it starts the run at the moment the backend withdraws it): the claim is given back with the difference, the
+    answer is 409 not_pending, and the new run is never sent, so only the started run executes."""
+    client, engine, celery, calls = http
+    old = f"t-{scan_id}"
+    decided = {}
+
+    def worker_starts_first(_op, flt):
+        if flt.get("_id") == old:
+            decided["worker"] = worker_begins(celery.gate, old, _worker_of(kind))
+
+    celery.gate.before = worker_starts_first
+    paid = _scan(engine, scan_id).credit_charged
+    r = _reinit(client, scan_id, kind, payload, data)
+    assert decided == {"worker": "run"}
+    assert r.status_code == 409 and r.json()["code"] == "not_pending", r.text
+    assert _balance(engine) == 100.0  # charged inside the claim, given back by the same request
+    assert [e["reason"] for e in _ledger(engine)] == ["scan_reinitialize_charge", "scan_reinitialize_refund"]
+    assert _ledger(engine)[1]["detail"]["by"] == "replaced_run_started"
+    scan = _scan(engine, scan_id)
+    assert (scan.scan_status, scan.task_id, scan.credit_charged) == ("pending", old, paid)
+    assert celery.sent == [] and old not in celery.revoked
+    assert worker_begins(celery.gate, old, _worker_of(kind)) == "run"  # a redelivery of the started run still runs
+
+
+@pytest.mark.parametrize("scan_id, kind, payload, data", [
+    (1, "cbom", ZIP_PAYLOAD, BIG),
+    (2, "dast", _dast(max_urls=50), None),
+])
+def test_after_a_reinitialize_only_the_new_run_can_start(http, scan_id, kind, payload, data):
+    """F1/F3: the replaced run was withdrawn in the gate before the new run was sent, so whichever worker picks either
+    message up, and in whatever order, only the new run executes (a redelivery of it runs again; the replaced run is
+    skipped every time)."""
+    client, engine, celery, _calls = http
+    assert _reinit(client, scan_id, kind, payload, data).status_code == 200
+    old, new = f"t-{scan_id}", _scan(engine, scan_id).task_id
+    worker = _worker_of(kind)
+    assert (worker_begins(celery.gate, old, worker), worker_begins(celery.gate, new, worker)) == ("skip", "run")
+    assert (worker_begins(celery.gate, old, worker), worker_begins(celery.gate, new, worker)) == ("skip", "run")
+    assert celery.gate.docs[old]["withdrawn_by"] == f"reinit-{new}.{old}"
+
+
+MCP_PAYLOAD = '{"mcp": {"server_url": "https://mcp.example/mcp", "server_mode": "httpstreamable", "headers": %s}}'
+READ_ONLY = "Bearer " + secrets.token_hex(8)  # generated at run time: no token-shaped literal
+ADMIN = "Bearer " + secrets.token_hex(8)
+INVENTORY = {READ_ONLY: 3, ADMIN: 40}  # the tools, prompts and resources each credential lists
+
+
+def _mcp(authorization: str | None) -> str:
+    return MCP_PAYLOAD % json.dumps({"Authorization": authorization} if authorization else None)
+
+
+@pytest.fixture()
+def mcp_scan(http, monkeypatch):
+    """Scan 9: an MCP scan paid at what the read-only credential lists (1 credit), queued as t-9. The fake MCP estimate
+    prices the inventory the request's Authorization header exposes (0.25 credits per item, at least 1)."""
+    from backend.utilities.scan import estimate_scan, format_input
+
+    client, engine, celery, calls = http
+    with Session(engine) as s:
+        s.add(Scan(id=9, team_id=1, owner_user_id=1, scan_type="mcp", scan_status="pending", task_id="t-9",
+                   credit_consumed=1.0, credit_charged=1.0, credit_estimate=_estimate_of("mcp", _mcp(READ_ONLY), None,
+                                                                                         1.0)))
+        s.commit()
+
+    async def mcp_estimate(scan_type, engine, start_scan_payload, uploaded_file=None):
+        await format_input.format_input_for_scan(scan_type=scan_type, start_scan_payload=start_scan_payload)
+        calls["estimate"].append(scan_type)
+        headers = start_scan_payload.mcp.headers or {}
+        return max(1.0, INVENTORY.get(headers.get("Authorization"), 0) * 0.25)
+
+    monkeypatch.setattr(estimate_scan, "estimate_credits", mcp_estimate)
+    return client, engine, celery, calls
+
+
+def test_other_mcp_credentials_are_priced_again_and_neither_is_stored(mcp_scan):
+    """F2: the headers decide which tools, prompts and resources the MCP server lists, and the MCP estimate prices that
+    inventory. They are secrets, so the input digest leaves them out; on da911dd that made the admin credential "the
+    same input": 200 with 0 credits charged for a 40-item inventory paid at 3 items. The digest now covers them as a
+    keyed fingerprint: the new credential is estimated and the difference charged, and neither credential reaches the
+    stored estimate or the ledger (the worker gets the one it needs)."""
+    client, engine, celery, calls = mcp_scan
+    r = _reinit(client, 9, "mcp", _mcp(ADMIN))
+    assert r.status_code == 200, r.text
+    assert (r.json()["credits_charged"], r.json()["credits_total"], r.json()["credits_required"]) == (9.0, 10.0, 10.0)
+    assert calls["estimate"] == ["mcp"] and _balance(engine) == 91.0
+    (entry,) = _ledger(engine)
+    assert (entry["reason"], entry["delta"], entry["movement_key"]) == ("scan_reinitialize_charge", -9.0,
+                                                                        "scan:9:reinit:new-1")
+    (name, kwargs, queue, _task) = celery.sent[0]
+    assert (name, queue) == ("scan_worker.mcp_scan", "scan_worker_queue")
+    assert kwargs["mcp_dict_context"]["headers"] == {"Authorization": ADMIN}
+    stored = json.dumps(_scan(engine, 9).credit_estimate) + json.dumps(_ledger(engine), default=str)
+    for credential in (READ_ONLY, ADMIN, READ_ONLY.split()[1], ADMIN.split()[1]):
+        assert credential not in stored
+    # the admin credential again is the same input now: free, no estimate
+    again = _reinit(client, 9, "mcp", _mcp(ADMIN))
+    assert again.status_code == 200 and again.json()["credits_charged"] == 0.0 and calls["estimate"] == ["mcp"]
+
+
+def test_the_paid_mcp_credential_again_is_free(mcp_scan):
+    client, engine, _celery, calls = mcp_scan
+    r = _reinit(client, 9, "mcp", _mcp(READ_ONLY))
+    assert r.status_code == 200 and r.json()["credits_charged"] == 0.0, r.text
+    assert calls["estimate"] == [] and _balance(engine) == 100.0 and _ledger(engine) == []
+
+
+def test_an_input_without_secrets_keeps_the_digest_it_had():
+    """The fingerprint is added only when a secret-bearing field has a value, so a scan estimated before it (a CBOM
+    archive, an MCP server without headers) is still the same input afterwards."""
+    for kind, payload, data in (("cbom", ZIP_PAYLOAD, SMALL), ("mcp", _mcp(None), None)):
+        section = getattr(StartScanPayload.model_validate_json(payload), kind).model_dump(mode="json")
+        assert credit_estimate.secrets_fingerprint(section) is None
+        file_info = {"size": len(data), "sha256": __import__("hashlib").sha256(data).hexdigest()} if data else None
+        blob = json.dumps({"type": kind, "payload": credit_estimate.without_secrets(section), "file": file_info},
+                          sort_keys=True, separators=(",", ":"), default=str)
+        assert credit_estimate.input_digest(kind, section, data)["digest"] == \
+            __import__("hashlib").sha256(blob.encode()).hexdigest()
+
+
+def test_the_fingerprint_is_keyed_by_the_server_secret(monkeypatch):
+    """Without the server's key a stored digest cannot be used to test a guessed credential."""
+    section = StartScanPayload.model_validate_json(_mcp(ADMIN)).mcp.model_dump(mode="json")
+    first = credit_estimate.secrets_fingerprint(section)
+    monkeypatch.setenv("JWT_SECRET_KEY", secrets.token_urlsafe(48))
+    assert credit_estimate.secrets_fingerprint(section) not in (None, first)
+
+
+@pytest.mark.parametrize("route", ["reinitialize", "start"])
+def test_a_run_that_fails_before_it_is_recorded_is_refunded_once(http, route):
+    """F4: a fast worker can fail the run before the dispatch records it. da911dd copied that state straight into the
+    scan (``failure``) and the poller's refund, which only follows its own transition into failure, never ran: the
+    scan stayed charged. The dispatch now records a state that is not final and hands the failure to the poller's
+    compare-and-set, which refunds everything paid once, with its line."""
+    client, engine, celery, _calls = http
+    celery.on_send = lambda task: celery.states.__setitem__(task, _Result("FAILURE", RuntimeError("worker crashed")))
+    if route == "reinitialize":
+        r = _reinit(client, 1, "cbom", ZIP_PAYLOAD, BIG)  # paid 1 + 6.5
+        assert r.status_code == 200, r.text
+        scan_id, expected = 1, [("scan_reinitialize_charge", -6.5), ("scan_failure_refund", 7.5)]
+        balance = 101.0
+    else:
+        scan_id, expected, balance = 8, [("scan_failure_refund", 1.0)], 100.0  # estimated at 1 credit, never started
+        r = client.post("/1/cbom/scan/8/start", data={"start_scan_payload_string": ZIP_PAYLOAD},
+                        files={"uploaded_file": ("code.zip", SMALL, "application/zip")},
+                        headers={"Authorization": "Bearer 1"})
+        assert r.status_code == 200, r.text
+    from backend.utilities.celery import celery_connection as cc
+
+    for _ in range(2):  # later polls never refund again
+        cc.get_status_and_update_db(scan_id, _scan(engine, scan_id).task_id, Scan, engine)
+    assert _scan(engine, scan_id).scan_status == "failure"
+    assert _balance(engine) == balance and _lines(engine) == expected
+
+
+def test_a_run_that_succeeds_before_it_is_recorded_is_ingested_once(http):
+    """F4: the same for a run that finished: da911dd stored ``success`` with no results, and no poll ever ingested them
+    (the transition into success had already happened)."""
+    from backend.utilities.celery import celery_connection as cc
+
+    client, engine, celery, calls = http
+    result = {"results": [{"id": 1}], "duration_of_scan": 1}
+    celery.on_send = lambda task: celery.states.__setitem__(task, _Result("SUCCESS", result))
+    assert _reinit(client, 1, "cbom", ZIP_PAYLOAD, BIG).status_code == 200
+    for _ in range(2):
+        cc.get_status_and_update_db(1, _scan(engine, 1).task_id, Scan, engine)
+    scan = _scan(engine, 1)
+    assert (scan.scan_status, scan.scan_data, scan.credit_charged) == ("success", result, 7.5)
+    assert calls["findings"] == [1] and _balance(engine) == 93.5
+
+
+def test_a_withdrawal_the_worker_consumed_settles_the_scan_with_a_full_refund(http):
+    """The rare end of the give-back: the request withdrew the replaced run, a worker picked that message up and
+    skipped it (so it can never run), and then the new run could not be sent. Neither run can run: the scan fails and
+    gets back everything it paid, once, instead of waiting forever on a run that will never come."""
+    client, engine, celery, _calls = http
+
+    def worker_skips_the_old_run_then_the_broker_fails(_task):
+        assert worker_begins(celery.gate, "t-1") == "skip"
+        raise RuntimeError("broker down")
+
+    celery.send_task = lambda name, kwargs, queue, task_id=None: worker_skips_the_old_run_then_the_broker_fails(task_id)
+    r = _reinit(client, 1, "cbom", ZIP_PAYLOAD, BIG)
+    assert r.status_code == 500, r.text
+    scan = _scan(engine, 1)
+    assert scan.scan_status == "failure" and "Everything it paid was refunded" in scan.info["error"]
+    assert _balance(engine) == 101.0  # 100 - 6.5 + 7.5: the 1 credit of /start and the difference
+    assert _lines(engine) == [("scan_reinitialize_charge", -6.5), ("scan_failure_refund", 7.5)]
+    assert set(celery.revoked) == {"new-1", "t-1"} and worker_begins(celery.gate, "new-1") == "skip"
+    again = client.post("/1/cbom/scan/1/cancel", headers={"Authorization": "Bearer 1"})
+    assert again.status_code == 409 and _balance(engine) == 101.0  # final: nothing is refunded twice

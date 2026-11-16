@@ -37,6 +37,7 @@ from sqlmodel import Session, SQLModel, create_engine, select  # noqa: E402
 from backend.new_models import Scan, Team, User  # noqa: E402
 from backend.utilities.db.schemas import StartScanPayload  # noqa: E402
 from backend.utilities.scan import credit_estimate  # noqa: E402
+from run_gate_fake import GateCollection, worker_begins  # noqa: E402
 
 PG_URL = os.environ.get("CANCEL_RACE_PG_URL")
 pytestmark = pytest.mark.skipif(not PG_URL, reason="CANCEL_RACE_PG_URL not set (throwaway PostgreSQL)")
@@ -66,8 +67,9 @@ class FakeCelery:
         self.revoked: list[str] = []
         self.poll_sees: dict[str, _Result] = {}  # what the thread named "poll" sees; everyone else sees PENDING
         self.control = types.SimpleNamespace(revoke=self._revoke)
+        self.gate = GateCollection()  # the run gate (thread-safe, like Mongo's single-document writes)
         self.backend = types.SimpleNamespace(database={"scan_cancellations": types.SimpleNamespace(
-            update_one=lambda *_a, **_k: None)})
+            update_one=lambda *_a, **_k: None), "scan_run_gate": self.gate})
 
     def _revoke(self, task_id, **_kw):
         with self.lock:
@@ -212,9 +214,12 @@ def test_several_reinitializes_of_one_scan_charge_the_difference_once(pg):
         assert (status, charged, balance, deltas) == ("pending", 7.5, 93.5, [-6.5]), (i, out)
         assert task.startswith("new-")
         # no free duplicate run: every run sent for this scan except the one it now holds was withdrawn, and so
-        # was the run it had before
+        # was the run it had before; in the gate, a worker would run the scan's run and skip every other one
         runs = celery.sent[sent_before:]
         assert set(runs) - {task} <= set(celery.revoked) and f"t-{scan_id}" in celery.revoked, (i, out, task)
+        assert [worker_begins(celery.gate, r) for r in [f"t-{scan_id}", *runs] if r != task] == \
+            ["skip"] * (len(runs) - (task in runs) + 1), (i, out, task)
+        assert worker_begins(celery.gate, task) == "run", (i, out, task)
         for v in out.values():
             key = f"200 charged {v[1]['credits_charged']}" if v[0] == 200 else f"{v[0]} {v[1]}"
             seen[key] = seen.get(key, 0) + 1
@@ -291,3 +296,32 @@ def test_reinitialize_racing_a_poll_of_the_replaced_runs_success(pg):
         assert (status, charged, balance) in {("success", 1.0, 100.0), ("pending", 7.5, 93.5)}, (i, out, task)
         seen[status] = seen.get(status, 0) + 1
     print(f"\nreinitialize vs a poll of the replaced run over {ROUNDS} rounds: {seen}")
+
+
+def test_reinitialize_racing_the_worker_that_starts_the_replaced_run_never_runs_both(pg):
+    """F1 against PostgreSQL: a worker starts the queued run (its gate write) while reinitializes of the same scan
+    run. Whatever the order: either the started run is the scan's run and nothing more is charged (every request
+    refused, any difference given back), or the worker found the run withdrawn and skipped it, and the scan is on a
+    new run that was paid for once. Never both runs."""
+    engine, celery = pg
+    seen = {}
+    for i in range(ROUNDS):
+        scan_id = 500 + i
+        sent_before = len(celery.sent)
+        _new_scan(engine, scan_id, balance=100.0)
+        old = f"t-{scan_id}"
+        delay = (0.0, 0.01, 0.03, 0.06, 0.12, 0.25)[i % 6]  # from "before the requests" to "after one finished"
+        out = _together(("r:a", lambda: _reinit(engine, scan_id)), ("r:b", lambda: _reinit(engine, scan_id)),
+                        ("worker", lambda: (time.sleep(delay), worker_begins(celery.gate, old))[1]))
+        status, task, charged, balance, deltas = _state(engine, scan_id)
+        runs = celery.sent[sent_before:]
+        if out["worker"] == "run":
+            assert (task, charged, balance) == (old, 1.0, 100.0), (i, out)
+            assert runs == [] and round(sum(deltas), 4) == 0.0, (i, out, deltas)
+        else:
+            assert task in runs and (charged, balance) == (7.5, 93.5), (i, out, task)
+            assert worker_begins(celery.gate, task) == "run" and round(sum(deltas), 4) == -6.5, (i, out, deltas)
+        key = f"worker {out['worker']}: " + ", ".join(sorted(str(v[1] if v[0] != 200 else 200)
+                                                             for k, v in out.items() if k.startswith("r:")))
+        seen[key] = seen.get(key, 0) + 1
+    print(f"\nreinitializes racing the worker's start over {ROUNDS} rounds: {seen}")

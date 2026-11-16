@@ -8,15 +8,19 @@ the new input: pay for a tiny archive or URL list, reinitialize with a huge one 
 
 The rules:
 
-1. Only a scan type whose worker task honours the withdrawal mark (``start_scan.SCAN_TASKS``), and only a dispatched
-   scan (``pending`` with a task) whose run the worker still reports as PENDING. Anything else is refused with 409:
-   ``not_pending`` (not started yet, already picked up, finished, failed or cancelled), ``starting`` (/start or another
-   reinitialize is still sending its run).
+1. Only a scan type whose worker task honours the withdrawal mark and the run gate (``start_scan.SCAN_TASKS``), and
+   only a dispatched scan (``pending`` with a task) whose run the worker still reports as PENDING, asked before the
+   price and again right before the claim (pricing and the upload take time, and the database learns that a run
+   started only from a poll). Anything else is refused with 409: ``not_pending`` (not started yet, already picked
+   up, finished, failed or cancelled), ``starting`` (/start or another reinitialize is still sending its run).
 2. The new input is priced like a new scan's: the same estimator and minimum (``credit_estimate.priced``). The same
-   input as the stored estimate (same digest) is not estimated again and costs nothing, whatever the formula now.
+   input as the stored estimate (same digest) is not estimated again and costs nothing, whatever the formula now. The
+   digest covers the secret-bearing fields as a keyed fingerprint (``credit_estimate.secrets_fingerprint``): other MCP
+   headers, another API key or login is another input, priced again (the inventory a credential exposes is priced).
 3. The scan pays the positive difference against what it has paid (``refunded_credits``: what a cancel or a failure
    gives back). A cheaper input is never refunded: the scan keeps what it paid.
-4. A balance too small for the difference: 402, before anything is uploaded, charged or sent.
+4. A balance too small for the difference: 402, before the run's input is uploaded, anything is charged or the run is
+   sent (a changed input's estimate has uploaded the archive and asked a worker by then).
 5. The target checks of a new scan run before any credit moves: the payload's validators (git host allow-list) when
    the route parses it, and ``format_input_for_scan`` (DAST address rule, 50 MB limit, archive and BOM checks) on
    every reinitialize, also when the estimate is skipped. Its output is the run's input (no second upload).
@@ -27,19 +31,31 @@ The rules:
    needs, in the same UPDATE: ``task_id = reinit-<new run's task id>.<replaced task id>`` (claim_token.py; the new
    run's id is chosen before it is sent) and the replaced state (task, charge, estimate) in
    ``credit_estimate["reinitialize_claim"]``.
-7. The run is recorded only while the claim is still ours (``start_scan_and_update_db(expected_task_id=...)``). If it
-   cannot be sent or recorded, ``give_back_claim`` restores the replaced state and refunds the difference (with its
-   line) in one transaction, only while the claim is still ours, and withdraws the new run. A claim taken meanwhile (a
-   cancel, which refunds everything and withdraws both runs, or a give-back of a claim that went stale) answers 409
-   ``superseded``.
-8. The replaced run is withdrawn (revoke + the mark its task checks, ``tell_workers``), and the poller ignores it
-   (``get_status_and_update_db`` only acts for the scan's current task, and never asks Celery about a claim).
-9. A process that dies between the claim and the record (OOM kill, container restart) leaves the scan on its claim:
+7. The replaced run is withdrawn BEFORE the new run is sent, through the run gate (run_gate.py): one document per task
+   that a worker starting the run and this withdrawal both try to create, so exactly one of them wins. A worker that
+   started the run first wins: the claim is given back (the difference refunded) and the answer is 409
+   ``not_pending``. From the moment the withdrawal is written the replaced run never starts, so a process that dies
+   after recording the new run leaves only the new run runnable.
+8. The run is recorded only while the claim is still ours (``start_scan_and_update_db(expected_task_id=...)``), in a
+   state that is not final (a run a fast worker already finished is stored by the poller's compare-and-set). If it
+   cannot be sent or recorded, ``give_back_claim`` settles the claim from what the gate says (its doc), and a claim
+   taken meanwhile (a cancel, which refunds everything and withdraws both runs, or a give-back of a claim that went
+   stale) answers 409 ``superseded``.
+9. The replaced run is also revoked and marked (``tell_workers``), so a worker that is up drops its message at once,
+   and the poller ignores it (``get_status_and_update_db`` only acts for the scan's current task, and never asks
+   Celery about a claim).
+10. A process that dies between the claim and the record (OOM kill, container restart) leaves the scan on its claim:
    ``sweep_stale_claims`` (run every minute by the scheduler sidecar, backend/utilities/dast/beat.py) gives back
    claims older than ``STALE_CLAIM_AFTER``; a reinitialize of a scan on a stale claim gives it back first; a cancel
    withdraws both runs of a claim and refunds everything.
 
 A cancel or a failure afterwards refunds ``credit_charged``, which includes every difference paid, once.
+
+Known limit: pricing a CHANGED input sends a ``*_estimation`` task to the queue of the run being replaced
+(estimate_scan.py). With no worker up it times out (500 "Credit estimation timed out", after about 600 s); with one
+busy worker the replaced run is usually picked up before the estimate, so the request ends in 409. Both fail closed:
+nothing is charged. The input that was paid for is not estimated again, so reinitializing with it works with no worker
+up. A queue of its own for estimates would lift the limit.
 """
 from __future__ import annotations
 
@@ -56,7 +72,7 @@ from sqlmodel import Session, select
 from backend.new_models import CreditLedgerEntry, Scan, Team
 from backend.utilities.celery import celery_connection
 from backend.utilities.db.schemas import StartScanPayload
-from backend.utilities.scan import claim_token, credit_estimate, estimate_scan, format_input
+from backend.utilities.scan import claim_token, credit_estimate, estimate_scan, format_input, run_gate
 from backend.utilities.scan.cancel_scan import refunded_credits, tell_workers
 from backend.utilities.scan.start_scan import SCAN_TASKS, start_scan_and_update_db
 from backend.utilities.team import credit_ledger
@@ -65,8 +81,14 @@ console = Console()
 
 CLAIM_PREFIX = claim_token.CLAIM_PREFIX
 CLAIM_KEY = "reinitialize_claim"  # in credit_estimate: the state a claim replaced (task, charge, estimate)
-# A live claim lasts one send_task and one UPDATE (seconds, ~20 s with a broker that is down). Older: the request died.
+# A live claim lasts one gate write, one send_task and one UPDATE (seconds, ~20 s with a broker that is down). Older:
+# the request died.
 STALE_CLAIM_AFTER = datetime.timedelta(minutes=10)
+# What give_back_claim did with a claim (None: the claim was not the scan's any more).
+GIVEN_BACK, ROLLED_FORWARD, SETTLED = "given_back", "rolled_forward", "settled"
+LOST_RUNS_ERROR = ("This scan's queued run was withdrawn while the scan was being reinitialized, and the new run could "
+                   "not be sent, so neither can run. Everything it paid was refunded. Use Run again for a new run.")
+_GATE_UNREACHABLE = "The scan queue could not be reached, so the scan was not reinitialized."
 
 
 class ReinitializeRefused(Exception):
@@ -199,20 +221,83 @@ async def _read(uploaded_file: UploadFile | None) -> bytes | None:
     return data
 
 
-def give_back_claim(engine: Engine, *, scan_id: int, token: str, by: str, user_id: int | None = None) -> bool:
-    """A claim whose run was never recorded: in ONE transaction, only while the scan is still ``pending`` on this
-    claim, restore what the claim replaced (task, charge, estimate: ``credit_estimate[CLAIM_KEY]``) and refund what
-    the claim charged (its ledger line, if any) with a ``scan_reinitialize_refund`` line; then withdraw the new run,
-    which may have been sent. False when the claim is not the scan's any more (recorded, cancelled, given back).
-    ``by``: who gives it back (``dispatch_failure``, ``sweeper``, ``reinitialize``), kept in the line's detail."""
+def _on_claim(engine: Engine, scan_id: int, token: str) -> bool:
+    with Session(engine) as session:
+        scan = session.exec(select(Scan).where(Scan.id == scan_id)).first()
+        return scan is not None and scan.task_id == token and scan.scan_status == "pending"
+
+
+def _roll_forward(engine: Engine, *, scan_id: int, token: str, new_task: str, replaced: str, by: str) -> str | None:
+    """The claim's run was sent and a worker runs it: it becomes the scan's run (the claim paid for it). Its replaced
+    run was withdrawn before it was sent (rule 7); withdrawing it again only confirms that."""
+    if run_gate.withdraw(replaced, by=token) == run_gate.STARTED:  # cannot happen in this order; say so if it does
+        console.print(f"CRITICAL: scan {scan_id}: both runs of a reinitialize claim started ({by})", style="bold red")
+    with Session(engine) as session:
+        won = session.exec(
+            update(Scan).where(Scan.id == scan_id, Scan.task_id == token, Scan.scan_status == "pending")
+            .values(task_id=new_task, last_updated=datetime.datetime.now(timezone.utc))
+        ).rowcount == 1
+        session.commit()
+    if not won:
+        return None
+    tell_workers(replaced)
+    console.print(f"Scan {scan_id}: reinitialize claim rolled forward to its running run ({by})", style="bold yellow")
+    return ROLLED_FORWARD
+
+
+def _settle_lost_runs(engine: Engine, *, scan_id: int, token: str, by: str, user_id: int | None) -> str | None:
+    """Neither run can run: the replaced run was withdrawn and a worker consumed its queue message (it skipped it),
+    and the claim's run is withdrawn. In ONE transaction, only while the scan is still on this claim: the scan fails
+    and everything it paid comes back with its line, under the failure refund's key (a failure is final, once)."""
+    now = datetime.datetime.now(timezone.utc)
+    refund = 0.0
+    with Session(engine) as session:
+        row = session.execute(
+            update(Scan).where(Scan.id == scan_id, Scan.task_id == token, Scan.scan_status == "pending")
+            .values(scan_status="failure", info={"error": LOST_RUNS_ERROR}, last_updated=now)
+            .returning(Scan.team_id, Scan.credit_charged, Scan.credit_consumed)
+        ).first()
+        if row is not None:
+            team_of_scan, charged, consumed = row
+            refund = float(charged if charged is not None else (consumed or 0))
+            if refund > 0:
+                credit_ledger.move(session, team_id=team_of_scan, delta_mc=credit_ledger.to_mc(refund),
+                                   reason="scan_failure_refund", movement_key=f"scan:{scan_id}:failure",
+                                   ref_type="scan", ref_id=scan_id, scan_id=scan_id, user_id=user_id,
+                                   detail={"by": by, "refunded": round(refund, 4), "cause": "reinitialize_lost_runs"})
+        session.commit()
+    if row is None:
+        return None
+    tell_workers(token)
+    console.print(f"Scan {scan_id}: both runs of a reinitialize claim were lost ({by}); failed, {refund} credits "
+                  f"refunded", style="bold red")
+    return SETTLED
+
+
+def give_back_claim(engine: Engine, *, scan_id: int, token: str, by: str, user_id: int | None = None) -> str | None:
+    """Settle a claim whose run was never recorded, from what the run gate says (an error reaching it raises and leaves
+    the claim as it is: the sweeper tries again). ``by``: who settles it (``dispatch_failure``, ``sweeper``,
+    ``reinitialize``, ``replaced_run_started``, ``gate_unreachable``), kept in the line's detail. None when the claim
+    is not the scan's any more (recorded, cancelled, given back); otherwise:
+
+    * ``rolled_forward``: the claim's run was sent and a worker started it; it becomes the scan's run;
+    * ``given_back`` (the usual case): the claim's run is withdrawn (it may have been sent) and the replaced run is
+      restored in the gate; then, in ONE transaction, only while the scan is still ``pending`` on this claim, what the
+      claim replaced comes back (task, charge, estimate: ``credit_estimate[CLAIM_KEY]``) and what it charged is
+      refunded (its ledger line, if any) with a ``scan_reinitialize_refund`` line;
+    * ``settled``: a worker skipped the withdrawn replaced run, so neither run can run: the scan fails, refunded."""
     parsed = claim_token.parse(token)
-    if parsed is None:
-        return False
+    if parsed is None or not _on_claim(engine, scan_id, token):
+        return None
     new_task, replaced = parsed
+    if run_gate.withdraw(new_task, by=token) == run_gate.STARTED:
+        return _roll_forward(engine, scan_id=scan_id, token=token, new_task=new_task, replaced=replaced, by=by)
+    if run_gate.restore(replaced, by=token) == run_gate.CONSUMED:
+        return _settle_lost_runs(engine, scan_id=scan_id, token=token, by=by, user_id=user_id)
     with Session(engine) as session:
         scan = session.exec(select(Scan).where(Scan.id == scan_id)).first()
         if scan is None or scan.task_id != token or scan.scan_status != "pending":
-            return False
+            return None
         charged = session.exec(select(CreditLedgerEntry.delta_mc)
                                .where(CreditLedgerEntry.movement_key == _charge_key(scan_id, new_task))).first()
         charged_mc = -int(charged) if charged is not None and charged < 0 else 0
@@ -235,11 +320,12 @@ def give_back_claim(engine: Engine, *, scan_id: int, token: str, by: str, user_i
                                movement_key=_refund_key(scan_id, new_task), ref_type="scan", ref_id=scan_id,
                                scan_id=scan_id, user_id=user_id, detail={"by": by, "refunded": difference})
         session.commit()
-    if won:
-        tell_workers(new_task)  # sent or not, the claim's run never runs; the replaced run goes ahead
-        console.print(f"Scan {scan_id}: reinitialize claim given back ({by}); {difference} credits refunded",
-                      style="bold yellow")
-    return won
+    if not won:
+        return None
+    tell_workers(new_task)  # sent or not, the claim's run never runs; the replaced run goes ahead
+    console.print(f"Scan {scan_id}: reinitialize claim given back ({by}); {difference} credits refunded",
+                  style="bold yellow")
+    return GIVEN_BACK
 
 
 def sweep_stale_claims(engine: Engine, *, now: datetime.datetime | None = None,
@@ -345,6 +431,18 @@ async def reinitialize_scan(engine: Engine, *, scan_type: str, scan_id: int, tea
     scan_kwargs = await format_input.format_input_for_scan(scan_type=scan_type, start_scan_payload=start_scan_payload,
                                                            uploaded_file=uploaded_file)
 
+    # ---- 5b. the worker again, right before the claim: the price (a worker estimate, up to minutes) and the upload
+    #          took time, and the database learns that the queued run started only from a poll
+    try:
+        worker_state, _data, _obj = celery_connection.get_status_and_update_db(
+            scan_id=scan_id, task_id=old_task, table=Scan, engine=engine)
+    except BaseException:
+        _remove_upload(scan_kwargs)
+        raise
+    if worker_state != "pending":
+        _remove_upload(scan_kwargs)
+        raise _not_pending(worker_state)
+
     # ---- 6. claim (with what a give-back needs) + charge + its ledger line: one transaction
     new_task = claim_token.new_task_id()
     token = claim_token.make(new_task, old_task)
@@ -375,34 +473,66 @@ async def reinitialize_scan(engine: Engine, *, scan_type: str, scan_id: int, tea
         session.commit()
     console.print(f"Scan {scan_id}: reinitialize claimed; price {price}, paid {paid}, charged {difference} credits "
                   f"to team {team_id}", style="bold yellow")
+    done = {"message": "Scan reinitialized successfully", "credits_charged": difference, "credits_total": total,
+            "credits_required": price}
 
-    # ---- 7. send the new run (with the id the claim names); record it only while the claim is ours
+    # ---- 7. withdraw the replaced run before the new one exists (run_gate.py): from here on it never starts, or a
+    #         worker started it first and the reinitialize is refused (the claim given back, the difference refunded)
+    try:
+        replaced_run = run_gate.withdraw(old_task, by=token)
+    except Exception as err:
+        console.print(f"Scan {scan_id}: reinitialize could not withdraw the replaced run: {type(err).__name__}",
+                      style="bold red")
+        settled = _settle_here(engine, scan_id=scan_id, token=token, by="gate_unreachable", user_id=user_id)
+        _remove_upload(scan_kwargs)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=_GATE_UNREACHABLE + (
+            " Nothing was charged. Please try again later." if settled else
+            " Its charge is given back automatically within minutes.")) from None
+    if replaced_run == run_gate.STARTED:
+        try:
+            outcome = give_back_claim(engine, scan_id=scan_id, token=token, by="replaced_run_started", user_id=user_id)
+        finally:
+            _remove_upload(scan_kwargs)
+        if outcome is None:  # a cancel took the claim meanwhile (it refunded everything)
+            raise _superseded()
+        raise _not_pending("started")
+
+    # ---- 8. send the new run (with the id the claim names); record it only while the claim is ours
     try:
         await start_scan_and_update_db(scan_type=scan_type, engine=engine, scan_id=scan_id, team_id=team_id,
                                        start_scan_payload=start_scan_payload, uploaded_file=uploaded_file,
                                        scan_kwargs=scan_kwargs, expected_task_id=token, task_id=new_task)
     except BaseException as failure:
-        try:
-            restored = give_back_claim(engine, scan_id=scan_id, token=token, by="dispatch_failure", user_id=user_id)
-        except Exception as err:  # the claim stays; sweep_stale_claims gives it back
-            console.print(f"CRITICAL: scan {scan_id}: reinitialize could not give its claim back now: "
-                          f"{type(err).__name__}", style="bold red")
-            restored = False
-        console.print(f"Scan {scan_id}: reinitialize failed to send or record the run; claim "
-                      f"{'given back with ' + str(difference) + ' credits' if restored else 'not given back here'}",
+        outcome = _settle_here(engine, scan_id=scan_id, token=token, by="dispatch_failure", user_id=user_id)
+        console.print(f"Scan {scan_id}: reinitialize failed to send or record the run; claim {outcome or 'not settled here'}",
                       style="bold yellow")
-        _remove_upload(scan_kwargs)
+        if outcome == ROLLED_FORWARD:  # the run was sent and a worker runs it: the scan is reinitialized after all
+            console.print(f"Scan {scan_id}: reinitialized as task {new_task}; replaced task withdrawn",
+                          style="bold green")
+            return done
+        if outcome is not False:  # False: not settled here, and the sweeper may still roll it forward onto this input
+            _remove_upload(scan_kwargs)
         # start_scan_and_update_db answers 409 when the claim was no longer ours at the moment it recorded the run
-        if isinstance(failure, HTTPException) and failure.status_code == status.HTTP_409_CONFLICT and not restored:
+        if isinstance(failure, HTTPException) and failure.status_code == status.HTTP_409_CONFLICT and not outcome:
             raise _superseded() from failure
         raise
 
-    # ---- 8. the replaced run never runs
+    # ---- 9. the replaced run never runs: its gate says so already; the revoke drops its queued message at once
     tell_workers(old_task)
     console.print(f"Scan {scan_id}: reinitialized as task {new_task}; replaced task withdrawn", style="bold green")
-    return {"message": "Scan reinitialized successfully", "credits_charged": difference, "credits_total": total,
-            "credits_required": price}
+    return done
 
 
-__all__ = ["CLAIM_KEY", "CLAIM_PREFIX", "STALE_CLAIM_AFTER", "ReinitializeRefused", "give_back_claim",
-           "reinitialize_scan", "sweep_stale_claims"]
+def _settle_here(engine: Engine, *, scan_id: int, token: str, by: str, user_id: int) -> str | None | bool:
+    """``give_back_claim`` from the request that holds the claim; False when it could not run (the claim stays and
+    ``sweep_stale_claims`` settles it)."""
+    try:
+        return give_back_claim(engine, scan_id=scan_id, token=token, by=by, user_id=user_id)
+    except Exception as err:
+        console.print(f"CRITICAL: scan {scan_id}: reinitialize could not settle its claim now ({by}): "
+                      f"{type(err).__name__}", style="bold red")
+        return False
+
+
+__all__ = ["CLAIM_KEY", "CLAIM_PREFIX", "GIVEN_BACK", "LOST_RUNS_ERROR", "ROLLED_FORWARD", "SETTLED",
+           "STALE_CLAIM_AFTER", "ReinitializeRefused", "give_back_claim", "reinitialize_scan", "sweep_stale_claims"]

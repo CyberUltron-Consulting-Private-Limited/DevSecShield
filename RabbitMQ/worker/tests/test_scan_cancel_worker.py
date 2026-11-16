@@ -265,3 +265,81 @@ def test_every_scan_task_is_cancellable_and_tools_run_through_run_tool():
         src = (WORKER / rel).read_text()
         assert "subprocess.run(" not in src and "run_tool(" in src, rel
     assert issubclass(ScanCancelled, BaseException) and not issubclass(ScanCancelled, Exception)
+
+
+class _Gate:
+    """The run gate's collection (backend utilities/scan/run_gate.py): the single-document operations ``begin_run``
+    uses, applied the way Mongo applies them."""
+
+    def __init__(self, docs=None, broken=False):
+        self.docs = {k: dict(v) for k, v in (docs or {}).items()}
+        self.broken = broken
+
+    def find_one_and_update(self, flt, update, upsert=False, return_document=False):
+        if self.broken:
+            raise RuntimeError("mongo down")
+        doc = self.docs.get(flt["_id"])
+        if doc is not None and all(isinstance(c, dict) and (k in doc) == c["$exists"] or k == "_id"
+                                   for k, c in flt.items()):
+            before = dict(doc)
+            doc.update(update.get("$set", {}))
+            return dict(doc) if return_document else before
+        if doc is None and upsert:
+            self.docs[flt["_id"]] = {"_id": flt["_id"], **update.get("$setOnInsert", {}), **update.get("$set", {})}
+        return None
+
+
+def _gated(gate, skipped=None):
+    return cancellable(lookup_factory=Mark().factory, on_skip=(skipped.append if skipped is not None else None),
+                       gate_factory=lambda _task: gate)
+
+
+def test_a_run_the_backend_withdrew_first_is_never_started_and_its_upload_is_deleted():
+    """A reinitialize withdrew the queued run before it sent the replacement: the run never starts, its upload is
+    deleted, Celery records it as revoked, and the gate records that this delivery consumed the withdrawal (so the
+    backend can no longer take it back expecting the run to go ahead)."""
+    gate = _Gate({"task-1": {"_id": "task-1", "withdrawn_at": "t", "withdrawn_by": "reinit-new.task-1"}})
+    ran, skipped = [], []
+
+    @_gated(gate, skipped)
+    def scan(self, zip_dict_context=None):
+        ran.append(1)
+
+    task = FakeTask()
+    with pytest.raises(Ignore):
+        scan(task, zip_dict_context={"bucket_name": "b", "object_name": "o"})
+    assert ran == [] and skipped == [{"zip_dict_context": {"bucket_name": "b", "object_name": "o"}}]
+    assert task.revoked == [("task-1", "withdrawn by the backend")]
+    assert "skipped_at" in gate.docs["task-1"] and "started_at" not in gate.docs["task-1"]
+
+
+def test_a_run_that_starts_first_is_recorded_so_the_backend_cannot_withdraw_it_and_a_redelivery_runs_again():
+    gate, ran = _Gate(), []
+
+    @_gated(gate)
+    def scan(self):
+        ran.append(1)
+        return "results"
+
+    assert scan(FakeTask()) == "results"
+    assert set(gate.docs["task-1"]) == {"_id", "started_at"}
+    assert scan(FakeTask()) == "results" and ran == [1, 1]  # task_acks_late redelivery of a started run
+
+
+def test_a_gate_that_cannot_be_reached_lets_the_scan_run():
+    for gate in (_Gate(broken=True), None):
+        assert cancellation.begin_run(gate, "task-1") == cancellation.RUN
+    assert cancellation.begin_run(_Gate(), None) == cancellation.RUN
+
+    @cancellable(lookup_factory=Mark().factory, gate_factory=lambda _task: (_ for _ in ()).throw(KeyError("db")))
+    def scan(self):
+        return "ran"
+
+    assert scan(FakeTask()) == "ran"
+
+
+def test_the_gate_is_read_from_the_tasks_result_backend():
+    gate = _Gate()
+    task = FakeTask()
+    task.backend.database = {cancellation.GATE_COLLECTION: gate}
+    assert cancellation.mongo_gate(task) is gate and cancellation.GATE_COLLECTION == "scan_run_gate"

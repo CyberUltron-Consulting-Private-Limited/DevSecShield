@@ -156,6 +156,48 @@ def test_a_marked_run_never_starts_and_an_unmarked_one_runs(decorator):
     assert ran == ["new-run"] and fresh.revoked == []
 
 
+@pytest.mark.parametrize("decorator", ["cancellable", "skip_if_withdrawn"])
+def test_the_backends_gate_and_each_workers_decorator_agree(decorator, monkeypatch):
+    """PR #57 review F1/F3, end to end with the real code on both sides (only Mongo is faked): a run the backend
+    withdrew (``run_gate.withdraw``) is never started by either worker's decorator, and its withdrawal cannot be taken
+    back once a worker consumed it; a run a worker started cannot be withdrawn; a withdrawal nobody consumed can be."""
+    from celery.exceptions import Ignore
+
+    from backend.utilities.celery import celery_connection
+    from backend.utilities.scan import run_gate
+    from run_gate_fake import GateCollection
+
+    gate = GateCollection()
+    monkeypatch.setattr(celery_connection, "get_celery_app", lambda: types.SimpleNamespace(
+        backend=types.SimpleNamespace(database={run_gate.GATE_COLLECTION: gate})))
+    wrap = _decorators()[decorator]
+    ran = []
+
+    @wrap
+    def scan(self, **kwargs):
+        ran.append(self.request.id)
+        return {"results": []}
+
+    def task(task_id):
+        one = _Task(task_id, marked=set())
+        one.backend.database[run_gate.GATE_COLLECTION] = gate
+        return one
+
+    assert run_gate.withdraw("old-run", by="reinit-new-run.old-run") == run_gate.WITHDRAWN
+    withdrawn = task("old-run")
+    with pytest.raises(Ignore):
+        scan(withdrawn, mcp_dict_context={})
+    assert ran == [] and withdrawn.revoked == ["old-run"]
+    assert run_gate.restore("old-run", by="reinit-new-run.old-run") == run_gate.CONSUMED
+    assert scan(task("new-run"), mcp_dict_context={}) == {"results": []} and ran == ["new-run"]
+    assert run_gate.withdraw("new-run", by="reinit-next.new-run") == run_gate.STARTED
+    assert run_gate.restore("new-run", by="reinit-next.new-run") == run_gate.STARTED
+    assert run_gate.withdraw("queued", by="reinit-x.queued") == run_gate.WITHDRAWN
+    assert run_gate.restore("queued", by="reinit-x.queued") == run_gate.RESTORED
+    assert run_gate.restore("queued", by="reinit-x.queued") == run_gate.ABSENT
+    assert scan(task("queued"), mcp_dict_context={}) == {"results": []} and ran == ["new-run", "queued"]
+
+
 def test_withdrawing_a_claim_marks_both_of_its_runs(monkeypatch):
     from backend.utilities.celery import celery_connection
     from backend.utilities.scan import claim_token

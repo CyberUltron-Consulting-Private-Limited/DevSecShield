@@ -14,18 +14,27 @@ The backend marks a cancelled task in the Celery result backend's Mongo database
   own ``finally`` still deletes the upload.
 
 No results are delivered for a cancelled scan: the backend never stores them (the scan row is already cancelled).
+
+The run gate (backend utilities/scan/run_gate.py): a reinitialize replaces the queued run of a scan, and its old run
+must never execute next to the new one. Before a scan task runs, ``begin_run`` records in the gate collection
+(``scan_run_gate``, ``_id`` = task id) that this run has started, unless the backend withdrew it there first; the
+two writes create the same document, so exactly one of them wins. A withdrawn run is skipped like a cancelled one.
 """
 from __future__ import annotations
 
+import datetime
 import functools
 import os
 import signal
 import subprocess
 import threading
 import time
-from typing import Callable
+from typing import Any, Callable
 
 CANCEL_COLLECTION = "scan_cancellations"
+GATE_COLLECTION = "scan_run_gate"
+RUN, SKIP = "run", "skip"
+_GATE_ATTEMPTS = 5
 POLL_SECONDS = float(os.getenv("SCAN_CANCEL_POLL_SECONDS", "3"))
 KILL_GRACE_SECONDS = 3.0
 
@@ -182,7 +191,52 @@ def mongo_cancel_lookup(task) -> Callable[[], bool]:
     return lookup
 
 
-def cancellable(fn=None, *, lookup_factory: Callable = mongo_cancel_lookup, on_skip: Callable | None = None):
+def begin_run(gate: Any, task_id: str | None) -> str:
+    """Start this delivery of a run, or skip it when the backend withdrew it first: ``"run"`` or ``"skip"``.
+
+    A withdrawal found here is consumed by the same update that finds it (``skipped_at``), so the backend can no
+    longer take it back and expect the run to go ahead. Otherwise ``started_at`` is inserted; finding it already there
+    (a redelivery of a run that started, task_acks_late) runs it again. Mongo unreachable: run, as for the cancel
+    mark (the backend refuses to replace a run it cannot withdraw)."""
+    if not task_id or gate is None:
+        return RUN
+    try:
+        from pymongo import ReturnDocument
+        from pymongo.errors import DuplicateKeyError
+
+        for _attempt in range(_GATE_ATTEMPTS):
+            now = datetime.datetime.now(datetime.timezone.utc)
+            if gate.find_one_and_update({"_id": task_id, "withdrawn_at": {"$exists": True}},
+                                        {"$set": {"skipped_at": now}}) is not None:
+                return SKIP
+            try:
+                prior = gate.find_one_and_update({"_id": task_id}, {"$setOnInsert": {"started_at": now}},
+                                                 upsert=True, return_document=ReturnDocument.BEFORE)
+            except DuplicateKeyError:  # the backend inserted its withdrawal at the same moment: read it again
+                continue
+            if prior is None or "started_at" in prior:
+                return RUN
+            # a withdrawal was written between the two updates: the next pass consumes it
+    except Exception:
+        return RUN
+    return RUN
+
+
+def mongo_gate(task) -> Any:
+    """The gate collection, in the Mongo database the backend writes (the task's own result backend)."""
+    return task.backend.database[GATE_COLLECTION]
+
+
+def _begin(task, gate_factory: Callable) -> str:
+    try:
+        gate = gate_factory(task)
+    except Exception:  # no result backend database: nothing can have been withdrawn there
+        return RUN
+    return begin_run(gate, getattr(getattr(task, "request", None), "id", None))
+
+
+def cancellable(fn=None, *, lookup_factory: Callable = mongo_cancel_lookup, on_skip: Callable | None = None,
+                gate_factory: Callable = mongo_gate):
     """Decorator for a bound scan task (``bind=True``): see the module docstring. ``on_skip(kwargs)`` cleans up a
     task that is never run (its upload)."""
 
@@ -197,6 +251,11 @@ def cancellable(fn=None, *, lookup_factory: Callable = mongo_cancel_lookup, on_s
                 if on_skip is not None:
                     on_skip(kwargs)
                 _mark_revoked(self)
+                raise Ignore()
+            if _begin(self, gate_factory) == SKIP:  # withdrawn by a reinitialize before it started: never start it
+                if on_skip is not None:
+                    on_skip(kwargs)
+                _mark_revoked(self, "withdrawn by the backend")
                 raise Ignore()
             _local.watch = watch.start()
             try:
@@ -214,8 +273,8 @@ def cancellable(fn=None, *, lookup_factory: Callable = mongo_cancel_lookup, on_s
     return wrap(fn) if fn is not None else wrap
 
 
-def _mark_revoked(task) -> None:
+def _mark_revoked(task, reason: str = "cancelled by the customer") -> None:
     try:
-        task.backend.mark_as_revoked(task.request.id, "cancelled by the customer", request=task.request)
+        task.backend.mark_as_revoked(task.request.id, reason, request=task.request)
     except Exception:
         pass  # the backend already shows the scan as cancelled; this only tidies Celery's own record
