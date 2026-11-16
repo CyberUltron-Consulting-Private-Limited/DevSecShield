@@ -115,6 +115,10 @@ def ensure_host_source(session: Session, node: CbomScanNode, owner_user_id: int,
     session.add(source)
     session.flush()
     log("host agent source created", team=node.team_id, node=node.id, source=source.id)
+    # "Scan new assets automatically": a new host (imported here: planning imports this module)
+    from backend.utilities.cbom_sources import new_assets as NEW_ASSETS
+
+    NEW_ASSETS.note_sources(session, node.team_id, [source], now, kind="host_agent")
     return source
 
 

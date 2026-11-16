@@ -50,6 +50,9 @@ class UpsertResult:
     errors: list[dict[str, Any]] = field(default_factory=list)
     digest: str = ""
     ids: dict[str, int] = field(default_factory=dict)
+    # the targets this call inserted, as (target id, label): what "Scan new assets automatically" records (never in
+    # public(), never on a dry run)
+    created_targets: list[tuple[int, str]] = field(default_factory=list)
 
     def public(self) -> dict[str, Any]:
         return {"created": self.created, "updated": self.updated, "unchanged": self.unchanged,
@@ -180,6 +183,7 @@ def upsert(session: Session, team_id: int, source: CbomInventorySource, targets:
             row = inserted[t.external_id]
             if row.fingerprint == t.fingerprint() and row.source_id == source.id and row.missing_since is None:
                 result.created += 1  # ours (or an identical concurrent insert: nothing left to change)
+                result.created_targets.append((row.id, t.hostname or t.address or t.external_id))
             elif row.source_id != source.id:
                 result.skipped += 1  # a concurrent import of another source inserted it first: it owns it
             else:

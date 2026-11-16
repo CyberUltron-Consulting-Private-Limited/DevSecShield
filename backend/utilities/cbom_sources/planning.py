@@ -35,6 +35,9 @@ RATES_C["image"] = 100
 RATES_C["ct_domain"] = 20
 
 NETWORK_STOPPED = "Network scanning is stopped"  # a plan item's reason while Stop all is on (runs.py)
+# plan item reasons that code reads (runs.py, new_assets.py); the text is what the browser shows
+NEVER_SCAN_EMPTY = "0 targets left after the never-scan list"
+ALREADY_QUEUED_PREFIX = "Already queued in run #"
 
 
 def org_estimate(accounts: int, previous: dict[str, Any] | None, now: _dt.datetime) -> dict[str, Any]:
@@ -325,11 +328,11 @@ def plan_run(
         elif source.kind in CLOUD_NOT_CONNECTED and source.last_test_status != "passed":
             item.reason = CLOUD_NOT_CONNECTED[source.kind]
         elif units <= 0:
-            item.reason = "0 targets left after the never-scan list"
+            item.reason = NEVER_SCAN_EMPTY
         elif group == "network" and source.kind != "appliance" and settings.stop_all_network:  # a config read, not a sweep
             item.reason = NETWORK_STOPPED
         elif source.id in active:
-            item.reason = f"Already queued in run #{active[source.id]}"
+            item.reason = f"{ALREADY_QUEUED_PREFIX}{active[source.id]}"
         else:
             item.status = "queued"
             item.waiting = status == "offline"

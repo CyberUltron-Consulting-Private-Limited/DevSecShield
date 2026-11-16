@@ -154,6 +154,11 @@ def save_discovery(engine, source_id: int, result: Discovery, now: _dt.datetime,
                               in_scope=_in_scope(result.coverage), known=known, room=room)
         # the decisions of what changed are stored; the team's counts and managed sources follow on the fleet worker
         EVAL.request(session, team_id, now, evaluation=True, reconcile=True)
+        # "Scan new assets automatically": the new hosts, in this transaction (imported here: new_assets -> runs ->
+        # planning -> agents)
+        from backend.utilities.cbom_sources import new_assets as NEW_ASSETS
+
+        NEW_ASSETS.note_inventory_targets(session, team_id, counts.created_targets, now)
         session.commit()
     status = "ok" if result.complete and not result.errors and not counts.errors and not counts.capped else "partial"
     summary = {"sync_id": sync_id, **counts.public(), "errors": (result.errors + counts.errors)[:100],

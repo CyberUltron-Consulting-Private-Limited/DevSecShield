@@ -37,6 +37,7 @@ from backend.new_models import (
 from backend.utilities.cbom_sources.transports.models import CbomTransport  # F1.3
 from backend.utilities.cbom_sources.billing import CbomCreditEntry  # CB-14
 from backend.utilities.cbom_sources.api_keys import CbomApiKey  # #226
+from backend.utilities.cbom_sources.new_assets_models import NEW_ASSET_MODELS  # D-NEWASSET
 
 _ORDER = (
     CbomCreditEntry,  # CB-14 credit ledger (points at runs)
@@ -44,6 +45,7 @@ _ORDER = (
     IntegrationDelivery,  # integrations (WP11): deliveries before their integration
     TeamIntegration,
     *FLEET_MODELS,  # F1.2: targets, inventory sources, policies, credentials (no foreign keys to the rows below)
+    *NEW_ASSET_MODELS,  # D-NEWASSET: signals and the team's policy (plain ids, no foreign keys to the rows below)
     CbomDriftEvent,
     CbomEstateObservation,  # CB-20 estate store
     CbomEstateAsset,

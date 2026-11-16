@@ -1,4 +1,5 @@
-"""CBOM Sources scheduler: fires due collection schedules and records drift events of finished runs.
+"""CBOM Sources scheduler: fires due collection schedules and the automatic runs for new assets, and records drift
+events of finished runs.
 
     python -m backend.workers.cbom_scheduler           # loop (its own process)
     python -m backend.workers.cbom_scheduler --once    # one tick (tests, cron)
@@ -6,7 +7,8 @@
 The cloud worker also starts it on a background thread (``start_thread``; set ``CBOM_SCHEDULER=0`` to turn that off
 when the scheduler runs as its own service). It never runs inside the cloud worker's job loop: an AWS collection can
 hold that loop for hours, and schedules must fire on time. Several schedulers may run at once (replicas, a thread in
-every cloud worker): a slot fires exactly once (see ``cbom_sources.schedules``) and drift is recorded once per run.
+every cloud worker): a slot fires exactly once (see ``cbom_sources.schedules``), so does an automatic run for new
+assets (``cbom_sources.new_assets``), and drift is recorded once per run.
 """
 from __future__ import annotations
 
@@ -26,9 +28,14 @@ def tick(engine, now=None) -> dict[str, Any]:
     from backend.utilities.cbom_sources.schedules import fire_due
 
     now = now or utcnow()
-    fired = fire_due(engine, now)
-    drift = record_pending_drift(engine, now)
-    out: dict[str, Any] = {"fired": fired, "drift_runs": drift}
+    out: dict[str, Any] = {"fired": fire_due(engine, now)}
+    try:  # D-NEWASSET: automatic runs for new assets (after the schedules: a source a slot just queued is busy)
+        from backend.utilities.cbom_sources.new_assets import fire_due as fire_new_assets
+
+        out["new_assets"] = fire_new_assets(engine, now)
+    except Exception as exc:  # noqa: BLE001 - a failure here never stops schedules or drift
+        log("new asset runs FAILED", ref=new_ref(), error=type(exc).__name__)
+    out["drift_runs"] = record_pending_drift(engine, now)
     try:  # CB-20/CB-32: a store that missed a run (deferred by a request with a cold key index, or a failed write)
         from backend.utilities.cbom_sources.estate import repair_due
 

@@ -66,7 +66,9 @@ _IMPACT_RANK = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
 # change here is the estate's; drift events never read it (no new event kind, record_run_drift grades nothing)
 _FIELDS = ("algorithm", "key_size", "protocol", "impact", "quantum_vulnerable", "fingerprint", "not_after", "q_grade")
 EVENT_KINDS = ("opened", "resolved", "new_asset", "removed_asset", "cert_renewed", "cert_expiring",
-               "schedule_skipped", "q0_closed", "agility_asset_moved", "agility_system_changed")
+               "schedule_skipped", "q0_closed", "agility_asset_moved", "agility_system_changed",
+               # D-NEWASSET: an automatic run for new assets started, or was skipped (new_assets.py)
+               "auto_new_asset", "auto_skipped")
 
 
 @dataclass
@@ -997,7 +999,8 @@ def _event(team_id: int, now: _dt.datetime, kind: str, item: Mapping[str, Any] |
                                                        "asset_removed", "new_asset", "not_after", "asset_id",
                                                        "bom_ref", "rule_change", "reason", "cause", "last_read_run_id",
                                                        "item_kind", "item_key", "sub_reason", "new_grade",
-                                                       "opened_at", "run_id")}
+                                                       "opened_at", "run_id",
+                                                       "new_asset_kind", "assets", "window_start", "skip_code")}
     return {"team_id": team_id, "at": now, "scope": scope, "kind": kind,
             "run_id": links.get("run_id"), "baseline_run_id": links.get("baseline_run_id"),
             "scan_id": links.get("scan_id"), "baseline_scan_id": links.get("baseline_scan_id"),

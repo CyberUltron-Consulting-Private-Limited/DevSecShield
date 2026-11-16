@@ -2,7 +2,8 @@
 
 Where events come from
 * the drift events of WP10 (``CbomDriftEvent``: finding opened / resolved, asset new / removed, certificate renewed /
-  expiring, schedule skipped). The dispatcher picks up rows whose ``forwarded_at`` is empty, queues them for every
+  expiring, schedule skipped; an automatic run for new assets started / skipped, ``cbom_sources.new_assets``). The
+  dispatcher picks up rows whose ``forwarded_at`` is empty, queues them for every
   enabled integration that subscribes to their kind, and stamps ``forwarded_at`` (``enqueue_drift``);
 * "scan finished": a collection run whose drift was recorded (``drift.record_run_drift``) and a CBOM code scan whose
   results were ingested (``drift.on_code_scan_success``) call ``scan_finished`` once.
@@ -36,6 +37,8 @@ TYPES: dict[str, str] = {
     "q0_closed": "register.q0_closed",  # CB-23: a Q0 gap of the quantum risk register closed (one per opening)
     "agility_asset_moved": "agility.asset_moved",  # CB-25: an asset's fix class changed in a run (same model)
     "agility_system_changed": "agility.system_changed",  # CB-25: a system's fix-class mix changed between baselines
+    "auto_new_asset": "run.auto_new_asset",  # D-NEWASSET: an automatic run started for new assets of a source
+    "auto_skipped": "run.auto_skipped",  # D-NEWASSET: an automatic run was not started (the detail's skip_code)
 }
 EVENT_KINDS = tuple(TYPES)
 SEVERITIES = ("Critical", "High", "Medium", "Low", "Info")
@@ -46,7 +49,9 @@ _DETAIL_KEYS = ("finding_codes", "type", "location", "target", "changes", "asset
                 "item_kind", "item_key", "sub_reason", "new_grade", "opened_at", "run_id",
                 # agility_asset_moved / agility_system_changed (CB-25)
                 "old_class", "new_class", "system_key", "system_label", "system_kind", "old_counts", "new_counts",
-                "old_hardest", "new_hardest", "old_self_fixable_pct", "new_self_fixable_pct", "baseline_run_id")
+                "old_hardest", "new_hardest", "old_self_fixable_pct", "new_self_fixable_pct", "baseline_run_id",
+                # auto_new_asset / auto_skipped (D-NEWASSET)
+                "new_asset_kind", "assets", "window_start", "skip_code")
 
 
 def event_uid(*parts: Any) -> str:

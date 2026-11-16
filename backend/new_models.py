@@ -467,6 +467,8 @@ class CbomCollectionRun(SQLModel, table=True):
     finished_at: datetime.datetime | None = Field(default=None, sa_type=DateTime)
     schedule_id: int | None = Field(default=None, index=True)  # set when a schedule started the run
     drift_at: datetime.datetime | None = Field(default=None, sa_type=DateTime)  # drift events recorded (once)
+    # what started it: manual (Start a scan) | schedule | new_asset (the team's "Scan new assets automatically")
+    trigger: str = Field(default="manual", max_length=16, sa_column_kwargs={"server_default": "manual"})
 
 
 class CbomCollectionJob(SQLModel, table=True):

@@ -820,6 +820,7 @@ def apply_plan(session: Session, team_id: int, user_id: int, plan: Plan, *, node
         if len(plan.creates) > cap["remaining"]:  # build_plan split at the cap; this guards its own transaction
             raise ValueError(SOURCE_CAP.refusal(cap, len(plan.creates)))
     updated = created = 0
+    new_sources: list[CbomCollectionSource] = []
     for item in plan.updates:
         source = session.get(CbomCollectionSource, item["source_id"])
         if source is None or source.team_id != team_id:
@@ -847,6 +848,12 @@ def apply_plan(session: Session, team_id: int, user_id: int, plan: Plan, *, node
         audit(session, team_id=team_id, actor_type="user", actor_id=user_id, action="source.cmdb_create",
               object_type="source", object_id=source.id, changed_fields=["kind", "name", "config", "node_id"])
         created += 1
+        new_sources.append(source)
+    # "Scan new assets automatically": the new sources, in this transaction (imported here: new_assets -> runs ->
+    # planning -> agents)
+    from backend.utilities.cbom_sources import new_assets as NEW_ASSETS
+
+    NEW_ASSETS.note_sources(session, team_id, new_sources, now, kind="cmdb_source")
     log("cmdb import applied", team=team_id, by=user_id, created=created, updated=updated,
         conflicts=len(plan.conflicts) or None, skipped=len(plan.skipped) or None,
         over_limit=len(plan.over_limit) or None, nodes=len({i.get("node_id") for i in plan.creates}) or None)

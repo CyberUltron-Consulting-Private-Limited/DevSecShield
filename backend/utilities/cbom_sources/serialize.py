@@ -288,6 +288,7 @@ def public_run(run: CbomCollectionRun, jobs: list[dict[str, Any]] | None = None,
     """``risk_model``: the team's Mosca now, so ``grades.inputs_changed`` can compare it with the run's snapshot
     (CB-19 PR-2); without it ``inputs_changed`` is null on a run that has a snapshot."""
     from backend.utilities.cbom_sources.qgrade import run_grades
+    from backend.utilities.cbom_sources.run_list import run_trigger
 
     out = {
         "id": run.id,
@@ -295,6 +296,8 @@ def public_run(run: CbomCollectionRun, jobs: list[dict[str, Any]] | None = None,
         "owner_user_id": run.owner_user_id,
         "scan_id": run.scan_id,
         "status": run.status,
+        # what started it: manual | schedule | new_asset (the same rule as the CBOM Scans table's run rows)
+        "trigger": run_trigger(run),
         "include": run.include or {},
         "breakdown": run.breakdown or {},
         "credits": run_credit_summary(run),

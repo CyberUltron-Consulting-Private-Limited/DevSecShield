@@ -227,6 +227,17 @@ def _credits(centi: int | None) -> float:
     return round((centi or 0) / 100, 2)
 
 
+RUN_TRIGGERS = ("manual", "schedule", "new_asset")
+
+
+def run_trigger(run: CbomCollectionRun) -> str:
+    """What started the run: ``manual`` (Start a scan), ``schedule`` or ``new_asset`` (Scan new assets
+    automatically). A value this build does not know reads as its schedule link says."""
+    if run.trigger in RUN_TRIGGERS:
+        return run.trigger
+    return "schedule" if run.schedule_id else "manual"
+
+
 def run_row(run: CbomCollectionRun, counts: dict[str, Any], jobs: dict[str, Any],
             owner: tuple[str | None, str | None] | None) -> dict[str, Any]:
     sources = sorted(jobs["sources"].values(), key=lambda s: (str(s["name"]).casefold(), s["id"] or 0))
@@ -258,6 +269,7 @@ def run_row(run: CbomCollectionRun, counts: dict[str, Any], jobs: dict[str, Any]
         "jobs_done": jobs["jobs_done"],
         "linked_scan_id": run.scan_id,
         "counts_basis": COUNTS_BASIS,
+        "trigger": run_trigger(run),
     }
 
 
@@ -318,7 +330,8 @@ def clear_cache() -> None:
     _COUNTS.clear()
 
 
-__all__ = ["ASSIGNMENT_TO_FINDING", "COUNTS_BASIS", "LIST_LIMIT", "RUN_TO_UNIFIED", "asset_counts", "clear_cache",
-           "finding_status",
-           "grouped_counts", "list_run_rows", "list_runs_for_scan_list", "log_line", "runs_for_scan_list", "run_row", "unified_run_status"]
+__all__ = ["ASSIGNMENT_TO_FINDING", "COUNTS_BASIS", "LIST_LIMIT", "RUN_TO_UNIFIED", "RUN_TRIGGERS", "asset_counts",
+           "clear_cache", "finding_status",
+           "grouped_counts", "list_run_rows", "list_runs_for_scan_list", "log_line", "runs_for_scan_list", "run_row",
+           "run_trigger", "unified_run_status"]
 

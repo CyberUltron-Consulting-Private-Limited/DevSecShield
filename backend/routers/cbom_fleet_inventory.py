@@ -128,6 +128,11 @@ def _save(session: Session, team_id: int, user_id: int, source: CbomInventorySou
         audit(session, team_id=team_id, actor_type="user", actor_id=user_id, action=action,
               object_type="inventory_source", object_id=source.id,
               changed_fields=[f"created:{result.created}", f"updated:{result.updated}", f"missing:{result.missing}"])
+        # "Scan new assets automatically": the new hosts, in this transaction (imported here: new_assets -> runs ->
+        # planning -> agents)
+        from backend.utilities.cbom_sources import new_assets as NEW_ASSETS
+
+        NEW_ASSETS.note_inventory_targets(session, team_id, result.created_targets, now)
     return out
 
 

@@ -1,4 +1,5 @@
-"""CBOM outputs B: diff and drift, schedules, remediation waves, heat-map and certificate calendar, SBOM links.
+"""CBOM outputs B: diff and drift, schedules, scan new assets automatically, remediation waves, heat-map and
+certificate calendar, SBOM links.
 
 Routes follow the CBOM Sources conventions (``backend/utilities/cbom_sources/http.py``): team members only, another
 team's or a missing record is a 404, changes need the creator or a team admin (400, never 403), stale forms get 409,
@@ -26,6 +27,7 @@ from backend.new_models import (
 )
 from backend.utilities.cbom_sources import drift as DRIFT
 from backend.utilities.cbom_sources import heatmap as HEAT
+from backend.utilities.cbom_sources import new_assets as NEW_ASSETS
 from backend.utilities.cbom_sources import sbom_link as SBOM
 from backend.utilities.cbom_sources import schedules as SCHED
 from backend.utilities.cbom_sources import waves as WAVES
@@ -419,6 +421,45 @@ def _delete_schedule(engine, team_id: int, user_id: int, schedule_id: int) -> di
 async def delete_schedule(team_id: TeamId, schedule_id: ObjectId, Authorization: AuthHeader = None):
     engine, user = await authorize(team_id, Authorization)
     return _ok(await _run("delete schedule", team_id, _delete_schedule, engine, team_id, user.id, schedule_id))
+
+
+# ============================================================================ scan new assets automatically
+class NewAssetPolicyBody(BaseModel):
+    """What the settings card saves; a field left out keeps its value (on the first save, its default)."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    enabled: bool | None = None
+    kinds: list[Annotated[str, Field(max_length=32)]] | None = Field(default=None, max_length=10)
+    coalesce_minutes: int | None = Field(default=None, ge=NEW_ASSETS.WINDOW_MIN, le=NEW_ASSETS.WINDOW_MAX)
+    daily_run_cap: int | None = Field(default=None, ge=NEW_ASSETS.RUN_CAP_MIN, le=NEW_ASSETS.RUN_CAP_MAX)
+    daily_credit_cap: float | None = Field(default=None, ge=NEW_ASSETS.CREDIT_CAP_MIN_C / 100,
+                                           le=NEW_ASSETS.CREDIT_CAP_MAX_C / 100)  # credits
+    soc_ack: bool | None = None
+    expected_version: int | None = None
+
+
+def _new_asset_policy(engine, team_id: int, user_id: int) -> dict:
+    with Session(engine) as session:
+        return NEW_ASSETS.policy_view(session, team_id, user_id, utcnow())
+
+
+@router.get(SRC + "/new-asset-policy", dependencies=READ,
+            summary="Scan new assets automatically: the team's policy, today's use of its caps, recent decisions")
+async def get_new_asset_policy(team_id: TeamId, Authorization: AuthHeader = None):
+    engine, user = await authorize(team_id, Authorization)
+    return _ok(await _run("new asset policy", team_id, _new_asset_policy, engine, team_id, user.id))
+
+
+def _save_new_asset_policy(engine, team_id: int, user_id: int, body: NewAssetPolicyBody) -> dict:
+    with Session(engine) as session:
+        return NEW_ASSETS.save_policy(session, team_id, user_id, body, utcnow())
+
+
+@router.put(SRC + "/new-asset-policy", dependencies=WRITE,
+            summary="Turn automatic runs for new assets on or off (the creator or a team admin; credits are charged "
+                    "when a run starts)")
+async def put_new_asset_policy(team_id: TeamId, body: NewAssetPolicyBody, Authorization: AuthHeader = None):
+    engine, user = await authorize(team_id, Authorization)
+    return _ok(await _run("save new asset policy", team_id, _save_new_asset_policy, engine, team_id, user.id, body))
 
 
 # ============================================================================ remediation waves

@@ -116,6 +116,7 @@ def _title(event: dict[str, Any]) -> str:
     what = {"finding.opened": "Finding opened", "finding.resolved": "Finding resolved", "asset.new": "New asset",
             "asset.removed": "Asset removed", "certificate.renewed": "Certificate renewed",
             "certificate.expiring": "Certificate expiring", "schedule.skipped": "Scheduled run skipped",
+            "run.auto_new_asset": "Automatic run for new assets", "run.auto_skipped": "Automatic run skipped",
             "scan.finished": "Scan finished", "integration.test": "Integration test"}.get(event["type"], event["type"])
     parts = [what]
     if finding.get("code"):
