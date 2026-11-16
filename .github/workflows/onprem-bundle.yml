@@ -1,0 +1,126 @@
+# Build the DevSecShield on-prem / air-gap bundle on demand (docs/onprem/INSTALL.md "Build"; docs/ci/README.md
+# "On-prem bundle"). It runs scripts/onprem/build-bundle.sh for one API URL (the frontend inlines it) and uploads the
+# outer devsecshield-onprem-<version>.tar, its .tar.sha256 and MANIFEST.json as a workflow artifact (3 days).
+#
+# workflow_dispatch only: never on pull requests or pushes. GitHub lists a dispatch-only workflow, and lets it run,
+# only once this file is on the default branch (main). No secret is used; the job can only read the repository.
+name: onprem-bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or full commit SHA to build the bundle from"
+        type: string
+        required: true
+        default: dev
+      api_url:
+        description: "https://<api host>[:port] the installs of this bundle serve the API on (inlined into the frontend)"
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: onprem-bundle-${{ inputs.ref }}-${{ inputs.api_url }}
+  cancel-in-progress: false
+
+jobs:
+  bundle:
+    name: Build the on-prem bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    env:
+      API_URL: ${{ inputs.api_url }}
+      OUT: /mnt/onprem
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+          if ! [[ "${API_URL}" =~ ^https://[a-z0-9.-]+(:[0-9]{1,5})?$ ]]; then
+            echo "::error::api_url must be https://<host>[:port] (lower case, no path)"
+            exit 1
+          fi
+
+      - name: Free disk space
+        # The scan worker image alone is about 14 GB unpacked; the hosted runner's free space alone is not enough.
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost \
+            /usr/share/swift /opt/hostedtoolcache /usr/lib/jvm /usr/local/share/powershell /usr/local/share/chromium \
+            /usr/local/lib/node_modules /opt/microsoft /opt/google /opt/az /usr/lib/google-cloud-sdk /opt/pipx \
+            /usr/share/miniconda
+          docker image prune --all --force > /dev/null
+          df -h /
+
+      - name: Enable the containerd image store
+        # build-bundle.sh needs it: it keeps the image digests the bundle pins.
+        run: |
+          set -euo pipefail
+          current='{}'
+          if sudo test -s /etc/docker/daemon.json; then current="$(sudo cat /etc/docker/daemon.json)"; fi
+          sudo mkdir -p /etc/docker
+          jq '. * {"features": {"containerd-snapshotter": true}}' <<<"${current}" |
+            sudo tee /etc/docker/daemon.json > /dev/null
+          sudo systemctl restart docker
+          docker info -f '{{.DriverStatus}}' | grep -q 'io.containerd.snapshotter.v1' ||
+            { echo "::error::Docker did not switch to the containerd image store"; exit 1; }
+
+      - name: Build the bundle
+        run: |
+          set -euo pipefail
+          sudo mkdir -p "${OUT}"
+          sudo chown "${USER}" "${OUT}"
+          scripts/onprem/build-bundle.sh --api-url "${API_URL}" --out "${OUT}"
+
+      - name: Bundle facts
+        id: facts
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tars=("${OUT}"/devsecshield-onprem-*.tar)
+          [[ ${#tars[@]} -eq 1 ]] || { echo "::error::expected one outer tar in ${OUT}, found ${#tars[@]}"; exit 1; }
+          version="${tars[0]##*/devsecshield-onprem-}"
+          version="${version%.tar}"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload the bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: devsecshield-onprem-${{ steps.facts.outputs.version }}
+          path: |
+            /mnt/onprem/devsecshield-onprem-${{ steps.facts.outputs.version }}.tar
+            /mnt/onprem/devsecshield-onprem-${{ steps.facts.outputs.version }}.tar.sha256
+            /mnt/onprem/devsecshield-onprem-${{ steps.facts.outputs.version }}/MANIFEST.json
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Summary
+        env:
+          VERSION: ${{ steps.facts.outputs.version }}
+        run: |
+          set -euo pipefail
+          b="${OUT}/devsecshield-onprem-${VERSION}"
+          {
+            echo "### On-prem bundle ${VERSION}"
+            echo ""
+            echo "| Item | Value |"
+            echo "|---|---|"
+            echo "| API URL | \`${API_URL}\` |"
+            echo "| Outer tar | $(du -h "${b}.tar" | cut -f1) |"
+            echo "| Images archive | $(du -h "${b}/images/devsecshield-images-${VERSION}.tar.gz" | cut -f1) |"
+            echo "| Node downloads | $(du -sh "${b}/node-artifacts" | cut -f1) |"
+            echo "| Outer tar SHA-256 | \`$(cut -d' ' -f1 "${b}.tar.sha256")\` |"
+            echo "| MANIFEST.json SHA-256 | \`$(sha256sum "${b}/MANIFEST.json" | cut -d' ' -f1)\` |"
+            echo ""
+            echo "Publish the outer tar's SHA-256 to the operators out of band: it is the bundle's root of trust."
+          } >> "${GITHUB_STEP_SUMMARY}"

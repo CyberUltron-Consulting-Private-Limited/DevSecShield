@@ -222,6 +222,7 @@ merging one, because an action update runs new third-party code with the workflo
 | `deploy-staging.yml` | push to `staging`; manual | Build the production images; deploy them to staging on every push to `staging` (manual: optional), one run at a time, never cancelled; a push deploys only while its commit is still the tip of `staging` (an older re-run fails "superseded"); the host's disk is checked before the archive is copied and loaded, and only the new, previous and last-passed releases' images and the new archive are kept (`deploy/staging/README.md`, "Disk space") |
 | `scan-node-image.yml` | manual | Release the CBOM scan-node image as a file |
 | `publish-ghcr.yml` | push to dev / staging; PR with label `publish-preview`; manual | Publish all images to GHCR (amd64 + arm64, provenance attested); see [Publish images](#publish-images-ghcr) |
+| `onprem-bundle.yml` | manual only | Build the on-prem / air-gap bundle for one API URL; see [On-prem bundle](#on-prem-bundle-onprem-bundleyml) |
 
 ### Publish images (GHCR)
 
@@ -273,6 +274,22 @@ Immutable tags are written once (first write wins); moving tags only move forwar
 * Not yet: a layer cache (the 10 GB Actions cache is shared with `ci.yml`'s image caches) and retention of `pr-<n>`
   versions after the PR closes (follow-ups).
 
+### On-prem bundle (onprem-bundle.yml)
+`onprem-bundle.yml` builds the offline bundle of the on-prem / air-gap edition (`docs/onprem/INSTALL.md`) with
+`scripts/onprem/build-bundle.sh --api-url "$API_URL" --out /mnt/onprem` on `ubuntu-24.04` (timeout 240 minutes).
+* Trigger: `workflow_dispatch` only, never a PR or a push. GitHub runs a dispatch-only workflow only once the file
+  is on the default branch (`main`).
+* Inputs: `ref` (branch, tag or full commit to build; default `dev`) and `api_url` (required,
+  `https://<api host>[:port]`: the frontend inlines it, so a bundle serves one API URL). `api_url` reaches the shell
+  through `env:` only and is checked against `^https://[a-z0-9.-]+(:[0-9]{1,5})?$` before the build.
+* Permissions: `{}` at the top, `contents: read` on the one job; no secret; checkout with `persist-credentials: false`.
+* It frees disk as `publish-ghcr.yml` does and switches Docker to the containerd image store (the bundle pins image
+  digests).
+* Artifact `devsecshield-onprem-<version>`: the outer `.tar`, its `.tar.sha256` and `MANIFEST.json`, uncompressed,
+  kept 3 days. The job summary lists the version, the sizes and the SHA-256 of the outer tar and of MANIFEST.json.
+  Publish the outer SHA-256 to the operators out of band.
+* Runs one at a time per (`ref`, `api_url`); a running build is never cancelled. Self-tested in
+  `.github/tests/test_onprem_bundle_workflow.py`.
 ### What each `ci.yml` suite runs
 
 | Job | Directory | Commands |
