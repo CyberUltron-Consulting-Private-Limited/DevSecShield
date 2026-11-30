@@ -106,12 +106,15 @@ def test_session_and_otp_auth_validation_happy_paths() -> None:
     "bad, match",
     [
         ({"auth_type": "session"}, "at least one"),
+        (_session_auth(logged_in_indicator=""), "logged_in_indicator"),
+        (_session_auth(logged_in_indicator=None), "logged_in_indicator"),
         (_session_auth(session_cookie="a=1\r\nX-Injected: 2"), "newline"),
         (_session_auth(auth_header_value="Bearer x\nEvil: 1"), "newline"),
         (_session_auth(auth_header_name="Host"), "Invalid auth_header_name"),
         (_session_auth(auth_header_name="Bad Header"), "Invalid auth_header_name"),
         (_session_auth(local_storage_json="not-json"), "valid JSON"),
         (_session_auth(local_storage_json='["list"]'), "JSON object"),
+        (_otp_auth(logged_in_indicator=""), "logged_in_indicator"),
         (_otp_auth(otp_code=""), "otp_code is required"),
         (_otp_auth(otp_source="totp", otp_code=None, totp_secret="not!!base32"), "Base32"),
         (_otp_auth(xpath_of_mpin_field=None), "xpath_of_mpin_field"),
@@ -250,13 +253,14 @@ def test_dast_profiles_crud_with_otp_and_session(monkeypatch: pytest.MonkeyPatch
     assert r2.status_code == 200, r2.text
     assert r2.json()["title"] == "Chola UAT OTP v2"
 
-    # Switching to session mode with no secrets must fail 400
+    # Switching to session mode with no secrets / no logged-in indicator must fail
+    # (422 from DastAuthWrite schema, or 400 from merge-time require_secrets check)
     r3 = client.put(
         f"/{tid}/dast/profiles/{pid}",
         headers=headers,
         json={"auth": {"auth_type": "session"}},
     )
-    assert r3.status_code == 400
+    assert r3.status_code in (400, 422), r3.text
 
     # Switching to session mode with cookie succeeds and redacts cookie
     r4 = client.put(

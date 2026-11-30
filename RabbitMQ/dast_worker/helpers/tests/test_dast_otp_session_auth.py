@@ -211,6 +211,7 @@ def test_session_import_verifies_crawls_and_fails_fast_when_expired(monkeypatch:
             auth_header_name="Authorization",
             auth_header_value=valid_bearer,
             session_check_url=f"{base}/dashboard",
+            logged_in_indicator="Welcome Authenticated User",
         )
         sess2 = establish_session(f"{base}/dashboard", bearer_auth, egress=egress)
         assert sess2 is not None and sess2.verified is True
@@ -220,6 +221,7 @@ def test_session_import_verifies_crawls_and_fails_fast_when_expired(monkeypatch:
             auth_type="session",
             session_cookie="sid=expired-000",
             session_check_url=f"{base}/dashboard",
+            logged_in_indicator="Welcome Authenticated User",
         )
         with pytest.raises(DastAuthError, match="401"):
             establish_session(f"{base}/dashboard", bad_auth, egress=egress)
@@ -230,6 +232,7 @@ def test_session_import_verifies_crawls_and_fails_fast_when_expired(monkeypatch:
             session_cookie=valid_cookie,
             login_url=f"{base}/login",
             session_check_url=f"{base}/redirect-login",
+            logged_in_indicator="Welcome Authenticated User",
         )
         with pytest.raises(DastAuthError, match="redirected to login"):
             establish_session(f"{base}/dashboard", redir_auth, egress=egress)
@@ -308,6 +311,7 @@ def test_dast_agent_accepts_session_and_otp_auth_and_fails_fast_on_bad_session(m
                 auth_type="session",
                 session_cookie="sid=expired-token",
                 session_check_url=f"http://127.0.0.1:{port}/dashboard",
+                logged_in_indicator="Welcome Authenticated User",
             ),
             scan_speed="fast",
             max_urls=5,
@@ -397,6 +401,7 @@ def test_verify_session_fails_closed_on_empty_material(monkeypatch: pytest.Monke
             xpath_of_submit_button="//button[@id='verify-otp']",
             otp_code="123456",
             session_check_url=f"{base}/",  # public 200 without auth when empty
+            logged_in_indicator="Welcome Authenticated User",
         )
         # Force a public 200 landing so a missing fail-closed check would previously pass
         from helpers.agent import session_auth as sa
@@ -404,6 +409,16 @@ def test_verify_session_fails_closed_on_empty_material(monkeypatch: pytest.Monke
         egress = ScanEgress([f"{base}/", f"{base}/login"])
         with pytest.raises(DastAuthError, match="no cookie"):
             sa.verify_session(empty, auth, f"{base}/", egress=egress)
+
+        # Material present but no logged_in_indicator must also fail closed (public 200 false-verify)
+        with_material = CapturedSession(origin=base, cookie_header=_cookie)
+        bare = AuthRequirements(
+            auth_type="session",
+            session_cookie=_cookie,
+            session_check_url=f"{base}/",
+        )
+        with pytest.raises(DastAuthError, match="logged_in_indicator"):
+            sa.verify_session(with_material, bare, f"{base}/", egress=egress)
     finally:
         srv.shutdown()
         srv.server_close()
@@ -434,6 +449,27 @@ def test_password_auth_requires_login_url() -> None:
                 xpath_of_username_field="//u",
                 xpath_of_password_field="//p",
                 xpath_of_submit_button="//b",
+            )
+        )
+
+
+def test_session_and_otp_require_logged_in_indicator() -> None:
+    from helpers.agent.context import validate_auth_for_worker
+
+    with pytest.raises(Exception, match="logged_in_indicator"):
+        validate_auth_for_worker(
+            AuthRequirements(auth_type="session", session_cookie="sid=abc")
+        )
+    with pytest.raises(Exception, match="logged_in_indicator"):
+        validate_auth_for_worker(
+            AuthRequirements(
+                auth_type="otp_form",
+                login_url="https://portal.example/login",
+                username="7011554991",
+                xpath_of_username_field="//u",
+                xpath_of_otp_field="//o",
+                xpath_of_submit_button="//b",
+                otp_code="123456",
             )
         )
 

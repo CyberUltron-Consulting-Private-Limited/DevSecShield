@@ -573,6 +573,11 @@ def verify_session(
         )
     check_url = (auth.session_check_url or "").strip() or target_url
     indicator = (auth.logged_in_indicator or "").strip() or None
+    if not indicator:
+        raise DastAuthError(
+            "Session verification failed: logged_in_indicator is required "
+            "(text that only appears when logged in). Without it a public HTTP 200 page would false-verify."
+        )
 
     # Browser storage sessions must be verified in Chromium so JS can read localStorage/sessionStorage.
     if (session.local_storage or session.session_storage) and egress_proxy:

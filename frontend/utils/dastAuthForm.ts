@@ -123,6 +123,12 @@ export function validateDastAuthForm(
         return { valid: false, message: "sessionStorage JSON is not valid JSON." };
       }
     }
+    if (!t(form.loggedInIndicator)) {
+      return {
+        valid: false,
+        message: "Logged-in text is required (text that only appears when authenticated, e.g. Logout).",
+      };
+    }
     return { valid: true };
   }
 
@@ -131,6 +137,12 @@ export function validateDastAuthForm(
     return {
       valid: false,
       message: "OTP login requires Login URL, mobile/email, identifier XPath, OTP input XPath, and Verify button XPath.",
+    };
+  }
+  if (!t(form.loggedInIndicator)) {
+    return {
+      valid: false,
+      message: "Logged-in text is required (text that only appears when authenticated, e.g. Logout).",
     };
   }
   if (form.otpSource === "totp") {

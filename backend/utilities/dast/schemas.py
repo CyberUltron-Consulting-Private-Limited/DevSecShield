@@ -92,6 +92,7 @@ def validate_auth_fields(
     totp_secret: str | None,
     mpin: str | None,
     xpath_of_mpin_field: str | None,
+    logged_in_indicator: str | None = None,
     require_secrets: bool,
 ) -> None:
     _reject_crlf(session_cookie, "session_cookie")
@@ -130,6 +131,11 @@ def validate_auth_fields(
                 "Session import requires at least one of session_cookie, auth_header_value, "
                 "local_storage_json, or session_storage_json"
             )
+        # Positive login proof: without indicator, a public HTTP 200 check URL would false-verify.
+        if not _has_text(logged_in_indicator):
+            raise ValueError(
+                "logged_in_indicator is required for session import (text that only appears when logged in)"
+            )
         return
 
     if auth_type == "otp_form":
@@ -143,6 +149,11 @@ def validate_auth_fields(
             raise ValueError("xpath_of_otp_field is required for OTP form authentication")
         if not _has_text(xpath_of_submit_button):
             raise ValueError("xpath_of_submit_button is required for OTP form authentication")
+        if not _has_text(logged_in_indicator):
+            raise ValueError(
+                "logged_in_indicator is required for OTP form authentication "
+                "(text that only appears when logged in)"
+            )
         src = otp_source or "static"
         if src == "totp":
             if require_secrets or _has_text(totp_secret):
@@ -204,6 +215,7 @@ class DastAuthWrite(BaseModel):
             totp_secret=self.totp_secret,
             mpin=self.mpin,
             xpath_of_mpin_field=self.xpath_of_mpin_field,
+            logged_in_indicator=self.logged_in_indicator,
             require_secrets=False,  # profile update may leave secrets blank to preserve stored ones
         )
         return self

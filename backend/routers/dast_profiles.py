@@ -84,6 +84,7 @@ def _auth_from_write(auth: DastAuthWrite, existing: dict | None = None) -> dict:
             totp_secret=payload.get("totp_secret"),
             mpin=payload.get("mpin"),
             xpath_of_mpin_field=payload.get("xpath_of_mpin_field"),
+            logged_in_indicator=payload.get("logged_in_indicator"),
             require_secrets=True,
         )
     except ValueError as exc:

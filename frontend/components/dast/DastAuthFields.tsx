@@ -240,7 +240,7 @@ export function DastAuthFields({
             />
           </div>
           <div className="space-y-1.5">
-            <FieldLabel htmlFor={`${idPrefix}-logged-in-indicator`} infoId="dast.cfg.logged_in_indicator" labelClassName={labelClass}>
+            <FieldLabel htmlFor={`${idPrefix}-logged-in-indicator`} infoId="dast.cfg.logged_in_indicator" labelClassName={labelClass} required>
               Logged-in text
             </FieldLabel>
             <Input
@@ -437,7 +437,7 @@ export function DastAuthFields({
             />
           </div>
           <div className="space-y-1.5">
-            <FieldLabel htmlFor={`${idPrefix}-otp-indicator`} infoId="dast.cfg.logged_in_indicator" labelClassName={labelClass}>
+            <FieldLabel htmlFor={`${idPrefix}-otp-indicator`} infoId="dast.cfg.logged_in_indicator" labelClassName={labelClass} required>
               Logged-in text
             </FieldLabel>
             <Input

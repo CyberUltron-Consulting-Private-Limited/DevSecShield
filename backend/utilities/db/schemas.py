@@ -249,6 +249,7 @@ class AuthRequirements(BaseModel):
             totp_secret=self.totp_secret,
             mpin=self.mpin,
             xpath_of_mpin_field=self.xpath_of_mpin_field,
+            logged_in_indicator=self.logged_in_indicator,
             require_secrets=True,
         )
         return self

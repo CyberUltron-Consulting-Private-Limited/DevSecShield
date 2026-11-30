@@ -50,6 +50,11 @@ const sessionForm = {
   loggedInIndicator: "My Loans",
 };
 assert.equal(validateDastAuthForm(sessionForm).valid, true);
+assert.equal(
+  validateDastAuthForm({ ...sessionForm, loggedInIndicator: "" }).valid,
+  false,
+  "session without logged-in text must fail"
+);
 const sessionPayload = buildDastAuthPayload(sessionForm);
 assert.equal(sessionPayload.auth_type, "session");
 assert.equal(sessionPayload.session_cookie, "sid=abc123");
@@ -72,8 +77,14 @@ const otpForm = {
   mpin: "4321",
   xpathMpin: "//input[@name='mpin']",
   xpathMpinSubmit: "//button[@id='confirm']",
+  loggedInIndicator: "My Loans",
 };
 assert.equal(validateDastAuthForm(otpForm).valid, true);
+assert.equal(
+  validateDastAuthForm({ ...otpForm, loggedInIndicator: "" }).valid,
+  false,
+  "otp without logged-in text must fail"
+);
 assert.equal(validateDastAuthForm({ ...otpForm, xpathMpin: "" }).valid, false, "mpin without xpath is invalid");
 const otpPayload = buildDastAuthPayload(otpForm);
 assert.equal(otpPayload.auth_type, "otp_form");

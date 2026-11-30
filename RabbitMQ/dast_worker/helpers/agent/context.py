@@ -66,6 +66,11 @@ def validate_auth_for_worker(auth) -> None:
                 "Session import requires at least one of session_cookie, auth_header_value, "
                 "local_storage_json, or session_storage_json"
             )
+        if not (getattr(auth, "logged_in_indicator", None) and str(auth.logged_in_indicator).strip()):
+            raise Exception(
+                "logged_in_indicator is required for session import "
+                "(text that only appears when logged in)"
+            )
         return
     if auth_type == "otp_form":
         if (
@@ -78,6 +83,11 @@ def validate_auth_for_worker(auth) -> None:
             raise Exception(
                 "login_url, username, xpath_of_username_field, xpath_of_otp_field, "
                 "and xpath_of_submit_button are required for OTP form authentication"
+            )
+        if not (getattr(auth, "logged_in_indicator", None) and str(auth.logged_in_indicator).strip()):
+            raise Exception(
+                "logged_in_indicator is required for OTP form authentication "
+                "(text that only appears when logged in)"
             )
         otp_source = getattr(auth, "otp_source", None) or "static"
         if otp_source == "totp":
