@@ -103,9 +103,28 @@ STATUS_KEY = "risk_posture_status"
 # an SBOM whose only vulnerabilities are matches on versions guessed from a range: the worst-case score over them,
 # marked unverified, so the scan still meets the filter tier it could be in (review 6064315680 of #505, finding 5);
 # "incomplete": it finished but did not cover what a score needs (an SBOM with no package inventoried), shown
-# "incomplete", never A; "not_scored": pending, running, failed or cancelled, shown "—".
-STATUSES = ("scored", "unverified", "incomplete", "not_scored")
+# "incomplete", never A; "not_scored": pending, running, failed or cancelled, shown "—"; "not_assessed": a CBOM that
+# completed with nothing a score can be judged on (no cryptographic asset inventoried, or only legacy rows without
+# finding data), shown "Not assessed" with ``risk_not_assessed_reason``, never "0 · A" (review 6108374811 of #505).
+STATUSES = ("scored", "unverified", "incomplete", "not_scored", "not_assessed")
 UNVERIFIED_KEY = "risk_unverified"
+NOT_ASSESSED = "not_assessed"
+NOT_ASSESSED_LABEL = "Not assessed"  # the words every surface prints (the Board Report's card: "NOT ASSESSED")
+REASON_KEY = "risk_not_assessed_reason"
+REASON_CODE_KEY = "risk_not_assessed_code"
+# the flat fields PR #500 puts on a CBOM row and card next to ``risk_posture``
+FLAT_KEYS = ("risk_score", "risk_grade", "risk_label")
+
+
+def not_assessed_field(code: str, reason: str, *, flat: bool = True) -> dict[str, Any]:
+    """What a CBOM row, card or tile spreads when nothing could be judged: no posture, the status "not_assessed", why
+    (``code`` is the roll-up's ``NOT_ASSESSED_*``, ``reason`` its sentence), no unverified note, and #500's flat
+    ``risk_score`` / ``risk_grade`` / ``risk_label`` nulled so no reader finds a 0 / A beside it."""
+    out: dict[str, Any] = {POSTURE_KEY: None, STATUS_KEY: NOT_ASSESSED, REASON_KEY: reason, REASON_CODE_KEY: code,
+                           UNVERIFIED_KEY: None}
+    if flat:
+        out.update(dict.fromkeys(FLAT_KEYS))
+    return out
 
 
 def posture_field(impact_counts: Mapping[str, int], *, judged: bool = True, incomplete: bool = False,
@@ -201,5 +220,6 @@ def gate_dashboard(scan_type: str, dashboard: Any, scan_status: Any) -> Any:
     return out
 
 
-__all__ = ["ai_bom_scores_now", "IMPACT_RISK", "KIND_UNCONFIRMED", "POSTURE_KEY", "RISK_BANDS", "SEVERITIES", "STATUSES", "STATUS_KEY", "UNVERIFIED_KEY", "gate_dashboard", "unverified_note", "average_risk", "average_risk_of", "impact_risk",
+__all__ = ["FLAT_KEYS", "NOT_ASSESSED", "NOT_ASSESSED_LABEL", "REASON_CODE_KEY", "REASON_KEY", "not_assessed_field",
+           "ai_bom_scores_now", "IMPACT_RISK", "KIND_UNCONFIRMED", "POSTURE_KEY", "RISK_BANDS", "SEVERITIES", "STATUSES", "STATUS_KEY", "UNVERIFIED_KEY", "gate_dashboard", "unverified_note", "average_risk", "average_risk_of", "impact_risk",
            "posture", "posture_field", "posture_of", "risk_band"]

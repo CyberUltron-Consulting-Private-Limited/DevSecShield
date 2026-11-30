@@ -68,7 +68,11 @@ from backend.utilities.dashboard.cbom_team_rollup import (
     IMPACT_LEVELS,
     LE_30,
     LE_90,
+    NOT_ASSESSED_LEGACY_ONLY,
+    NOT_ASSESSED_NO_ASSETS,
+    NOT_ASSESSED_NO_SCANS,
     SOURCE_SOURCES,
+    TEAM_NOT_ASSESSED_REASONS,
     UNKNOWN,
     VALID,
     AssetAgg,
@@ -76,6 +80,7 @@ from backend.utilities.dashboard.cbom_team_rollup import (
     current_collections,
     posture_active,
     removed_collections,
+    view_not_assessed,
 )
 from backend.utilities.pdf import cbom_deliverable_text as authored
 from backend.utilities.pdf import cbom_kb_text as kb_text
@@ -132,9 +137,11 @@ H_APP_DISCLAIMERS = "Appendix C. Disclaimers and limits"
 # standards and regulatory wording lives in cbom_deliverable_text.py with its provenance.
 # ---------------------------------------------------------------------------------------------
 NO_DATA_NOTE = "No data: no completed CBOM scans."
-REASON_NO_SCANS = "No completed CBOM scans are available for this team."
-REASON_NO_ASSETS = "The completed scans inventoried no cryptographic assets."
-REASON_LEGACY_ONLY = "Every latest scan is in legacy format and carries no finding data."
+# the roll-up's words, one per reason of its ``view_not_assessed`` (the dashboard tile prints the same)
+_REASONS = TEAM_NOT_ASSESSED_REASONS
+REASON_NO_SCANS = _REASONS[NOT_ASSESSED_NO_SCANS]
+REASON_NO_ASSETS = _REASONS[NOT_ASSESSED_NO_ASSETS]
+REASON_LEGACY_ONLY = _REASONS[NOT_ASSESSED_LEGACY_ONLY]
 NOT_ASSESSED_EXPLANATION = (
     "No posture grade is assigned: a grade is shown only when current cryptographic assets "
     "have been inventoried and their findings can be read."
@@ -291,20 +298,11 @@ class PostureGrade:
 
 
 def _not_assessed_reason(view: TeamCbomView) -> str | None:
-    if view.is_empty:
-        return REASON_NO_SCANS
-    # Posture facts with findings are enough to grade, even with no crypto assets.
-    if view.asset_occurrences <= 0 and not posture_active(view):
-        return REASON_NO_ASSETS
-    if (
-        view.compliance_sources_pooled == 0
-        and not any(asset.current and asset.finding_codes for asset in view.assets)
-        and not posture_active(view)
-    ):
-        # only legacy rows: they carry no finding codes to grade (they are still counted as findings with their
-        # stored impact in issue_by_impact, as on the scan page; the grade is not built from them alone)
-        return REASON_LEGACY_ONLY
-    return None
+    """Why the team has no grade, in this report's words; None when it has one. The rule is the roll-up's
+    ``view_not_assessed``: the one the dashboard tile and every scan's row, card and PDF ask too (review 6108374811
+    of #505), so "NOT ASSESSED" here is never "0 · A" there."""
+    code = view_not_assessed(view)
+    return None if code is None else _REASONS[code]
 
 
 def _posture_issue_counts(view: TeamCbomView) -> tuple[int, int, int, int]:

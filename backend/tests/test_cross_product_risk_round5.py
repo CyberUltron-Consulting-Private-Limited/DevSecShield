@@ -163,3 +163,97 @@ def test_the_tiles_print_the_scope_they_counted():
     for page in ("sast", "sbom_sca", "iac", "dast", "llm", "mcp"):
         src = (REPO / "frontend" / "app" / "[team_id]" / page / "page.tsx").read_text(encoding="utf-8")
         assert "riskScopeText(" in src and 'data-testid="risk-scope"' in src, page
+
+
+# ---------------------------------------------------------------------------------------------
+# "Not assessed" (review 6108374811, 2): ONE predicate for the Board Report, the tile and a scan
+# ---------------------------------------------------------------------------------------------
+def _fixture_scans():
+    import json
+
+    raw = json.loads((REPO / "backend" / "tests" / "fixtures" / "cbom_team_rollup_scans.json").read_text("utf-8"))
+    return raw["scans"]
+
+
+def _shapes():
+    """Stored ``scan_data`` of every kind the roll-up meets: the fixture's real engine run-objects (full fidelity,
+    legacy, with and without posture facts, failed, running) and, of each successful one, the same scan with no asset,
+    with its finding codes stripped, and with clean rows only."""
+    import copy
+
+    out = []
+    for scan in _fixture_scans():
+        data, status = scan.get("scan_data"), scan.get("status")
+        out.append((f"scan{scan['id']}", status, data))
+        if status != "success" or not isinstance(data, dict):
+            continue
+        rows = [r for r in data.get("results") or [] if isinstance(r, dict)]
+        no_asset = {**copy.deepcopy(data), "results": []}
+        out.append((f"scan{scan['id']}-no-asset", status, no_asset))
+        bare = copy.deepcopy(data)
+        bare.pop("cbom_posture", None)
+        out.append((f"scan{scan['id']}-no-asset-no-posture", status, {**bare, "results": []}))
+        out.append((f"scan{scan['id']}-no-codes", status, {**bare, "results": [
+            {k: v for k, v in r.items() if k != "finding_codes"} for r in rows]}))
+        out.append((f"scan{scan['id']}-clean", status, {**bare, "results": [
+            {**r, "finding_codes": [], "weak": False, "quantum_safe": True} for r in rows]}))
+        out.append((f"scan{scan['id']}-rows-only", status, {"results": copy.deepcopy(rows)}))
+        out.append((f"scan{scan['id']}-rows-only-no-codes", status, {"results": [
+            {k: v for k, v in r.items() if k != "finding_codes"} for r in rows]}))
+    out += [("none", "success", None), ("empty", "success", {}), ("no-results-key", "success", {"duration_of_scan": 1}),
+            ("results-not-a-list", "success", {"results": "x"}), ("junk-rows", "success", {"results": [1, "a", None]}),
+            ("empty-results", "success", {"results": []}), ("bom-only", "success", {"cbom_json": {"components": []}})]
+    return out
+
+
+def _one_scan_view(status, data):
+    import datetime as dt
+
+    from backend.utilities.dashboard import cbom_team_rollup as rollup
+
+    when = dt.datetime(2026, 11, 25, 9, 0, tzinfo=dt.timezone.utc)
+    head = rollup.ScanHead(id=7, team_id=1, scan_type="cbom", title="t", status=status, created_at=when,
+                           last_updated=when, scan_metadata={"repo_url": "https://github.com/acme/app", "branch": "main"})
+    return rollup.fold_scans([head], lambda ids: {i: data for i in ids}, team_id=1, team_name="t", now=when)
+
+
+def test_a_scan_is_not_assessed_exactly_when_the_board_report_of_its_team_is():
+    """The row, the results card and the scan PDF ask ``scan_not_assessed``; the Board Report and the tile ask
+    ``view_not_assessed``. For a team whose only scan it is, the two give the same answer on every stored shape."""
+    from backend.utilities.dashboard import cbom_team_rollup as rollup
+    from backend.utilities.pdf import cbom_board_report_pdf as board
+
+    seen = set()
+    for name, status, data in _shapes():
+        view = _one_scan_view(status, data)
+        want = rollup.view_not_assessed(view)
+        assert rollup.scan_not_assessed(data, status=status) == want, name
+        reason = board._not_assessed_reason(view)
+        assert reason == (None if want is None else rollup.TEAM_NOT_ASSESSED_REASONS[want]), name
+        assert board.posture_grade(view).assessed == (want is None), name
+        seen.add(want)
+    assert seen == {None, *rollup.NOT_ASSESSED_CODES}  # every branch of the rule is met by a shape above
+
+
+@pytest.mark.parametrize("kwargs,want", [
+    (dict(included=0, occurrences=0, graded_sources=0, finding_codes=False, posture_findings=False), "no_scans"),
+    (dict(included=1, occurrences=0, graded_sources=1, finding_codes=False, posture_findings=False), "no_assets"),
+    (dict(included=1, occurrences=0, graded_sources=1, finding_codes=False, posture_findings=True), None),
+    (dict(included=1, occurrences=3, graded_sources=0, finding_codes=False, posture_findings=False), "legacy_only"),
+    (dict(included=1, occurrences=3, graded_sources=0, finding_codes=True, posture_findings=False), None),
+    (dict(included=1, occurrences=3, graded_sources=1, finding_codes=False, posture_findings=False), None),  # clean: A
+])
+def test_the_one_rule(kwargs, want):
+    from backend.utilities.dashboard import cbom_team_rollup as rollup
+
+    assert rollup.not_assessed(**kwargs) == want
+
+
+def test_there_is_one_rule_and_every_surface_asks_it():
+    """No surface keeps its own copy: the Board Report, the tile gate, the row gate, the results card and the scan
+    and run PDFs reach ``cbom_team_rollup.not_assessed`` through ``view_not_assessed`` / ``scan_not_assessed``."""
+    backend = REPO / "backend" / "utilities"
+    board = (backend / "pdf" / "cbom_board_report_pdf.py").read_text(encoding="utf-8")
+    assert "code = view_not_assessed(view)" in board and "view.asset_occurrences <= 0 and not posture_active" not in board
+    assert "view_not_assessed(view)" in (backend / "dashboard" / "scan_list.py").read_text(encoding="utf-8")
+    assert "scan_not_assessed(scan_data)" in (backend / "db" / "scan_list_item.py").read_text(encoding="utf-8")

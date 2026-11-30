@@ -216,13 +216,46 @@ def test_one_stored_scan_reads_one_score_and_one_note_everywhere(tmp_path):
         assert note in (None, grade.note)
 
 
+def _legacy(impact, i, **extra):
+    """A row of the old scan format: no ``finding_codes`` (a finding by its stored ``weak`` flag and impact)."""
+    row = _crypto(impact, i, **extra)
+    del row["finding_codes"]
+    return row
+
+
+# nothing a score can be judged on (review 6108374811 of #505): the Board Report says NOT ASSESSED, and so do the rest
+NO_ASSET = []  # the scan inventoried no cryptographic asset (a repository without crypto calls, or one not read)
+LEGACY_CLEAN = [{"title": "AES-256-GCM", "algorithm_name": "AES", "algorithm_type": "block-cipher", "impact": "Low",
+                 "weak": False, "crypto_strength": "strong", "quantum_safe": True, "location": "src/a.py"}]
+LEGACY_WEAK = [_legacy("High", 1), _legacy("High", 2)]
+_NOT_ASSESSED = {"no-asset": (NO_ASSET, "no_assets"), "legacy-clean": (LEGACY_CLEAN, "legacy_only"),
+                 "legacy-2-weak-highs": (LEGACY_WEAK, "legacy_only")}
+
+
 @pytest.mark.parametrize("rows", [
     [_crypto("High", 1)], [_crypto("Critical", 1), _crypto("Low", 2)], [_crypto("Medium", i) for i in range(8)],
     TEST_HIGHS, UNCONFIRMED_MD5, UNCONFIRMED_OLD, [_crypto("Low", 99)] + UNCONFIRMED_MD5,
-])
-def test_board_report_equals_the_dashboard_tile(rows):
-    grade, tile, _row = _board_and_tile(rows)
-    assert (grade.score, grade.grade) == _sg(tile)
+    NO_ASSET, LEGACY_CLEAN, LEGACY_WEAK,
+], ids=["1-high", "critical-and-low", "8-mediums", "test-code-only", "unconfirmed-only", "unconfirmed-old-row",
+        "low-plus-unconfirmed", "no-asset", "legacy-clean", "legacy-2-weak-highs"])
+def test_board_report_equals_the_dashboard_tile(rows, request):
+    from backend.utilities.dashboard import cbom_team_rollup as rollup
+
+    grade, tile, row = _board_and_tile(rows)
+    case = request.node.callspec.id
+    assert grade.assessed == (case not in _NOT_ASSESSED)
+    if not grade.assessed:
+        # NOT ASSESSED on the Board Report is "Not assessed" on the tile and on the row, with the reason: never the
+        # "0 · A Low risk" (or, for two weak Highs in legacy rows, "50 · D") they read before
+        code = _NOT_ASSESSED[case][1]
+        assert grade.reason == rollup.TEAM_NOT_ASSESSED_REASONS[code] == tile["risk_not_assessed_reason"]
+        assert row["risk_not_assessed_reason"] == rollup.SCAN_NOT_ASSESSED_REASONS[code]
+        for got in (tile, row):
+            assert got[P] is None and got[S] == "not_assessed" and got["risk_not_assessed_code"] == code
+            assert (got["risk_score"], got["risk_grade"], got["risk_label"]) == (None, None, None)  # #500's flat fields
+            assert got[U] is None
+        return
+    assert (grade.score, grade.grade) == _sg(tile) == _sg(row)
     assert grade.status == tile[S]
 
 

@@ -2897,6 +2897,76 @@ def posture_active(view: TeamCbomView) -> bool:
     return any(_finding_codes(agg.fact) for agg in posture.facts)
 
 
+# ---------------------------------------------------------------------------------------------
+# "Not assessed": the ONE rule of every CBOM risk score (review 6108374811 of #505)
+# ---------------------------------------------------------------------------------------------
+# A 0 / A "Low risk" is an assurance statement, and with nothing inventoried nothing was judged (the scanner may
+# simply not read that language or layout).  The Board Report (D14), the dashboard tile, a scan's list row, its
+# results card and its PDF headline all ask ``not_assessed`` below, so the five can never disagree again.
+NOT_ASSESSED_NO_SCANS = "no_scans"  # no completed scan with a readable result
+NOT_ASSESSED_NO_ASSETS = "no_assets"  # completed, and no cryptographic asset inventoried
+NOT_ASSESSED_LEGACY_ONLY = "legacy_only"  # only legacy-format rows: they carry no finding codes to grade
+NOT_ASSESSED_CODES = (NOT_ASSESSED_NO_SCANS, NOT_ASSESSED_NO_ASSETS, NOT_ASSESSED_LEGACY_ONLY)
+# the reason a single scan's row, card and PDF print (the Board Report words the team's in its own module)
+SCAN_NOT_ASSESSED_REASONS = {
+    NOT_ASSESSED_NO_SCANS: "The scan stored no CBOM result.",
+    NOT_ASSESSED_NO_ASSETS: "The scan inventoried no cryptographic assets.",
+    NOT_ASSESSED_LEGACY_ONLY: "The scan is in legacy format and carries no finding data.",
+}
+TEAM_NOT_ASSESSED_REASONS = {
+    NOT_ASSESSED_NO_SCANS: "No completed CBOM scans are available for this team.",
+    NOT_ASSESSED_NO_ASSETS: "The completed scans inventoried no cryptographic assets.",
+    NOT_ASSESSED_LEGACY_ONLY: "Every latest scan is in legacy format and carries no finding data.",
+}
+
+
+def not_assessed(*, included: int, occurrences: int, graded_sources: int, finding_codes: bool,
+                 posture_findings: bool) -> str | None:
+    """Why a risk score cannot be given (a ``NOT_ASSESSED_*`` code), or None when it can.
+
+    ``included``: scans with a readable result; ``occurrences``: current crypto assets; ``graded_sources``: current
+    full-fidelity sources; ``finding_codes``: a current asset carries a finding code; ``posture_findings``: a
+    configuration-posture fact carries a finding (enough to grade, even with no crypto asset)."""
+    if included <= 0:
+        return NOT_ASSESSED_NO_SCANS
+    if occurrences <= 0 and not posture_findings:
+        return NOT_ASSESSED_NO_ASSETS
+    if graded_sources == 0 and not finding_codes and not posture_findings:
+        # only legacy rows: they carry no finding codes to grade (they are still counted as findings with their
+        # stored impact in issue_by_impact, as on the scan page; the grade is not built from them alone)
+        return NOT_ASSESSED_LEGACY_ONLY
+    return None
+
+
+def view_not_assessed(view: TeamCbomView) -> str | None:
+    """``not_assessed`` of a team's roll-up: the Board Report's card and the dashboard tile."""
+    return not_assessed(
+        included=int(not view.is_empty),
+        occurrences=int(view.asset_occurrences or 0),
+        graded_sources=int(view.compliance_sources_pooled or 0),
+        finding_codes=any(asset.current and asset.finding_codes for asset in view.assets),
+        posture_findings=posture_active(view),
+    )
+
+
+def scan_not_assessed(scan_data: Any, *, status: Any = STATUS_SUCCESS) -> str | None:
+    """``not_assessed`` of ONE scan, read by the roll-up's own reader (``extract_scan_facts``): what
+    ``view_not_assessed`` answers for a team whose only scan this is (``test_cross_product_risk_round5`` holds the two
+    together).  A scan that did not succeed has no result to read: ``NOT_ASSESSED_NO_SCANS``."""
+    head = ScanHead(id=0, team_id=0, scan_type="cbom", title="", status="" if status is None else str(status),
+                    created_at=_EPOCH, last_updated=_EPOCH, scan_metadata=None)
+    facts = extract_scan_facts(head, scan_data)
+    posture = facts.posture
+    return not_assessed(
+        included=int(facts.included),
+        occurrences=len(facts.assets),
+        graded_sources=int(facts.fidelity == FIDELITY_FULL),
+        finding_codes=any(asset.finding_codes for asset in facts.assets),
+        posture_findings=posture is not None and posture.state in ("assessed", "partial")
+        and any(_finding_codes(fact) for fact in posture.facts),
+    )
+
+
 def _posture_warnings(scans: Sequence[ScanFacts]) -> tuple[str, ...]:
     lines = [
         f"scan #{facts.scan_id}: {text}"
@@ -3728,6 +3798,15 @@ def load_team_cbom_view(engine: Any, team_id: int, *, now: datetime | None = Non
 
 
 __all__ = [
+    "NOT_ASSESSED_CODES",
+    "NOT_ASSESSED_LEGACY_ONLY",
+    "NOT_ASSESSED_NO_ASSETS",
+    "NOT_ASSESSED_NO_SCANS",
+    "SCAN_NOT_ASSESSED_REASONS",
+    "TEAM_NOT_ASSESSED_REASONS",
+    "not_assessed",
+    "scan_not_assessed",
+    "view_not_assessed",
     "asset_identity",
     "current_collections",
     "removed_collections",

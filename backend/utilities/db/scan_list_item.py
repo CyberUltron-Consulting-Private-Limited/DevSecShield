@@ -580,15 +580,32 @@ def _cbom_gate(scan: Scan, row: dict, rows: list) -> dict:
     * #500's ``risk_posture`` without a status: unchanged, plus ``scored`` (``not_scored`` for a null posture, never a
       computed 0 · A next to it);
     * neither #500 field: ``risk_rollup.cbom_posture_field`` over the rows (test code not scored; unconfirmed
-      settings "unverified")."""
+      settings "unverified").
+
+    Before any of these (review 6108374811 of #505): a successful scan nothing could be judged on (no cryptographic
+    asset inventoried, or only legacy rows without finding data: ``cbom_not_assessed``, the Board Report's rule) is
+    "not_assessed" with the reason, and this DOES override #500's ``scored`` 0 / A: an A is an assurance statement."""
     if str(scan.scan_status or "").lower() != "success":
         return {**row, risk_scale.POSTURE_KEY: None, risk_scale.STATUS_KEY: "not_scored",
                 "risk_score": None, "risk_grade": None, "risk_label": None}
-    return gate_judged(row, rows)
+    return gate_judged(row, rows, cbom_not_assessed(scan.scan_data))
 
 
-def gate_judged(out: dict, rows: list) -> dict:
-    """``_cbom_gate`` for a judged scan or team (the tile uses it too): pass a status through, else compute."""
+def cbom_not_assessed(scan_data: object) -> tuple[str, str] | None:
+    """``(code, reason)`` when a successful CBOM scan cannot be given a risk score, else None: the roll-up's
+    ``scan_not_assessed`` (the predicate the Board Report and the dashboard tile ask of the team), with the sentence
+    a single scan's row, results card and PDF headline print."""
+    from backend.utilities.dashboard.cbom_team_rollup import SCAN_NOT_ASSESSED_REASONS, scan_not_assessed
+
+    code = scan_not_assessed(scan_data)
+    return None if code is None else (code, SCAN_NOT_ASSESSED_REASONS[code])
+
+
+def gate_judged(out: dict, rows: list, not_assessed: tuple[str, str] | None = None) -> dict:
+    """``_cbom_gate`` for a judged scan or team (the tile uses it too): "not_assessed" first (``(code, reason)``: it
+    replaces any score, #500's ``scored`` 0 / A included), else pass a status through, else compute."""
+    if not_assessed is not None:
+        return {**out, **risk_scale.not_assessed_field(*not_assessed)}
     if out.get(risk_scale.STATUS_KEY):
         return out
     if risk_scale.POSTURE_KEY in out:

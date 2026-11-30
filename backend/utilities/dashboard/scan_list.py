@@ -1753,14 +1753,20 @@ def rollup_code_rows(scans: list[Scan], view: Any) -> dict[int, list]:
     return out
 
 
-def _gate_cbom_tile(counted: list, sources: Any, out: dict, rows: Any) -> dict:
+def _gate_cbom_tile(counted: list, sources: Any, out: dict, rows: Any, view: Any = None) -> dict:
     """The CBOM tile's one risk score, gated like every product (review 6064315680 of #505, 4). It only gates (reviews
     6065663183 and 6066492618 of #505): with no successful code scan and no Sources row counted, no score,
     ``not_scored``, and #500's flat ``risk_score`` / ``risk_grade`` / ``risk_label`` nulled ("—", never "0 · A" for a
     team whose scans failed). A judged team's card passes any status it carries through (#500's ``scored``,
     ``unverified``, ``incomplete``); without #500's fields the score is ``risk_rollup.cbom_posture_field`` over
     ``rows`` (the rows the summary counts: test code not scored, unconfirmed settings "unverified"), never the
-    severity distribution."""
+    severity distribution.
+
+    A judged team nothing can be graded on is "not_assessed" with the reason (review 6108374811 of #505): the
+    roll-up's ``view_not_assessed`` over ``view``, the very view and rule of the Board Report's card. A scan that
+    inventoried no cryptographic asset adds nothing to that view, so it is left out of the tile; when no scan with
+    assets is left, the tile reads "Not assessed", never "0 · A"."""
+    from backend.utilities.dashboard.cbom_team_rollup import TEAM_NOT_ASSESSED_REASONS, view_not_assessed
     from backend.utilities.db.scan_list_item import gate_judged
 
     judged = bool(counted) or bool(getattr(sources, "rows", None))
@@ -1769,7 +1775,9 @@ def _gate_cbom_tile(counted: list, sources: Any, out: dict, rows: Any) -> dict:
         card.update({risk_scale.POSTURE_KEY: None, risk_scale.STATUS_KEY: "not_scored",
                      "risk_score": None, "risk_grade": None, "risk_label": None})
     else:
-        card = gate_judged(card, list(rows or []))
+        code = view_not_assessed(view) if view is not None else None
+        card = gate_judged(card, list(rows or []),
+                           None if code is None else (code, TEAM_NOT_ASSESSED_REASONS[code]))
     return {**out, "card_data": card}
 
 
@@ -1918,7 +1926,7 @@ def generate_cbom_dashboard_data(scans: list[Scan], sources: Any = None, *, team
             "total_not_started": total_not_started,
             "total_ignored": total_ignored,
         },
-    }, scored_rows)
+    }, scored_rows, view)
 
 
 AI_BOM_RISK_SCORE_FOR_IMPACT = {"critical": 10.0, "high": 7.5, "medium": 5.0, "low": 2.5}
