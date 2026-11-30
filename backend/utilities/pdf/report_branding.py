@@ -1470,6 +1470,10 @@ def build_kpi_grid(
             grade_bg, grade_fg = PILL_CRITICAL_BG, PILL_CRITICAL_FG
         elif grade == "C":
             grade_bg, grade_fg = PILL_MEDIUM_BG, PILL_MEDIUM_FG
+        elif grade not in ("A", "B"):
+            # no grade ("—": an incomplete or unscored scan or run): neutral grey, never the green of a good grade
+            # (review 6112258694 of #505)
+            grade_bg, grade_fg = colors.HexColor("#F4F4F5"), colors.HexColor("#71717A")
         grade_cell = Table(
             [[Paragraph(escape_html(grade), ParagraphStyle("Grade", fontName="Helvetica-Bold", fontSize=16, textColor=grade_fg, alignment=TA_CENTER, leading=18))]],
             colWidths=[28],

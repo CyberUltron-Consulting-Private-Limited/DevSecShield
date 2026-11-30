@@ -77,10 +77,11 @@ from backend.utilities.cbom_sources import identity as ID
 from backend.utilities.cbom_sources import posture as POSTURE
 from backend.utilities.cbom_sources.cbom_metrics import (
     INFORMATIONAL,
-    RUN_SCORED_STATUSES,
     average_risk,
     risk_fields,
     risk_posture,
+    run_risk_fields,
+    run_risk_gate,
 )
 from backend.utilities.cbom_sources.common import console, iso_z, utcnow
 
@@ -487,6 +488,16 @@ def _certificates(acc: _Acc) -> dict[str, Any]:
             "unmanaged_total": unmanaged_total, "orphaned_truncated": orphaned_total > len(orphaned),
             "unmanaged_truncated": unmanaged_total > len(unmanaged),
             "basis": "endpoints_probed" if endpoints else "no_endpoints_probed"}
+
+
+def gate_run_card(card: dict[str, Any], status: Any) -> dict[str, Any]:
+    """The results card's risk fields after the run's status (``run_risk_gate``, as the list row and the run PDF
+    headline): an open, failed or cancelled run's tile has no score (re-review 6064703319): "not_scored", shown "—";
+    a partial run's is "incomplete" (#505, re-review 6066152368); a done run's card is unchanged."""
+    card = dict(card)
+    if run_risk_gate(status) is None:
+        return card
+    return {**card, **run_risk_fields({}, status), "risk_not_assessed_reason": None}
 
 
 def _run_risk(fields: dict[str, Any], assets: int, findings: int) -> dict[str, Any]:
@@ -944,14 +955,7 @@ def run_results(session: Session, run: CbomCollectionRun, *, team_id: int, risk_
     actions, metrics = _remediation(session, team_id, computed.finding_keys, run)  # never cached
     certs = computed.certificates
     dashboard = {**computed.dashboard, "remediation_actions_required": actions, "remediation_metrics": metrics}
-    status = str(run.status or "")
-    if status not in RUN_SCORED_STATUSES or status == "partial":
-        # an open, failed or cancelled run's tile has no score (re-review 6064703319): "not_scored", shown "—"; a
-        # partial run's is "incomplete" (#505, re-review 6066152368)
-        card = dict(dashboard.get("card_data") or {})
-        dashboard["card_data"] = {**card, **risk_fields({}, judged=status in RUN_SCORED_STATUSES,
-                                                        incomplete=status == "partial"),
-                                  "risk_not_assessed_reason": None}
+    dashboard["card_data"] = gate_run_card(dashboard.get("card_data") or {}, run.status)
     return {
         "run": run_detail,
         "dashboard": dashboard,

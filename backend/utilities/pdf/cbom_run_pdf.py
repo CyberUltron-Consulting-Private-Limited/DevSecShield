@@ -58,6 +58,14 @@ def _p(text: Any, styles: dict, style: str = "table_cell") -> Paragraph:
     return Paragraph(escape_html(str(text if text is not None else "—")), styles[style])
 
 
+# The headline's words for a run whose status alone says it has no score (``cbom_metrics.run_risk_gate``): the list
+# row and the results card show "incomplete" and "—" for the same runs (review 6112258694 of #505)
+RUN_HEADLINE_WORDS = {
+    "incomplete": "Incomplete run: not every source was read in full, so no grade is given",
+    "not_scored": "Not scored: the run did not finish",
+}
+
+
 def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture: dict[str, Any],
                   heatmap: dict[str, Any], head: dict[str, Any], findings: list[dict[str, Any]],
                   vex_states: dict[str, int],
@@ -95,6 +103,10 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
     generated = at.strftime("%b %d, %Y · %H:%M UTC")  # the run's time (run_deliverables.stamp), not the request's
     truncated = meta.get("zs:truncated") == "true"
     mosca = posture.get("mosca") or {}
+    # the headline follows the run's status first, as the list row and the results card (Rule P; review 6112258694):
+    # a partial run is "incomplete" and an unfinished one "not scored" whatever its counts; a done run is scored, or
+    # "Not assessed" when it inventoried nothing
+    not_assessed, risk_override = run_headline(run.get("status"), posture)
 
     overview = [
         ("Scan type", "CBOM Sources run (collected from infrastructure)"),
@@ -121,7 +133,7 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
     else:
         append_executive_summary(
             summary_part, report_key="cbom", overview_rows=overview,
-            posture_method=True, method_note=CBOM_METHOD_NOTE, not_assessed=headline_not_assessed(posture),
+            posture_method=True, method_note=CBOM_METHOD_NOTE, not_assessed=not_assessed, risk_override=risk_override,
             severity_counts={count_label(k): v for k, v in impacts.items() if v},
             styles=styles, extra_tables=extra_tables, project_name=f"Sources run #{run['id']}",
             scan_time=_duration(run), scan_time_hint="Still collecting" if as_of_note else f"Run {run['status']}",
@@ -412,6 +424,17 @@ def _duration(run: dict[str, Any]) -> str:
         return "—"
     seconds = int((b - a).total_seconds())
     return f"{seconds // 60}m {seconds % 60}s" if seconds >= 60 else f"{seconds}s"
+
+
+def run_headline(status: Any, posture: Any) -> tuple[str | None, tuple[str, str, str] | None]:
+    """``(not_assessed, risk_override)`` for ``append_executive_summary``: the status gate
+    (``cbom_metrics.run_risk_gate``, the one rule of the run's list row and results card) before the counts."""
+    from backend.utilities.cbom_sources.cbom_metrics import run_risk_gate  # noqa: PLC0415
+
+    gate = run_risk_gate(status)
+    if gate is not None:
+        return None, ("—", "—", RUN_HEADLINE_WORDS[gate])
+    return headline_not_assessed(posture), None
 
 
 def headline_not_assessed(posture: Any) -> str | None:
