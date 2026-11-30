@@ -1595,8 +1595,8 @@ CBOM_METHOD_NOTE = (
 
 
 def compute_posture_risk_score(critical: int, high: int, medium: int, low: int) -> Tuple[int, str, str]:
-    """The AI BOM grade: ``compute_risk_score`` bounded by the worst severity present (Critical -> F, High -> D, Medium -> B
-    or C, Low only or nothing -> A). Computed by the engine's own function and table
+    """The AI BOM grade: ``compute_risk_score`` kept in the worst severity's band (critical 70-100: F, high 50-69:
+    D, medium 15-49: B/C, low 0-14: A, nothing: A). Computed by the engine's own function and table
     (``aibom/src/aibom/score/posture.py``, loaded by ``aibom_posture``), so the PDF and the dashboard band agree."""
     from backend.utilities.pdf.aibom_posture import posture_risk
 

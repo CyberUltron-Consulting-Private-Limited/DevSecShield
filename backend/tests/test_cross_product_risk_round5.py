@@ -93,9 +93,9 @@ def test_every_printed_copy_of_the_band_table_is_the_engines():
     engine = aibom_posture.engine_posture()
     caps, floors = dict(engine.POSTURE_CAPS), dict(engine.POSTURE_FLOORS)
     assert caps == {"critical": 100, "high": 69, "medium": 49, "low": 14}
-    assert floors == {"critical": 70, "high": 50, "medium": 15}
+    assert floors == {"critical": 70, "high": 50, "medium": 15, "low": 0}  # Low: no floor above 0
     assert {k.lower(): v for k, v in text.GRADE_CAPS.items()} == caps
-    assert {k.lower(): v for k, v in text.GRADE_FLOORS.items()} == floors
+    assert {k.lower(): v for k, v in text.GRADE_FLOORS.items()} == {k: v for k, v in floors.items() if v}
     for printed in (text.GRADE_FORMULA, POSTURE_METHOD):
         assert "at most 29" not in printed and "Medium at most 49" not in printed
     tips = REPO / "frontend" / "content" / "infotips" / "text"

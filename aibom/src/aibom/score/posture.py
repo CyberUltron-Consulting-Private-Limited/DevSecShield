@@ -30,8 +30,8 @@ from __future__ import annotations
 POSTURE_WEIGHTS = {"critical": 10, "high": 5, "medium": 2, "low": 1}
 POSTURE_MULTIPLIER = 4
 POSTURE_CAPS = (("critical", 100), ("high", 69), ("medium", 49), ("low", 14))
-# the lowest score of the worst severity present (none for low: one Low is 4)
-POSTURE_FLOORS = (("critical", 70), ("high", 50), ("medium", 15))
+# the lowest score of the worst severity present (its grade's lower bound)
+POSTURE_FLOORS = (("critical", 70), ("high", 50), ("medium", 15), ("low", 0))
 # (lowest score of the grade, grade, band word). The PDF prints "<Band> risk".
 POSTURE_GRADES = (
     (70, "F", "critical"),
