@@ -95,7 +95,9 @@ def test_cap_keeps_securenote_out_of_critical():
 def test_sbom_and_ai_bom_pdfs_use_the_capped_headline():
     for name in ("sbom_sca_pdf.py", "ai_bom_pdf.py"):
         src = (_REPO / "backend" / "utilities" / "pdf" / name).read_text()
-        assert "risk_score_fn=compute_posture_risk_score" in src, name
+        # the AI BOM wraps it to withhold a partial scan's grade (#498, review 6063080163 R4-M2): same score
+        assert ("risk_score_fn=compute_posture_risk_score" in src
+                or "risk_score_fn=_withheld(compute_posture_risk_score, " in src), name
     # the CBOM headline prints the summary's posture score over the SCORED findings (test code excluded, review
     # 6061095673), the same capped function through cbom_metrics.risk_posture
     src = (_REPO / "backend" / "utilities" / "pdf" / "cbom_pdf.py").read_text()
