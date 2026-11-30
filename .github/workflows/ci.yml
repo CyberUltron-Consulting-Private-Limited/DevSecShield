@@ -345,7 +345,9 @@ jobs:
         python -m pytest tests -q -p no:cacheprovider
         -o addopts="" --durations=15 --junitxml="$GITHUB_WORKSPACE/test-reports/backend-junit.xml"
       artifact-paths: test-reports/
-      timeout-minutes: 35
+      # 35 on dss-vm; GitHub-hosted 2-core runners need longer (the suite was cancelled at 35 on #508).
+      # Temporary while dss-vm is offline: put back 35 when this PR is reverted.
+      timeout-minutes: 90
 
   aibom:
     name: aibom
