@@ -62,9 +62,12 @@ def test_pdf_grade_and_engine_score_are_one_function(engine_posture_score):
         if medium and not critical and not high:
             assert grade in ("B", "C"), counts
         if critical:  # with a critical finding nothing is capped: the shared grade stands
-            # inside the critical band (50-100): the shared score, lifted to 50 at least
+            # inside the critical band (70-100, F): the shared score, lifted to 70 at least
             raw = compute_risk_score(*counts)[0]
-            assert (score, grade, band) == compute_risk_score_band(max(50, raw))
+            assert (score, grade, band) == compute_risk_score_band(max(70, raw))
+            assert score >= 70 and grade == "F", counts
+        elif high:  # the high band (50-69, D)
+            assert 50 <= score <= 69 and grade == "D", counts
 
 
 def _rows(medium: int, low: int) -> list[dict]:

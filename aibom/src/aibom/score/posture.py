@@ -10,8 +10,8 @@ score = min(100, 4 x (10 critical + 5 high + 2 medium + 1 low)), kept inside the
 band of the worst severity present:
 
     worst severity   score range   grades
-    critical         50 - 100      D, F
-    high             30 - 69       C, D
+    critical         70 - 100      F
+    high             50 - 69       D
     medium           15 - 49       B, C
     low               0 - 14       A
     nothing           0            A
@@ -21,7 +21,9 @@ one medium scored 8, an A). Without the caps 32 low and 10 medium inventory rows
 scored 100 / F "Critical risk" with zero critical or high findings (audit-C G-D5-4).
 Low only was capped at 29 (B, "Moderate risk") until staging QA round 2: every
 unflagged inventory item counts as Low, so a repository with no finding read
-"29 / B Moderate risk" (SmarterRouter).
+"29 / B Moderate risk" (SmarterRouter). Any critical is at least 70 (F) and any high
+at least 50 (D): the worst-severity rating (review 6064315680 of #505; one table for
+both PRs, review 6108374811).
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ POSTURE_WEIGHTS = {"critical": 10, "high": 5, "medium": 2, "low": 1}
 POSTURE_MULTIPLIER = 4
 POSTURE_CAPS = (("critical", 100), ("high", 69), ("medium", 49), ("low", 14))
 # the lowest score of the worst severity present (its grade's lower bound)
-POSTURE_FLOORS = (("critical", 50), ("high", 30), ("medium", 15), ("low", 0))
+POSTURE_FLOORS = (("critical", 70), ("high", 50), ("medium", 15), ("low", 0))
 # (lowest score of the grade, grade, band word). The PDF prints "<Band> risk".
 POSTURE_GRADES = (
     (70, "F", "critical"),

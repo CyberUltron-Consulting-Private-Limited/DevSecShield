@@ -420,8 +420,8 @@ def test_every_licence_resolved_states_full_coverage(tmp_path) -> None:
     [
         ((0, 0, 0, 7), (14, "A", "Low risk")),
         ((0, 0, 1, 0), (15, "B", "Moderate risk")),
-        ((0, 1, 0, 0), (30, "C", "Elevated risk")),
-        ((1, 0, 0, 0), (50, "D", "High risk")),
+        ((0, 1, 0, 0), (50, "D", "High risk")),  # one table with #505
+        ((1, 0, 0, 0), (70, "F", "Critical risk")),
         ((0, 0, 10, 32), (49, "C", "Elevated risk")),
         ((0, 0, 0, 0), (0, "A", "Low risk")),
     ],
