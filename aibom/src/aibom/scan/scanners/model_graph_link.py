@@ -120,6 +120,22 @@ def _resolve_hint(ctx: ScanContext, hint: str | None) -> tuple[str, str] | None:
     return None
 
 
+def _local_server(ctx: ScanContext, hint: str | None) -> str | None:
+    """The ref of the local endpoint a ``host:<host>`` hint names ("Local inference
+    (:8000)": a loopback server no provider key describes), or None."""
+    if not hint or not hint.startswith("host:"):
+        return None
+    value = hint.split(":", 1)[1]
+    for comp in ctx.components:
+        if comp.kind not in ("cloud_service", "endpoint"):
+            continue
+        props = comp.properties or {}
+        if (props.get("service:trust_zone") == "local"
+                and props.get("discovery:host", "").lower() == value):
+            return comp.bom_ref
+    return None
+
+
 def _open_weights(model: AIComponent) -> bool:
     """Whether the model is not known to be a hosted, proprietary-terms model: a
     local server can serve it (#498 round 3 follow-up: llama3.1 and gemma2 called
@@ -395,10 +411,17 @@ class ModelGraphLinker(Scanner):
         if hint and hint.startswith("litellm-unrouted"):
             # never a neighbouring route's service (R8-M1): only the endpoint the
             # call itself names (its ``api_base``), when the scan found it
-            for own in hint.split("|")[1:]:
+            parts = hint.split("|")[1:]
+            for own in parts:
                 exact = _resolve_hint(ctx, own)
                 if exact is not None:
                     return exact
+                local = _local_server(ctx, own) if "literal-base" in parts else None
+                if local is not None:
+                    # a literal loopback ``api_base``: the local server the scan
+                    # lists serves it, as a literal remote one's gateway does
+                    # (review 6108008689 of #498, m-a)
+                    return "gateway", local
             return "", None
         if props.get("model:provider") == "bedrock":
             if "bedrock" not in services:
