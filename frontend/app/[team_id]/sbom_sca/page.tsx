@@ -30,7 +30,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
-import { RISK_TIER_LABELS, matchesRiskTier, postureScore, postureSortValue, riskCellHint, riskCellNote, riskCellText, riskTone, triageScore } from "@/utils/riskPosture";
+import { RISK_TIER_LABELS, matchesRiskTier, postureScore, postureSortValue, riskCellHint, riskCellNote, riskCellText, riskScopeNames, riskScopeText, riskTone, triageScore } from "@/utils/riskPosture";
 import { Plus, MoreVertical, Pencil, Trash2, RefreshCcw, Loader2, Eye, Clock, CheckCircle, CalendarPlus, CalendarCheck, Search, X, GitBranch, FileArchive, MinusCircle, Shield, AlertTriangle, Activity, BookOpen, Crosshair, ChevronDown, ArrowUpDown, Check, Filter, DollarSign, TrendingUp, TrendingDown } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { singleFlight } from "@/utils/single_flight";
@@ -287,6 +287,7 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
                 <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Risk score <InfoTip id="sbom.kpi.avg_risk" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white" data-testid="sbom-kpi-risk-score">{riskCellText(card)}</p>
                 {riskCellHint(card) && <p className="text-[11px] text-zinc-500">{riskCellHint(card)}</p>}
+                {riskScopeText(card) && <p className="text-[11px] text-zinc-500" data-testid="risk-scope" title={riskScopeNames(card) ?? undefined}>{riskScopeText(card)}</p>}
               </div>
             </div>
           </CardContent>

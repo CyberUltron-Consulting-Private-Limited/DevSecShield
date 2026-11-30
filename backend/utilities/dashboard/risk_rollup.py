@@ -110,15 +110,30 @@ def endpoint_for_record(value: Any) -> str | None:
     return f"{scheme}://{host}{path}"
 
 
+SCOPE_NAMES = 12  # how many target names a tile's scope lists
 UPLOAD_FLAGS = ("zip_file_used", "sbom_file_used", "cbom_file_used", "ai_bom_file_used")
 _BOM_KEYS = ("sbom_json", "cbom_json", "ai_bom_json")
 # subjects a worker writes when the scan has no repository (an upload): not a project's name
 _PLACEHOLDER_SUBJECTS = frozenset({"", "unknown", "untitled", "application", "target-application", "pip-lock",
                                    "scanned-application",
                                    "source", "src", "repo", "upload", "uploads", "workspace", "project", "scan"})
+# titles people type for any project ("app.zip", "test", "backend.zip"): two projects with one of these in a team
+# shared one tile target, and the clean one hid the other's Critical (review 6108374811 of #505, 4). They name no
+# project either, so such an upload is keyed by its file (it may count twice, it never hides a finding).
+_GENERIC_TITLES = frozenset({
+    "app", "apps", "my-app", "myapp", "test", "tests", "testing", "demo", "sample", "samples", "example", "examples",
+    "backend", "frontend", "fullstack", "api", "web", "webapp", "web-app", "website", "site", "ui", "server", "client",
+    "service", "services", "main", "master", "dev", "develop", "prod", "production", "staging", "release", "build",
+    "dist", "code", "codebase", "sources", "repository", "archive", "backup", "export", "download", "downloads",
+    "file", "files", "data", "tmp", "temp", "new", "final", "latest", "zip", "poc", "prototype", "my-project",
+})
+_PLACEHOLDER_SUBJECTS = _PLACEHOLDER_SUBJECTS | _GENERIC_TITLES
 _EXTENSIONS = re.compile(r"(\.(zip|tar|tgz|gz|bz2|xz|7z|rar|jar|war|json|xml|spdx|cdx|bom|txt|yaml|yml))+$")
 # a trailing version, build number or date: "-v1.2", " 1.3.0", "_2026-11-20", "@1.3.0", "-2"
 _VERSION_TAIL = re.compile(r"(?:^|[\s@._-]+)(?:\d{4}-\d{2}-\d{2}|\d{8}|v?\d+(?:[._]\d+)*(?:[-+][0-9a-z.]+)?)$")
+
+
+_COPY_MARK = re.compile(r"\s*\(\d+\)$")
 
 
 def project_name(value: Any, *, strip_extension: bool = False) -> str:
@@ -130,7 +145,8 @@ def project_name(value: Any, *, strip_extension: bool = False) -> str:
         name = _EXTENSIONS.sub("", name)
     previous = None
     while previous != name:
-        previous, name = name, _VERSION_TAIL.sub("", name).strip()
+        # a browser's copy mark is no part of a name either: "app (1).zip" is "app"
+        previous, name = name, _VERSION_TAIL.sub("", _COPY_MARK.sub("", name)).strip()
     return re.sub(r"[\s._-]+", "-", name).strip("-")
 
 
@@ -169,7 +185,8 @@ def _upload_hash(scan: Any) -> str:
 def upload_key(scan: Any) -> tuple | None:
     """An upload's target: its project (review 6066492618 of #505, 1), so this week's zip of a project replaces last
     week's on the tile: the uploaded BOM's subject, else the upload title without extension or version; the file's
-    SHA-256 only when neither names a project; None (its own target) without any of them."""
+    SHA-256 only when neither names a project (a worker placeholder, or a title people give any project: "app.zip",
+    "test", "backend.zip"); None (its own target) without any of them."""
     name = _bom_subject(scan) or project_name(getattr(scan, "title", None), strip_extension=True)
     if name and name not in _PLACEHOLDER_SUBJECTS:
         return ("upload", name)
@@ -268,8 +285,12 @@ def team_posture(scan_type: str, scans: Iterable[Any]) -> dict[str, Any]:
     successful scan of each target, plus ``risk_posture_scope``: how many targets and which scans it read."""
     scans = list(scans)
     current = latest_successful(scan_type, scans)
+    by_id = sorted(current, key=lambda s: int(getattr(s, "id", 0) or 0))
+    # ``names``: the scans the tile read, by title (the page prints "latest scan of N targets" and lists them)
     scope = {"basis": "latest successful scan per target", "targets": len(current),
-             "scan_ids": sorted(int(getattr(s, "id", 0) or 0) for s in current)}
+             "scan_ids": [int(getattr(s, "id", 0) or 0) for s in by_id],
+             "names": [str(getattr(s, "title", None) or f"scan {getattr(s, 'id', '')}").strip()[:80]
+                       for s in by_id][:SCOPE_NAMES]}
     if scan_type == "sbom_sca":
         return {**sbom_team_posture(current), "risk_posture_scope": scope}
     totals = dict.fromkeys(SEVERITIES, 0)

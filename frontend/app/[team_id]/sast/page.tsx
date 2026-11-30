@@ -31,7 +31,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
-import { RISK_TIER_LABELS, matchesRiskTier, postureOf, postureScore, postureSortValue, riskCellHint, riskCellText, riskTone } from "@/utils/riskPosture";
+import { RISK_TIER_LABELS, matchesRiskTier, postureOf, postureScore, postureSortValue, riskCellHint, riskCellText, riskScopeNames, riskScopeText, riskTone } from "@/utils/riskPosture";
 import { Plus, MoreVertical, Pencil, Trash2, RefreshCcw, Loader2, Eye, Play, CheckCircle, XCircle, CalendarPlus, CalendarCheck, Search, X, GitBranch, FileArchive, AlertTriangle, TrendingUp, TrendingDown, Bug, Shield, CircleDot, Timer, Clock, Crosshair, Activity, Percent, DollarSign, Check, ChevronDown, ChevronRight, Filter, ArrowUpDown, Info } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { singleFlight } from "@/utils/single_flight";
@@ -543,6 +543,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                 <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Risk score <InfoTip id="sast.avg_risk" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white" data-testid="sast-kpi-risk-score">{riskCellText(dashboardData)}</p>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">{riskCellHint(dashboardData) ?? "Security posture"}</p>
+                {riskScopeText(dashboardData) && <p className="text-[11px] text-zinc-500" data-testid="risk-scope" title={riskScopeNames(dashboardData) ?? undefined}>{riskScopeText(dashboardData)}</p>}
               </div>
             </div>
           </CardContent>

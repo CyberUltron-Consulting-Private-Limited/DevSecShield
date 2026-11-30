@@ -30,7 +30,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
-import { postureScore, riskCellHint, riskCellText, riskTone } from "@/utils/riskPosture";
+import { postureScore, riskCellHint, riskCellText, riskScopeNames, riskScopeText, riskTone } from "@/utils/riskPosture";
 import { Plus, MoreVertical, Pencil, Trash2, RefreshCcw, Loader2, Eye, Clock, Play, CheckCircle, XCircle, Search, X, Shield, Activity, AlertTriangle, ChevronDown, ArrowUpDown, Check, CalendarPlus, CalendarCheck } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { singleFlight } from "@/utils/single_flight";
@@ -260,6 +260,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
                 <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Risk score <InfoTip id="mcp.kpi.avg_risk" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white" data-testid="mcp-kpi-risk-score">{riskCellText(card)}</p>
                 {riskCellHint(card) && <p className="text-[11px] text-zinc-500">{riskCellHint(card)}</p>}
+                {riskScopeText(card) && <p className="text-[11px] text-zinc-500" data-testid="risk-scope" title={riskScopeNames(card) ?? undefined}>{riskScopeText(card)}</p>}
               </div>
             </div>
           </CardContent>

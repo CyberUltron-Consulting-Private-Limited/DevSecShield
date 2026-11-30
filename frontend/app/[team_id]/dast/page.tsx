@@ -30,7 +30,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
-import { RISK_TIER_LABELS, matchesRiskTier, postureScore, postureSortValue, riskCellHint, riskCellText, riskTone } from "@/utils/riskPosture";
+import { RISK_TIER_LABELS, matchesRiskTier, postureScore, postureSortValue, riskCellHint, riskCellText, riskScopeNames, riskScopeText, riskTone } from "@/utils/riskPosture";
 import { Plus, MoreVertical, Pencil, Trash2, RefreshCcw, Loader2, Eye, Clock, Search, X, Shield, AlertTriangle, Check, ScanSearch, Target, Percent, AlertCircle, Activity, Filter, ChevronDown, ArrowUpDown, DollarSign, TrendingUp, TrendingDown } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { singleFlight } from "@/utils/single_flight";
@@ -276,6 +276,7 @@ function DASTDashboard({ dashboardData }: { dashboardData: DASTListDashboardData
                 <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Risk score <InfoTip id="dast.kpi.avg_risk" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white" data-testid="dast-kpi-risk-score">{riskCellText(card)}</p>
                 {riskCellHint(card) && <p className="text-[11px] text-zinc-500">{riskCellHint(card)}</p>}
+                {riskScopeText(card) && <p className="text-[11px] text-zinc-500" data-testid="risk-scope" title={riskScopeNames(card) ?? undefined}>{riskScopeText(card)}</p>}
               </div>
             </div>
           </CardContent>

@@ -17,6 +17,16 @@ from backend.utilities.dashboard import risk_scale
 from backend.utilities.pdf.aibom_posture import posture_risk
 
 REPO = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture(autouse=True)
+def _no_mongo(monkeypatch: pytest.MonkeyPatch):
+    from backend.utilities.dashboard import scan as scan_mod
+    from backend.utilities.dashboard import scan_list as scan_list_mod
+
+    monkeypatch.setattr(scan_list_mod, "get_findings_for_scan_id", lambda *a, **k: [])
+    monkeypatch.setattr(scan_mod, "get_findings_for_scan_id", lambda *a, **k: [])
+
 BANDS = {"critical": (70, 100, {"F"}), "high": (50, 69, {"D"}), "medium": (15, 49, {"B", "C"}), "low": (0, 14, {"A"})}
 
 
@@ -95,3 +105,61 @@ def test_every_printed_copy_of_the_band_table_is_the_engines():
         assert "Low only 29" not in body and "Medium at most 49" not in body, name
         told += body.count("any Medium 15–49, Low only 0–14.")
     assert told == 12
+
+
+# ---------------------------------------------------------------------------------------------
+# generic upload titles (review 6108374811, 4): two projects titled "app.zip" are two targets
+# ---------------------------------------------------------------------------------------------
+def _sast_upload(sid, title, hours, impacts):
+    import datetime as dt
+
+    import test_cross_product_risk_round4 as t4
+
+    scan = t4._upload("sast", title, sid=sid, sha=f"{sid:064d}")
+    scan.created_at = scan.last_updated = t4.T0 + dt.timedelta(hours=hours)
+    scan.owner_user, scan.credit_consumed, scan.info, scan.team_id = t4.OWNER, 1.0, None, 1
+    scan.scan_data = {"results": [{"logical_component_title": "app", "vulnerabilities": [
+        {"title": f"f{i}", "impact": imp, "description": "d"} for i, imp in enumerate(impacts)]}]}
+    return scan
+
+
+@pytest.mark.parametrize("older,newer", [("app.zip", "app.zip"), ("test", "test 2"), ("backend.zip", "backend-v2.zip"),
+                                         ("Frontend.ZIP", "frontend_2026-11-20.tar.gz"), ("demo", "demo"),
+                                         ("main.zip", "main.zip"), ("code.zip", "code-v3.zip"),
+                                         ("archive.zip", "archive (1).zip"), ("src.zip", "src.zip")])
+def test_two_projects_with_one_generic_title_do_not_share_a_target(older, newer):
+    """Project X (one Critical) and project Y (clean, uploaded later) under the same everyday title: the tile read
+    0 / A from Y alone. A generic title names no project, so each upload is keyed by its file."""
+    from backend.utilities.dashboard import risk_rollup
+    from backend.utilities.dashboard import scan_list as scan_list_mod
+
+    scans = [_sast_upload(1, older, 0, ["Critical"]), _sast_upload(2, newer, 1, [])]
+    keys = [risk_rollup.target_key("sast", s) for s in scans]
+    assert keys[0] != keys[1] and {k[0] for k in keys} == {"upload-file"}, keys
+    tile = scan_list_mod.generate_sast_dashboard_data(scans)
+    assert (tile["risk_posture"]["score"], tile["risk_posture"]["grade"]) == (70, "F")
+    scope = tile["risk_posture_scope"]
+    assert scope["targets"] == 2 and scope["scan_ids"] == [1, 2] and scope["names"] == [older, newer]
+
+
+def test_a_named_project_still_replaces_its_older_upload():
+    from backend.utilities.dashboard import risk_rollup
+    from backend.utilities.dashboard import scan_list as scan_list_mod
+
+    scans = [_sast_upload(1, "payments-api-v1.zip", 0, ["Critical"]), _sast_upload(2, "payments-api-v2.zip", 1, []),
+             _sast_upload(3, "web-shop.zip", 2, ["Low"])]
+    assert risk_rollup.target_key("sast", scans[0]) == risk_rollup.target_key("sast", scans[1]) == (
+        "upload", "payments-api")
+    tile = scan_list_mod.generate_sast_dashboard_data(scans)
+    assert tile["risk_posture_scope"] == {"basis": "latest successful scan per target", "targets": 2,
+                                          "scan_ids": [2, 3], "names": ["payments-api-v2.zip", "web-shop.zip"]}
+    assert (tile["risk_posture"]["score"], tile["risk_posture"]["grade"]) == (4, "A")
+
+
+def test_the_tiles_print_the_scope_they_counted():
+    """The six list pages print "latest scan of N targets" under the Risk score tile, from ``risk_posture_scope``."""
+    util = (REPO / "frontend" / "utils" / "riskPosture.ts").read_text(encoding="utf-8")
+    assert "export function riskScopeText(" in util and "export function riskScopeNames(" in util
+    for page in ("sast", "sbom_sca", "iac", "dast", "llm", "mcp"):
+        src = (REPO / "frontend" / "app" / "[team_id]" / page / "page.tsx").read_text(encoding="utf-8")
+        assert "riskScopeText(" in src and 'data-testid="risk-scope"' in src, page

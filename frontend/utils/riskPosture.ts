@@ -69,6 +69,8 @@ type MaybePosture = {
   risk_score?: unknown;
   risk_grade?: unknown;
   risk_label?: unknown;
+  /** a team tile only: what it counted (backend risk_rollup.team_posture) */
+  risk_posture_scope?: { targets?: number | null; scan_ids?: number[] | null; names?: string[] | null } | null;
 } | null | undefined;
 
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -180,6 +182,23 @@ export function riskCellHint(item: MaybePosture): string | null {
   }
   const hint = riskScoreHint(postureOf(item));
   return note && hint ? `${hint} · ${note}` : hint ?? note;
+}
+
+/** Under a team tile: "latest scan of 3 targets", what the score counted (`risk_posture_scope`: the latest successful
+ * scan of each repository and branch, upload, URL, model or server). null without a score or from an older backend. */
+export function riskScopeText(item: MaybePosture): string | null {
+  const n = item?.risk_posture_scope?.targets;
+  if (!isNum(n) || n < 1 || !postureOf(item)) return null;
+  return `latest scan of ${n} ${n === 1 ? "target" : "targets"}`;
+}
+
+/** The scans a team tile counted, by title, for its tooltip: "payments-api.zip, web-shop.zip, and 3 more". */
+export function riskScopeNames(item: MaybePosture): string | null {
+  const scope = item?.risk_posture_scope;
+  const names = (scope?.names ?? []).filter((n) => typeof n === "string" && n.trim());
+  if (!names.length || riskScopeText(item) === null) return null;
+  const more = (isNum(scope?.targets) ? scope.targets : names.length) - names.length;
+  return `Counted: ${names.join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
 }
 
 /** "56 · D" for a table cell or a tile; "—" without a score. */

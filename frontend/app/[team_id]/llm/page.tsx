@@ -30,7 +30,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
-import { RISK_TIER_LABELS, matchesRiskTier, postureScore, postureSortValue, riskCellHint, riskCellText, riskTone } from "@/utils/riskPosture";
+import { RISK_TIER_LABELS, matchesRiskTier, postureScore, postureSortValue, riskCellHint, riskCellText, riskScopeNames, riskScopeText, riskTone } from "@/utils/riskPosture";
 import { Plus, MoreVertical, Pencil, Trash2, RefreshCcw, Loader2, Eye, Clock, Play, CheckCircle, XCircle, CalendarPlus, CalendarCheck, Search, X, Shield, Percent, Bug, ChevronDown, ArrowUpDown, Check, Filter, DollarSign, TrendingUp, TrendingDown, AlertTriangle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { singleFlight } from "@/utils/single_flight";
@@ -305,6 +305,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
             {/* the one risk score (0-100, grade, words) over the findings, as the rows and the PDF */}
             <div className="text-2xl font-bold text-zinc-900 dark:text-white" data-testid="llm-kpi-risk-score">{riskCellText(card)}</div>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">{riskCellHint(card) ?? "Security posture"}</p>
+            {riskScopeText(card) && <p className="text-[11px] text-zinc-500" data-testid="risk-scope" title={riskScopeNames(card) ?? undefined}>{riskScopeText(card)}</p>}
           </CardContent>
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">

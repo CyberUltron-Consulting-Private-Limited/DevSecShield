@@ -21,6 +21,8 @@ import {
   riskCellHint,
   riskCellNote,
   riskCellText,
+  riskScopeNames,
+  riskScopeText,
   riskScoreHint,
   riskScoreText,
   riskTone,
@@ -199,4 +201,22 @@ test("every results page shows the one score", () => {
     assert.match(src, /postureOf\(|riskCellText\(/, `${file}: reads risk_posture`);
   }
   assert.doesNotMatch(read("frontend/components/MCPResults.tsx"), /\{cardData\.overall_risk_score \?\? "—"\}/);
+});
+
+test("a team tile says what it counted: the latest scan of N targets, named in its tooltip", () => {
+  const scored = { risk_posture: { score: 70, grade: "F", label: "Critical risk" }, risk_posture_status: "scored" };
+  const two = { ...scored, risk_posture_scope: { targets: 2, scan_ids: [1, 2], names: ["app.zip", "app.zip"] } };
+  assert.equal(riskScopeText(two), "latest scan of 2 targets");
+  assert.equal(riskScopeNames(two), "Counted: app.zip, app.zip");
+  assert.equal(riskScopeText({ ...scored, risk_posture_scope: { targets: 1, names: ["shop.zip"] } }), "latest scan of 1 target");
+  // more targets than the names the backend lists
+  assert.equal(riskScopeNames({ ...scored, risk_posture_scope: { targets: 14, names: ["a", "b"] } }), "Counted: a, b, and 12 more");
+  // no score, no scope line: a failed team, an older backend, a results card
+  assert.equal(riskScopeText({ risk_posture: null, risk_posture_status: "not_scored", risk_posture_scope: { targets: 0 } }), null);
+  assert.equal(riskScopeText(scored), null);
+  assert.equal(riskScopeNames(scored), null);
+  for (const page of ["sast", "sbom_sca", "iac", "dast", "llm", "mcp"]) {
+    const src = read(`frontend/app/[team_id]/${page}/page.tsx`);
+    assert.match(src, /data-testid="risk-scope"/, `${page}: prints the scope under the tile`);
+  }
 });
