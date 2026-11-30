@@ -1,9 +1,21 @@
 """Encrypt / decrypt / redact DAST login credentials (password, session import, OTP form)."""
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from backend.utilities.db.encryption import decrypt_value, encrypt_value
+
+logger = logging.getLogger(__name__)
+
+# encrypt_value() wraps Fernet in an outer urlsafe-b64 layer → typically Z0FBQU…
+# Older rows may store a raw Fernet token → gAAAAA…
+_CIPHERTEXT_PREFIXES: tuple[str, ...] = ("Z0FBQU", "gAAAAA")
+
+
+def _looks_like_ciphertext(value: str) -> bool:
+    """True when value is shaped like our Fernet storage (not a short legacy plaintext)."""
+    return len(value) >= 50 and value.startswith(_CIPHERTEXT_PREFIXES)
 
 SECRET_AUTH_KEYS: tuple[str, ...] = (
     "password",
@@ -67,14 +79,28 @@ def encrypt_auth(auth: dict[str, Any]) -> dict[str, Any]:
 
 
 def decrypt_auth(auth: dict[str, Any]) -> dict[str, Any]:
+    """Decrypt secret fields. Legacy plaintext is kept; undecryptable ciphertext is cleared.
+
+    Fail-closed for Fernet-shaped blobs that cannot be decrypted (wrong key /
+    corruption): never leave ciphertext in place for the worker to send as a
+    cookie, Authorization header, or TOTP secret.
+    """
     out = {k: auth.get(k) for k in _selected_keys(auth)}
     for secret_key in SECRET_AUTH_KEYS:
         val = out.get(secret_key)
-        if val:
-            try:
-                out[secret_key] = decrypt_value(str(val))
-            except ValueError:
-                pass
+        if not val:
+            continue
+        text = str(val)
+        try:
+            out[secret_key] = decrypt_value(text)
+        except ValueError:
+            if _looks_like_ciphertext(text):
+                logger.warning(
+                    "DAST auth decrypt failed for %s; clearing undecryptable ciphertext",
+                    secret_key,
+                )
+                out[secret_key] = ""
+            # else: short / non-Fernet value — treat as legacy plaintext
     return out
 
 

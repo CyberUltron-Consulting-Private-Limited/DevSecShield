@@ -51,3 +51,28 @@ def test_redact_encrypted_blob_never_exposes_password() -> None:
     redacted = redact_auth(stored)
     assert "password" not in redacted
     assert "demo123" not in str(redacted)
+
+
+def test_decrypt_auth_keeps_legacy_plaintext_secrets() -> None:
+    """Pre-encryption rows store plaintext; decrypt must not wipe them."""
+    out = decrypt_auth(dict(_PLAIN))
+    assert out["password"] == "demo123"
+
+
+def test_decrypt_auth_clears_undecryptable_ciphertext() -> None:
+    """Wrong-key / corrupt Fernet must not be forwarded to the worker as a cookie."""
+    from backend.utilities.db.encryption import encrypt_value
+
+    good = encrypt_auth(_PLAIN)
+    # Corrupt the stored password token while keeping a Fernet-shaped prefix.
+    bad = dict(good)
+    cipher = str(bad["password"])
+    assert len(cipher) >= 50
+    # Flip last char so decrypt fails but prefix still looks like ciphertext.
+    flipped = cipher[:-1] + ("A" if cipher[-1] != "A" else "B")
+    bad["password"] = flipped
+    out = decrypt_auth(bad)
+    assert out["password"] == ""
+    assert out["username"] == "jsmith"
+    # Sanity: a valid encrypt_value blob still looks like ciphertext to the helper.
+    assert encrypt_value("x")[:6] in ("Z0FBQU", "gAAAAA")
