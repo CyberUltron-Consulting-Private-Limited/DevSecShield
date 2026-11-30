@@ -231,6 +231,10 @@ Worst-case total wait for `q110linkuq001` with a transaction that stays open: ab
 wait to drop it (`DROP INDEX CONCURRENTLY`, so the table's readers and writers never queue behind it; when it cannot
 get its lock it logs "cleanup drop ... gave up" and the next run drops the index first): 3 x 60 s + 2 x 10 s + 2 s =
 202 s. Each build wait is cut at 60 s (`lock_timeout`); end the session and rerun.
+After a deploy that runs `q111remgroup001` (remediation plans move to their resource's key), read the `migrate`
+output for `cbom remediation group backfill` lines: `blank newer than the plan copied` names resources whose reset
+to "not started" has to be made again, and `FAILED team=<id>` a team to run again (deploy/staging/README.md,
+"Remediation plans move to their resource's key").
 
 ### Images from a CI run
 

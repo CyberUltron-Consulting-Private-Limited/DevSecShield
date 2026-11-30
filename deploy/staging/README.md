@@ -314,6 +314,32 @@ wait to drop it (`DROP INDEX CONCURRENTLY`, so the table's readers and writers n
 get its lock it logs "cleanup drop ... gave up" and the next run drops the index first): 3 x 60 s + 2 x 10 s + 2 s =
 202 s. Each build wait is cut at 60 s (`lock_timeout`); end the session and rerun.
 
+## Remediation plans move to their resource's key (`q111remgroup001`)
+
+`q111remgroup001` copies every stored CBOM Sources remediation plan and Jira ticket to its resource's own record
+(one per resource and team, whichever source read it). From then on that record is the resource's final word on
+every page, a reset to "not started" included. After the deploy, read the `migrate` one-shot's output for the lines
+that start `cbom sources cbom remediation group backfill`:
+
+* `blank newer than the plan copied team=<id> count=<n> keys=...`: on these resources a record with nothing planned
+  is newer than the plan that was copied. If a person had reset the plan before the upgrade, the older plan is shown
+  again: **make that reset again** (the keys are the first 12 characters of the record's `asset_key`).
+* `unplaced team=<id> count=<n>`: plans whose collected rows were purged; they stay where they were and show again
+  only when the same source reads the resource again.
+* `ticket conflict team=<id> shown=<key> not_shown=<keys>`: two Jira issues exist for one resource; the one shown is
+  kept, close the other in Jira.
+* `FAILED team=<id>`: that team's plans were not copied (the other teams were; the deploy goes on). Until it is run
+  again, a run that does not read the source holding a plan shows the resource as not started, and a plan edited
+  from such a run starts from blank. Run it again for that team (safe to repeat; it never replaces a record):
+
+  ```sh
+  docker exec dss-staging-backend-1 python -c "
+  from backend.get_db import get_db
+  from backend.utilities.cbom_sources import remediation_backfill as RB
+  with get_db().begin() as conn:
+      print(RB.backfill_all(conn, teams=[<team id>]))"
+  ```
+
 ## Rollback
 
 ```sh
