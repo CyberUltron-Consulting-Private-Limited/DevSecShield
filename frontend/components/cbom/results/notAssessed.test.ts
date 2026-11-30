@@ -60,6 +60,8 @@ test("the team tile and the table cell of the CBOM page print the status and the
   assert.match(page, /card\.risk_posture_status === "not_assessed" \? NOT_ASSESSED_TEXT/);
   assert.match(page, /data-testid="cbom-kpi-risk-reason">\{notAssessedReason\(card\)\}/);
   assert.match(page, /data-testid="cbom-risk-not-assessed"/);
-  // no green "good grade" icon for a tile without a score
-  assert.match(page, /typeof card\.risk_score !== "number" \? "text-zinc-500"/);
+  // no green "good grade" icon for a tile without a score: the one tone helper, grey for no score (review 6112258694)
+  assert.match(page, /riskTone\(card\.risk_score\)\.icon/);
+  // the reason stays on one line in the narrow column, the whole sentence in its hint
+  assert.match(page, /truncate[^"]*" data-testid="cbom-risk-not-assessed" title=\{riskNotAssessed\(row\) \?\? undefined\}/);
 });
