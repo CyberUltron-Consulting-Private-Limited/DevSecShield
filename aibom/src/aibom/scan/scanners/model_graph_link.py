@@ -416,12 +416,12 @@ class ModelGraphLinker(Scanner):
                 exact = _resolve_hint(ctx, own)
                 if exact is not None:
                     return exact
-                local = _local_server(ctx, own) if "literal-base" in parts else None
-                if local is not None:
+                loopback = _local_server(ctx, own) if "literal-base" in parts else None
+                if loopback is not None:
                     # a literal loopback ``api_base``: the local server the scan
                     # lists serves it, as a literal remote one's gateway does
                     # (review 6108008689 of #498, m-a)
-                    return "gateway", local
+                    return "gateway", loopback
             return "", None
         if props.get("model:provider") == "bedrock":
             if "bedrock" not in services:
