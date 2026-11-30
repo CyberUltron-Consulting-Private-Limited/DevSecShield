@@ -41,7 +41,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # Suffix -hosted breaks a deadlock where a prior dss-vm-queued ci-gate (same PR number) never
+  # acquired a runner and held the concurrency group forever, so ubuntu-latest runs stayed pending
+  # with 0 jobs. Revert the suffix once zombie dss-vm runs are cancelled in the Actions UI.
+  group: ci-${{ github.event.pull_request.number || github.ref }}-hosted
   # A new push to a PR cancels the older run. On dev / staging / main a running run is not cancelled, but GitHub
   # keeps only one PENDING run per group: with several quick merges, the middle commits can end up with no result.
   # Merge-queue runs are never cancelled here (their ref is unique per queue entry). GitHub does not cancel them
