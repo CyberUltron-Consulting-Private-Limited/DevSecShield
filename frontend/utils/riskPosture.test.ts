@@ -14,6 +14,7 @@ import {
   RISK_TIER_LABELS,
   gradeOf,
   matchesRiskTier,
+  notAssessedReason,
   postureOf,
   postureScore,
   postureSortValue,
@@ -219,4 +220,25 @@ test("a team tile says what it counted: the latest scan of N targets, named in i
     const src = read(`frontend/app/[team_id]/${page}/page.tsx`);
     assert.match(src, /data-testid="risk-scope"/, `${page}: prints the scope under the tile`);
   }
+});
+
+test("a CBOM with nothing to judge reads \"Not assessed\" and why, never 0 · A", () => {
+  // the row the backend sends for a scan that inventoried no crypto asset; and the same with #500's flat fields, as an
+  // older backend would still send them beside the status
+  const reason = "The scan inventoried no cryptographic assets.";
+  const row = { risk_posture: null, risk_posture_status: "not_assessed", risk_not_assessed_reason: reason,
+                risk_score: null, risk_grade: null, risk_label: null };
+  const stale = { ...row, risk_score: 0, risk_grade: "A", risk_label: "Low risk" };
+  for (const item of [row, stale]) {
+    assert.equal(postureOf(item), null);
+    assert.equal(postureStatus(item), "not_assessed");
+    assert.equal(riskCellText(item), "Not assessed");
+    assert.equal(riskCellHint(item), "The scan inventoried no cryptographic assets");
+    assert.equal(postureSortValue(item), -1);
+    // it is under no risk tier: not "Low (A, <15)" either
+    for (const tier of ["critical", "high", "medium", "low"] as const) assert.equal(matchesRiskTier(postureScore(item), tier), false);
+    assert.equal(matchesRiskTier(postureScore(item), "all"), true);
+  }
+  assert.equal(notAssessedReason({ risk_posture_status: "not_assessed" }), "No cryptographic asset inventoried");
+  assert.equal(riskCellHint({ risk_posture: null, risk_posture_status: "not_assessed" }), "No cryptographic asset inventoried");
 });

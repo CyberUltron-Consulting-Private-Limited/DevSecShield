@@ -2913,6 +2913,11 @@ SCAN_NOT_ASSESSED_REASONS = {
     NOT_ASSESSED_NO_ASSETS: "The scan inventoried no cryptographic assets.",
     NOT_ASSESSED_LEGACY_ONLY: "The scan is in legacy format and carries no finding data.",
 }
+RUN_NOT_ASSESSED_REASONS = {
+    NOT_ASSESSED_NO_SCANS: "The run stored no result.",
+    NOT_ASSESSED_NO_ASSETS: "The run inventoried no cryptographic assets.",
+    NOT_ASSESSED_LEGACY_ONLY: "The run carries no finding data.",
+}
 TEAM_NOT_ASSESSED_REASONS = {
     NOT_ASSESSED_NO_SCANS: "No completed CBOM scans are available for this team.",
     NOT_ASSESSED_NO_ASSETS: "The completed scans inventoried no cryptographic assets.",
@@ -2965,6 +2970,17 @@ def scan_not_assessed(scan_data: Any, *, status: Any = STATUS_SUCCESS) -> str | 
         posture_findings=posture is not None and posture.state in ("assessed", "partial")
         and any(_finding_codes(fact) for fact in posture.facts),
     )
+
+
+def run_not_assessed(assets: Any, findings: Any) -> str | None:
+    """``not_assessed`` of one finished CBOM Sources run from its posture (``assets``: the distinct assets it
+    inventoried; ``findings``: its findings by impact, summed): a run that collected nothing has no score either. A
+    run's rows are always the current engine's, and a finding on a probed endpoint or a collected setting grades."""
+    def count(value: Any) -> int:
+        return int(value) if isinstance(value, (int, float)) else 0
+
+    return not_assessed(included=1, occurrences=count(assets), graded_sources=1, finding_codes=count(findings) > 0,
+                        posture_findings=count(findings) > 0)
 
 
 def _posture_warnings(scans: Sequence[ScanFacts]) -> tuple[str, ...]:
@@ -3802,7 +3818,9 @@ __all__ = [
     "NOT_ASSESSED_LEGACY_ONLY",
     "NOT_ASSESSED_NO_ASSETS",
     "NOT_ASSESSED_NO_SCANS",
+    "RUN_NOT_ASSESSED_REASONS",
     "SCAN_NOT_ASSESSED_REASONS",
+    "run_not_assessed",
     "TEAM_NOT_ASSESSED_REASONS",
     "not_assessed",
     "scan_not_assessed",

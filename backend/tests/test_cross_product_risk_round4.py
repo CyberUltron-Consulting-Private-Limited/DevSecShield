@@ -340,10 +340,11 @@ _D3_ROWS = {
 }
 
 
-@pytest.mark.parametrize("case", [*_PLAIN_ROWS, *_D3_ROWS])
+@pytest.mark.parametrize("case", [*_PLAIN_ROWS, *_D3_ROWS, *_NOT_ASSESSED])
 def test_the_cbom_scan_pdf_headline_is_the_rows_score(case, tmp_path):
     """Rule P: the scan PDF's headline (grade, score, words) is the list row's, the tile's and the Board Report's for
-    the same stored rows, an "unverified" score marked so on each."""
+    the same stored rows, an "unverified" score marked so on each; and "Not assessed" with the reason, no grade
+    letter and no band word, where the Board Report says NOT ASSESSED (review 6108374811 of #505)."""
     import re
 
     from support.pdf_text import pdf_pages_text
@@ -351,7 +352,7 @@ def test_the_cbom_scan_pdf_headline_is_the_rows_score(case, tmp_path):
     from backend.utilities.cbom_sources.cbom_metrics import CodeRowSummary
     from backend.utilities.pdf.combined import generate_pdf_for_type, prepare_pdf_export_payload
 
-    rows = [dict(r) for r in {**_PLAIN_ROWS, **_D3_ROWS}[case]]
+    rows = [dict(r) for r in {**_PLAIN_ROWS, **_D3_ROWS, **{k: v[0] for k, v in _NOT_ASSESSED.items()}}[case]]
     if case in _D3_ROWS and not hasattr(CodeRowSummary().add_rows([]), "risk"):
         pytest.skip("the scan PDF scores test-code and unconfirmed rows by #500's summary (not on this tree)")
     grade, tile, row = _board_and_tile(rows)
@@ -359,6 +360,18 @@ def test_the_cbom_scan_pdf_headline_is_the_rows_score(case, tmp_path):
     payload = {"results": [dict(r) for r in rows], "duration_of_scan": 1.0}
     generate_pdf_for_type("cbom", prepare_pdf_export_payload("cbom", payload), out)
     page = pdf_pages_text(Path(out).read_bytes())[0]
+    if case in _NOT_ASSESSED:
+        assert not grade.assessed and row[S] == tile[S] == "not_assessed"
+        flat = " ".join(page.split())
+        card = re.search(r"\nRisk score\nNot assessed\n(.+?)\nTotal Issues\n", page, re.DOTALL)
+        assert card, page[:700]
+        assert " ".join(card.group(1).split()) == row["risk_not_assessed_reason"]
+        # no grade letter above the card, no number, no band word, no method of a score that is not there
+        assert not re.search(r"\n[A-F]\nRisk score\n", page) and not re.search(r"\nRisk score\n\d+\n", page)
+        assert not re.search(r"(Low|Moderate|Elevated|High|Critical) risk", flat)
+        assert f"Risk score: Not assessed. {row['risk_not_assessed_reason']}" in flat
+        assert "0 to 100 = 4 x" not in flat
+        return
     head = re.search(r"\n(\S+)\nRisk score\n(\d+)\n([^\n]+)\nTotal Issues\n", page)
     assert head, page[:600]
     letter, score, words = head.group(1), int(head.group(2)), head.group(3).strip()
@@ -378,3 +391,41 @@ def test_a_legacy_custom_llm_scan_groups_by_its_model_name():
     assert k("llm", a) == k("llm", b) == ("model", "custom", "chat")
     with_endpoint = llm(3, model_type="custom", model_name="chat", model_uri="https://ml.acme.test/v1")
     assert k("llm", with_endpoint) != k("llm", a)
+
+
+# ------------------------------------------------------------------------------------------------- 6. run PDF
+def _run_pdf_page(posture):
+    from support.pdf_text import pdf_pages_text
+
+    from backend.utilities.pdf.cbom_run_pdf import build_run_pdf
+
+    raw = build_run_pdf(
+        run={"id": 9, "status": "done", "created_at": "2026-11-14T09:00:00Z", "finished_at": "2026-11-14T09:05:00Z",
+             "last_updated": "2026-11-14T09:05:00Z"},
+        sources=[{"id": 1, "name": "edge", "kind": "tls_endpoint"}], posture=posture, heatmap={}, head={},
+        findings=[], vex_states={}, provenance=[], at=dt.datetime(2026, 11, 14, 9, 5, tzinfo=dt.timezone.utc),
+        as_of_note=None, findings_cap=100, export_cap=100, cbom_sha256="0" * 64)
+    return pdf_pages_text(raw)[0]
+
+
+def test_the_run_pdf_headline_says_not_assessed_for_a_run_that_inventoried_nothing():
+    """A finished Sources run with no asset: "Not assessed" and why, never "A · 0 · Low risk"."""
+    import re
+
+    page = _run_pdf_page({"assets": 0, "impacts": {"critical": 0, "high": 0, "medium": 0, "low": 0}})
+    card = re.search(r"\nRisk score\nNot assessed\n(.+?)\nTotal Issues\n", page, re.DOTALL)
+    assert card, page[:700]
+    assert " ".join(card.group(1).split()) == "The run inventoried no cryptographic assets."
+    assert not re.search(r"\n[A-F]\nRisk score\n", page) and "Low risk" not in page
+
+
+@pytest.mark.parametrize("posture,want", [
+    ({"assets": 4, "impacts": {"critical": 0, "high": 0, "medium": 0, "low": 0}}, ("A", "0", "Low risk")),  # clean
+    ({"assets": 4, "impacts": {"critical": 0, "high": 1, "medium": 0, "low": 0}}, ("D", "50", "High risk")),
+    ({"assets": 0, "impacts": {"critical": 1, "high": 0, "medium": 0, "low": 0}}, ("F", "70", "Critical risk")),
+])
+def test_the_run_pdf_headline_keeps_its_score_when_something_was_judged(posture, want):
+    import re
+
+    head = re.search(r"\n(\S+)\nRisk score\n(\d+)\n([^\n]+)\nTotal Issues\n", _run_pdf_page(posture))
+    assert head and head.groups() == want

@@ -254,7 +254,7 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         summary_part,
         report_key="cbom",
         # the headline is the shared posture: print its method and what a CBOM leaves out (#505 round 4)
-        posture_method=True, method_note=CBOM_METHOD_NOTE,
+        posture_method=True, method_note=CBOM_METHOD_NOTE, not_assessed=headline_not_assessed(raw if raw else scan_results),
         overview_rows=overview,
         severity_counts=by_impact,
         styles=styles,
@@ -381,3 +381,13 @@ def create_header_footer(canvas_obj, doc):
     from backend.utilities.pdf.report_branding import draw_standard_footer
 
     draw_standard_footer(canvas_obj, doc, report_key="cbom")
+
+
+def headline_not_assessed(payload: Any) -> str | None:
+    """Why this scan's headline prints "Not assessed" (no grade letter, no band word), or None when it has a score:
+    the rule of its list row, the dashboard tile and the Board Report (``cbom_team_rollup.scan_not_assessed``; review
+    6108374811 of #505). The payload is the stored ``scan_data``; a bare row list is its ``results``."""
+    from backend.utilities.db.scan_list_item import cbom_not_assessed
+
+    found = cbom_not_assessed({"results": payload} if isinstance(payload, list) else payload)
+    return None if found is None else found[1]

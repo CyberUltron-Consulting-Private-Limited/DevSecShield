@@ -1399,6 +1399,14 @@ def _kpi_card(label: str, value: str, hint: str, accent: colors.Color, styles: D
     return card
 
 
+NOT_ASSESSED_HEADLINE = "Not assessed"
+# printed in place of the method line when there is no score to explain
+NOT_ASSESSED_METHOD = (
+    "Not assessed. {reason} A risk score and grade are given only when cryptographic assets were inventoried and "
+    "their findings can be read: with nothing to judge, a 0 / A would be an assurance this report cannot give."
+)
+
+
 def build_kpi_grid(
     *,
     total_issues: int,
@@ -1411,10 +1419,13 @@ def build_kpi_grid(
     risk_grade: Optional[str] = None,
     risk_band: Optional[str] = None,
     time_hint: str = "Completed successfully",
+    risk_not_assessed: Optional[str] = None,
 ) -> Table:
+    """``risk_not_assessed``: the reason a CBOM has no risk score (nothing was inventoried to judge): the card prints
+    "Not assessed" and the reason, with no grade letter and no band word (review 6108374811 of #505)."""
     gap = 6
     # Risk + 4 metrics — compress slightly when risk present
-    if risk_score is not None:
+    if risk_score is not None or risk_not_assessed is not None:
         widths_ratio = [1.25, 0.95, 0.85, 0.85, 0.95]
         total_ratio = sum(widths_ratio)
         card_widths = [(CONTENT_WIDTH - 4 * gap) * (r / total_ratio) for r in widths_ratio]
@@ -1470,6 +1481,27 @@ def build_kpi_grid(
                 ]
             )
         )
+        if risk_not_assessed is not None:
+            # no grade letter, no number, no band word: the words and why
+            said = ParagraphStyle("RiskNotAssessed", parent=styles["kpi_value"], fontSize=12, leading=15)
+            risk_row = Table(
+                [
+                    [Paragraph("Risk score", styles["kpi_label"])],
+                    [Paragraph(NOT_ASSESSED_HEADLINE, said)],
+                    [Paragraph(escape_html(risk_not_assessed), styles["kpi_hint"])],
+                ],
+                colWidths=[card_widths[0] - 24],
+            )
+            risk_row.setStyle(
+                TableStyle(
+                    [
+                        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                        ("TOPPADDING", (0, 0), (-1, -1), 0),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+                    ]
+                )
+            )
         # wrap risk as a fake kpi via accent card
         risk_pad = Table([[risk_row]], colWidths=[card_widths[0] - 6])
         risk_pad.setStyle(
@@ -1956,12 +1988,17 @@ def append_executive_summary(
     risk_override: Optional[Tuple[Any, str, str]] = None,
     posture_method: Optional[bool] = None,
     method_note: Optional[str] = None,
+    not_assessed: Optional[str] = None,
 ) -> None:
     """``unverified``: findings listed in the catalogue but left out of the counts and the grade (an SBOM match on
     a version read from a manifest range); the headline says how many, so it agrees with the catalogue.
     ``risk_override``: ``(score, grade, words)`` to print instead of ``risk_score_fn``'s: ``("—", "—", "Incomplete
     scan")`` for a scan that cannot be scored, or an SBOM's worst-case score over its unverified matches, its words
-    marked "(unverified)" (``risk_scale`` statuses; review 6064315680 of #505)."""
+    marked "(unverified)" (``risk_scale`` statuses; review 6064315680 of #505).
+    ``not_assessed``: the reason a CBOM scan or run has no risk score (the roll-up's ``scan_not_assessed``: no
+    cryptographic asset inventoried, or only legacy rows without finding data). The headline card then prints "Not
+    assessed" and the reason, with no grade letter, number or band word, as the Board Report's card does (review
+    6108374811 of #505); it wins over ``risk_score_fn`` and ``risk_override``."""
     styles = styles or get_report_styles()
     meta = REPORT_META.get(report_key, REPORT_META["sast"])
     shaped = ctx is not None and ctx.options.shapes_content
@@ -2035,6 +2072,7 @@ def append_executive_summary(
             risk_grade=risk_grade,
             risk_band=risk_band,
             time_hint=scan_time_hint,
+            risk_not_assessed=not_assessed,
         )
     )
     story.append(Spacer(1, 0.06 * inch))
@@ -2064,7 +2102,10 @@ def append_executive_summary(
         Paragraph(intro, styles["body"]),
         Paragraph(f"<b>How to read:</b> {escape_html(how_to_read)}", styles["muted"]),
         # the one 0-100 score's method, where the headline is it (every product's PDF but the CBOM board report)
-        *([Paragraph(f"<b>Risk score:</b> {escape_html(POSTURE_METHOD)}"
+        *([Paragraph(f"<b>Risk score:</b> {escape_html(NOT_ASSESSED_METHOD.format(reason=not_assessed))}",
+                     styles["muted"])]
+          if not_assessed is not None else
+          [Paragraph(f"<b>Risk score:</b> {escape_html(POSTURE_METHOD)}"
                      + (f" {escape_html(method_note)}" if method_note else ""), styles["muted"])]
           if _prints_method(posture_method, risk_score_fn) else []),
         Paragraph(

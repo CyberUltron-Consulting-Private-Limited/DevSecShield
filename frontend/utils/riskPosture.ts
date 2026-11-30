@@ -58,8 +58,14 @@ export function matchesRiskTier(score: number | null, tier: RiskTier): boolean {
 }
 
 /** The backend's `risk_posture_status`: "scored", "incomplete" (finished but not enough to score: an SBOM with no
- * package inventoried, or only matches on guessed versions) or "not_scored" (pending, running, failed). */
-export type RiskPostureStatus = "scored" | "unverified" | "incomplete" | "not_scored";
+ * package inventoried, or only matches on guessed versions), "not_scored" (pending, running, failed) or
+ * "not_assessed" (a CBOM that finished with nothing to judge: no cryptographic asset inventoried, or only legacy rows
+ * without finding data; the Board Report's NOT ASSESSED, never "0 · A"). */
+export type RiskPostureStatus = "scored" | "unverified" | "incomplete" | "not_scored" | "not_assessed";
+
+/** The words of "not_assessed" on every surface, and the reason shown when the backend sent none. */
+export const NOT_ASSESSED_TEXT = "Not assessed";
+export const NOT_ASSESSED_HINT = "No cryptographic asset inventoried";
 
 type MaybePosture = {
   risk_posture?: RiskPosture | null;
@@ -69,6 +75,8 @@ type MaybePosture = {
   risk_score?: unknown;
   risk_grade?: unknown;
   risk_label?: unknown;
+  /** why a CBOM is "not_assessed" (backend cbom_team_rollup: the Board Report's rule) */
+  risk_not_assessed_reason?: string | null;
   /** a team tile only: what it counted (backend risk_rollup.team_posture) */
   risk_posture_scope?: { targets?: number | null; scan_ids?: number[] | null; names?: string[] | null } | null;
 } | null | undefined;
@@ -86,6 +94,8 @@ export function postureOf(item: MaybePosture): RiskPosture | null {
   // the backend said there is no score (failed, running, cancelled, incomplete): never read a flat field instead
   // (#500's CBOM rows carry flat risk_score / risk_grade; review 6064315680 of #505, finding 4)
   if (item.risk_posture_status === "not_scored" || item.risk_posture_status === "incomplete") return null;
+  // nothing was judged: an A here would be an assurance nobody gave (never read #500's flat 0 / A instead)
+  if (item.risk_posture_status === "not_assessed") return null;
   const p = item.risk_posture;
   if (p && isNum(p.score)) {
     const score = Math.round(Math.min(100, Math.max(0, p.score)));
@@ -132,6 +142,7 @@ export function triageScore(item: MaybePosture): number | null {
 
 /** The status of a row or a card: "incomplete" only when the backend says so; a score is "scored"; else "not_scored". */
 export function postureStatus(item: MaybePosture): RiskPostureStatus {
+  if (item?.risk_posture_status === "not_assessed") return "not_assessed";
   if (item?.risk_posture_status === "incomplete") return "incomplete";
   if (!postureOf(item)) return "not_scored";
   return item?.risk_posture_status === "unverified" ? "unverified" : "scored";
@@ -162,10 +173,11 @@ export function riskCellNote(item: MaybePosture): string | null {
   return `unverified: ${u.count} ${u.count === 1 ? one : many}${worst ? ` (worst: ${worst})` : ""}`;
 }
 
-/** What a list cell or a tile shows: "56 · D", "incomplete" for a finished scan that cannot be scored, else "—". Never
- * an A for a scan that failed or did not cover enough. */
+/** What a list cell or a tile shows: "56 · D", "incomplete" for a finished scan that cannot be scored, "Not assessed"
+ * for a CBOM with nothing to judge, else "—". Never an A for a scan that failed or did not cover enough. */
 export function riskCellText(item: MaybePosture): string {
   const status = postureStatus(item);
+  if (status === "not_assessed") return NOT_ASSESSED_TEXT;
   if (status === "incomplete") return "incomplete";
   if (status === "unverified") return `${riskScoreText(postureOf(item))} (unverified)`;
   return riskScoreText(postureOf(item));
@@ -174,6 +186,7 @@ export function riskCellText(item: MaybePosture): string {
 /** The line under a tile's number: "of 100 · High risk", the reason for "incomplete", or null. */
 export function riskCellHint(item: MaybePosture): string | null {
   const status = postureStatus(item);
+  if (status === "not_assessed") return notAssessedReason(item);
   if (status === "incomplete") return "Scan incomplete: not enough to score";
   const note = riskCellNote(item);
   if (status === "unverified") {
@@ -199,6 +212,13 @@ export function riskScopeNames(item: MaybePosture): string | null {
   if (!names.length || riskScopeText(item) === null) return null;
   const more = (isNum(scope?.targets) ? scope.targets : names.length) - names.length;
   return `Counted: ${names.join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+}
+
+/** Why a "not_assessed" row, card or tile has no score: the backend's sentence without its full stop ("The scan
+ * inventoried no cryptographic assets"), else "No cryptographic asset inventoried". */
+export function notAssessedReason(item: MaybePosture): string {
+  const said = typeof item?.risk_not_assessed_reason === "string" ? item.risk_not_assessed_reason.trim() : "";
+  return said ? said.replace(/\.$/, "") : NOT_ASSESSED_HINT;
 }
 
 /** "56 · D" for a table cell or a tile; "—" without a score. */
