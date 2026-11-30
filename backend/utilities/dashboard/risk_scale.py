@@ -192,7 +192,7 @@ def unverified_note(unverified: Mapping[str, Any] | None) -> str | None:
 def gate_dashboard(scan_type: str, dashboard: Any, scan_status: Any) -> Any:
     """A results page's dashboard for a scan that did not succeed carries no score (review 6064315680 of #505, 4):
     ``risk_posture`` null and ``not_scored`` on its card (and at the top, where SAST and IaC keep it), and the CBOM
-    card's flat ``risk_score`` / ``risk_grade`` / ``risk_label`` (#500) nulled. A successful scan's is unchanged."""
+    and AI BOM cards' flat ``risk_score`` / ``risk_grade`` / ``risk_label`` (#500) nulled. A successful scan's is unchanged."""
     if str(scan_status or "").lower() == "success" or not isinstance(dashboard, Mapping):
         return dashboard
     nothing = {POSTURE_KEY: None, STATUS_KEY: "not_scored"}
@@ -202,7 +202,7 @@ def gate_dashboard(scan_type: str, dashboard: Any, scan_status: Any) -> Any:
     card = out.get("card_data")
     if isinstance(card, Mapping):
         card = {**card, **nothing}
-        if scan_type == "cbom":
+        if scan_type in ("cbom", "ai_bom"):  # the cards that carry #500's flat fields
             card.update({"risk_score": None, "risk_grade": None, "risk_label": None})
         out["card_data"] = card
     return out

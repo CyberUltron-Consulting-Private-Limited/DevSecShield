@@ -1514,7 +1514,8 @@ def _ai_bom_card_risk(scan, results) -> dict:
     data = getattr(scan, "scan_data", None) if scan is not None else None
     bom = data.get("ai_bom_json") if isinstance(data, dict) else None
     scores = data.get("ai_bom_scores") if isinstance(data, dict) else None
-    field = withhold_posture(_risk_posture(impact_counts(results), judged=_succeeded(scan)), is_partial(scores, bom))
+    # a scan that did not succeed is gated by the route (risk_scale.gate_dashboard), as every product's card
+    field = withhold_posture(_risk_posture(impact_counts(results)), is_partial(scores, bom))
     p = field.get("risk_posture") or {}
     return {**field, "risk_score": p.get("score"), "risk_grade": p.get("grade"), "risk_label": p.get("label")}
 

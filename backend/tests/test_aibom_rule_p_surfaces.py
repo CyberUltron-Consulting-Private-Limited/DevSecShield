@@ -96,3 +96,13 @@ def test_a_failed_scan_has_no_score_on_its_row():
                            info=None, scan_metadata={}, scan_data={"results": [{"impact": "Critical"}]})
     row = return_ai_bom_list_item(scan)
     assert row["risk_posture"] is None and row["risk_posture_status"] == "not_scored"
+
+
+def test_a_failed_scan_has_no_score_on_its_results_card():
+    from backend.utilities.dashboard import risk_scale
+
+    card = {"risk_score": 88, "risk_grade": "F", "risk_label": "Critical risk",
+            "risk_posture": {"score": 88, "grade": "F"}, "risk_posture_status": "scored"}
+    out = risk_scale.gate_dashboard("ai_bom", {"card_data": card}, "failure")["card_data"]
+    assert (out["risk_score"], out["risk_grade"], out["risk_label"], out["risk_posture"]) == (None, None, None, None)
+    assert out["risk_posture_status"] == "not_scored"
