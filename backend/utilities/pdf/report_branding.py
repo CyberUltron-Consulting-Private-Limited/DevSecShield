@@ -1495,9 +1495,9 @@ def build_kpi_grid(
                 [Paragraph(str(risk_score), styles["kpi_value"])],
                 [Paragraph(escape_html(risk_band or ""), styles["kpi_hint"])],
             ],
-            # inside the card's padding (10 + 8), the grade cell (32) and its gap (8): a longer band ("Incomplete run:
-            # ...", "Moderate risk (unverified)") wraps instead of running off the card (review 6112258694)
-            colWidths=[card_widths[0] - 64],
+            # inside the card (left padding 10, grade cell 32, gap 8, most of the right padding): a longer band
+            # ("Incomplete run: ...", "Moderate risk (unverified)") wraps instead of running off the card (6112258694)
+            colWidths=[card_widths[0] - 60],
         )
         risk_text.setStyle(
             TableStyle(
@@ -1509,7 +1509,7 @@ def build_kpi_grid(
                 ]
             )
         )
-        risk_row = Table([[grade_cell, risk_text]], colWidths=[32, card_widths[0] - 56])
+        risk_row = Table([[grade_cell, risk_text]], colWidths=[32, card_widths[0] - 52])
         risk_row.setStyle(
             TableStyle(
                 [
