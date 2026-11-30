@@ -29,7 +29,9 @@ test("a partial scan keeps its number and shows the withheld grade", () => {
 });
 
 test("a failed scan shows no score", () => {
-  assert.equal(riskCellText({ risk_posture: null, risk_posture_status: "not_scored", average_risk_score: 0 }), "—");
+  // a stored row still carries the old 0-10 average; it must not leak into the cell
+  const failed = { risk_posture: null, risk_posture_status: "not_scored", average_risk_score: 0 };
+  assert.equal(riskCellText(failed), "—");
 });
 
 test("the list page no longer renders or filters by average_risk_score", () => {
