@@ -1958,11 +1958,13 @@ class _ConfigLiterals:
                     # a read through an owner (or of the setting's name by a crypto
                     # call) proves it
                     out.append((*span, own, SETTING, held))
-                elif _is_merge_callee(calls[-1]):
+                elif _is_merge_callee(calls[-1]) or not _is_output_callee(calls[-1]):
                     # a merge builds a settings object whoever holds the result (a
                     # call argument, ``export default``, an arrow body, nothing):
                     # its values are settings, never below an unconfirmed asset
-                    # (review 6066887930, 2)
+                    # (review 6066887930, 2); so is an options object handed to
+                    # any call that does more than print, log, send or translate it
+                    # (``new Client({ digest: 'md5' })``, review 6109612281 b)
                     out.append((*span, own, SETTING, held or owners))
                 else:
                     out.append((*span, own, MENTION, owners))
@@ -2061,6 +2063,20 @@ _MERGE_CALLEES = frozenset({
     "assign", "assignin", "merge", "mergedeep", "deepmerge", "mergewith",
     "mergeoptions", "extend", "defaults", "defaultsdeep", "freeze", "seal",
 })
+
+
+# calls that only print, log, send or translate their argument: an object handed
+# to them describes a value, it configures nothing
+_OUTPUT_ROOTS = frozenset({"console", "logger", "log", "logging", "res", "response", "i18n", "i18next"})
+_OUTPUT_CALLEES = frozenset({
+    "log", "info", "warn", "warning", "error", "debug", "trace", "fatal", "exception",
+    "print", "json", "send", "render", "t", "translate", "gettext", "_",
+})
+
+
+def _is_output_callee(chain: str | None) -> bool:
+    parts = (chain or "").lower().split(".")
+    return parts[0] in _OUTPUT_ROOTS or parts[-1] in _OUTPUT_CALLEES
 
 
 def _is_merge_callee(chain: str | None) -> bool:
