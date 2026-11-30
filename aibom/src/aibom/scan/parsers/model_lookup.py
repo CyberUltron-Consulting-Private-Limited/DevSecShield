@@ -52,6 +52,8 @@ def _lit(node: ast.AST) -> object:
         for k, v in zip(node.keys, node.values, strict=False):
             if isinstance(k, ast.Constant) and isinstance(k.value, (str, int)):
                 out[k.value] = _lit(v)
+            else:
+                out[_DYN] = _DYN  # a computed key or a ``**spread``: not readable
         return out
     if isinstance(node, (ast.List, ast.Tuple)):
         return [_lit(e) for e in node.elts]
@@ -371,29 +373,58 @@ class ProjectLiterals:
         if value is _DYN:
             return None
         exact = True
+        values: list[object] = [value]  # every value the lookup can give
         for key in reversed(keys):
-            if isinstance(key, ast.Constant) and isinstance(key.value, (str, int)):
-                if isinstance(value, dict):
-                    value = value.get(key.value, _DYN)
-                elif isinstance(value, list) and isinstance(key.value, int) and (
-                    -len(value) <= key.value < len(value)
+            index: object = key.value if isinstance(key, ast.Constant) and isinstance(
+                key.value, (str, int)) else _DYN
+            constant = index is not _DYN
+            reached: list[object] = []
+            for held in values:
+                if not constant:
+                    # a key known only at run time: every value can run
+                    if isinstance(held, dict):
+                        reached.extend(held.values())
+                    elif isinstance(held, list):
+                        reached.extend(held)
+                    else:
+                        reached.append(_DYN)
+                    continue
+                got: object = _DYN
+                if isinstance(held, dict):
+                    got = held.get(index, _DYN)
+                elif isinstance(held, list) and isinstance(index, int) and (
+                    -len(held) <= index < len(held)
                 ):
-                    value = value[key.value]
-                else:
-                    value = _DYN
-                if value is _DYN:
-                    return None
-            else:
-                exact = False  # a key known only at run time: every value can run
-                break
-        names = [v for v in _strings(value) if is_model_name(v)]
+                    got = held[index]
+                reached.append(got)
+            if not constant:
+                exact = False
+            elif exact and reached[0] is _DYN:
+                return None
+            values = reached
+        strings = [s for v in values for s in _strings(v)]
+        names = [v for v in strings if is_model_name(v)]
         if not names:
             return None
         if exact and len(names) > 1:
             exact = False  # the lookup ends on a collection: its models are candidates
-        if not exact and len(set(names)) == 1:
-            exact = True  # a set of one can only be that model (review 6066860842, m3)
+        # a set of one can only be that model (review 6066860842, m3), but only when
+        # the lookup can give nothing else: no other string, no unreadable value
+        closed = len(set(strings)) == 1 and not any(_unreadable(v) for v in values)
+        if not exact and closed:
+            exact = True
         return list(dict.fromkeys(names)), exact
+
+
+def _unreadable(value: object) -> bool:
+    """Whether a literal holds a part the scan could not read."""
+    if value is _DYN:
+        return True
+    if isinstance(value, dict):
+        return any(_unreadable(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_unreadable(v) for v in value)
+    return False
 
 
 def _strings(value: object) -> list[str]:

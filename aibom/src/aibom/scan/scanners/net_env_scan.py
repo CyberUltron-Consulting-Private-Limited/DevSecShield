@@ -54,7 +54,7 @@ from aibom.scan.path_roles import (
     is_env_template,
     is_example_path,
     is_test_path,
-    is_vendored_path,
+    is_third_party_path,
 )
 from aibom.scan.registry import ScanContext, Scanner, register
 from aibom.scan.safe_files import read_text, walk_files
@@ -823,7 +823,7 @@ class NetEnvScanner(Scanner):
         unnamed: list[tuple[str, str, str, str]] = []
         files: list[tuple[Path, str, str]] = []
         for path in _scan_files(ctx.root):
-            if is_vendored_path(path, ctx.root):
+            if is_third_party_path(path, ctx.root):
                 continue  # third-party code: no services or models of the app (m1)
             text = read_text(path)
             if text is None:

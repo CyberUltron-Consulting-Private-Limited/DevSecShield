@@ -49,6 +49,7 @@ from aibom.scan.path_roles import (
     is_env_template,
     is_example_path,
     is_test_path,
+    is_third_party_path,
     is_vendored_path,
 )
 from aibom.scan.registry import ScanContext, Scanner, register
@@ -566,7 +567,7 @@ class ModelRefScanner(Scanner):
             text = read_text(path, _MAX_BYTES)
             if text is None:
                 continue
-            if is_vendored_path(path, ctx.root):
+            if is_third_party_path(path, ctx.root):
                 continue  # third-party code: no models of the application (m1)
             uses_ollama = ALL_PACKAGES in ollama_packages or (
                 package_root(path, ctx.root, package_cache) in ollama_packages)
@@ -958,6 +959,12 @@ def _emit_candidate_groups(
             "model:unidentified_reason": (
                 f"chosen at run time from {n} candidates: "
                 f"{candidate_summary(names, providers)}"
+                if n > 1 else
+                # one recognised name is left as a choice only when the lookup can
+                # give something else (see ProjectLiterals.resolve)
+                f"chosen at run time: {candidate_summary(names, providers)} is the "
+                "only candidate the scan recognises; the lookup holds other values "
+                "it does not recognise or cannot read"
             ),
             "model:client": client,
             "discovery:source": group["sources"][0],

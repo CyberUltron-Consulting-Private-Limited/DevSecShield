@@ -98,8 +98,9 @@ MANIFESTS = ("pyproject.toml", "setup.py", "setup.cfg", "package.json")
 def is_vendored_path(path: Path, root: Path) -> bool:
     """Third-party code shipped in the repository: under third_party/, external/,
     extern/, vendor/ …, or a ``libs/<pkg>/`` / ``lib/<pkg>/`` with its own manifest.
-    It is neither Ollama evidence nor inventory of the application (review
-    6066860842 of #498, m1)."""
+    A bare Ollama import there is no evidence that the application uses Ollama
+    (review 6066180782 of #498, m1). What is left out of the inventory is the
+    narrower :func:`is_third_party_path`."""
     try:
         parts = path.relative_to(root).parts[:-1]
     except ValueError:
@@ -112,6 +113,25 @@ def is_vendored_path(path: Path, root: Path) -> bool:
             if any((pkg / m).is_file() for m in MANIFESTS):
                 return True
     return False
+
+
+#: directory names that can only mean third-party code. ``external`` / ``extern``
+#: and ``libs/<pkg>`` are left out: an application module is often called
+#: ``external`` and a monorepo keeps its own libraries under ``libs/``
+_THIRD_PARTY_DIRS = _VENDORED_DIRS - {"external", "extern"}
+
+
+def is_third_party_path(path: Path, root: Path) -> bool:
+    """Code that is plainly third-party (under third_party/, vendor/, vendored/,
+    _vendor/): no models or services of the application. Narrower than
+    :func:`is_vendored_path`, which only decides what counts as evidence that the
+    application uses Ollama: dropping a first-party ``libs/<pkg>`` or an ``external``
+    module from the inventory would hide models in use."""
+    try:
+        parts = path.relative_to(root).parts[:-1]
+    except ValueError:
+        return False
+    return any(p.lower() in _THIRD_PARTY_DIRS for p in parts)
 
 
 def is_test_path(path: Path, root: Path) -> bool:
@@ -149,6 +169,7 @@ __all__ = [
     "is_env_template",
     "is_example_path",
     "is_test_path",
+    "is_third_party_path",
     "is_vendored_path",
     "MANIFESTS",
 ]
