@@ -1958,6 +1958,12 @@ class _ConfigLiterals:
                     # a read through an owner (or of the setting's name by a crypto
                     # call) proves it
                     out.append((*span, own, SETTING, held))
+                elif _is_merge_callee(calls[-1]):
+                    # a merge builds a settings object whoever holds the result (a
+                    # call argument, ``export default``, an arrow body, nothing):
+                    # its values are settings, never below an unconfirmed asset
+                    # (review 6066887930, 2)
+                    out.append((*span, own, SETTING, held or owners))
                 else:
                     out.append((*span, own, MENTION, owners))
                 continue
@@ -2046,6 +2052,19 @@ def _membership(code: str, start: int, end: int, stack: list[_Frame]) -> bool:
     return bool(
         _INLINE_MEMBER_AFTER.match(code[close + 1:]) or _IN_BEFORE.search(head)
     )
+
+
+# calls that build a settings object out of their arguments: ``Object.assign``, the
+# lodash / underscore / jQuery merges, ``deepmerge``, and the ``Object.freeze`` /
+# ``Object.seal`` wrappers config modules export through
+_MERGE_CALLEES = frozenset({
+    "assign", "assignin", "merge", "mergedeep", "deepmerge", "mergewith",
+    "mergeoptions", "extend", "defaults", "defaultsdeep", "freeze", "seal",
+})
+
+
+def _is_merge_callee(chain: str | None) -> bool:
+    return (chain or "").rsplit(".", 1)[-1].lower() in _MERGE_CALLEES
 
 
 def _call_target(line: str, callee: str | None) -> str | None:

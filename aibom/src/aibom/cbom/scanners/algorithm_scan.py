@@ -176,6 +176,7 @@ _READ_LANGS = frozenset({"python", "java", "javascript"})
 
 
 _IMPORT_LINE = re.compile(r"^\s*(?:import\b|from\b|.*\brequire\s*\(|.*\bimport\s*\()")
+_DIRECTORY_MODULES = frozenset({"index", "__init__"})
 _NOT_OWNERS = frozenset({"exports", "module", "default", "self", "this", "cls", "it"})
 # an import that renames: ``from .base import Cfg as AppCfg``, ``import { Cfg as C }``,
 # ``const { Cfg: C } = require('./cfg')``
@@ -293,6 +294,10 @@ class ProjectReads:
         by_name = self.sites.get(lang or "", {})
         renames = self.aliases.get(lang or "", {})
         stem = Path(rel).stem
+        if stem in _DIRECTORY_MODULES:
+            # a directory module is imported by its directory's name
+            # (``require('../config')`` reads ``config/index.js``), never as "index"
+            stem = Path(rel).parent.name
         imported = (
             re.compile(rf"(?<![\w-]){re.escape(stem)}(?![\w-])") if stem else None
         )

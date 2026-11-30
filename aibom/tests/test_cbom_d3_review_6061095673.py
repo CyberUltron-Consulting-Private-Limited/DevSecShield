@@ -266,18 +266,21 @@ def test_an_enum_member_read_by_a_crypto_call_is_an_asset():
     assert "md5" in keys
 
 
-def test_object_assign_is_a_mention_and_a_const_object_an_unconfirmed_setting(tmp_path):
-    """Re-review 6063599094: an object handed to ``Object.assign`` is a mention (no
-    crypto call reads its target); a declared settings object no crypto call reads is
-    an unconfirmed setting, listed and not scored."""
+def test_object_assign_and_a_const_object_are_both_unconfirmed_settings(tmp_path):
+    """Review 6061095673: the two shapes must be judged alike. Review 6066887930, 2:
+    a crypto-named literal inside an ``Object.assign`` / merge argument never falls
+    below an unconfirmed asset, so an object handed to ``Object.assign`` that no
+    crypto call reads is, like a declared settings object, an unconfirmed setting:
+    listed and not scored (it was a mention after re-review 6063599094)."""
     a = _scan(
         tmp_path / "a",
         {"a.js": "Object.assign(settings, { cipher: 'AES-256-GCM' });\n"},
     )
     b = _scan(tmp_path / "b", {"b.js": "const settings = { cipher: 'AES-256-GCM' };\n"})
-    assert a["results"] == [] and a["config_evidence"]
-    rb = [(r["title"], r.get("config_status")) for r in b["results"]]
-    assert rb and all(status == "unconfirmed" for _t, status in rb)
+    for out in (a, b):
+        rows = [(r["title"], r.get("config_status")) for r in out["results"]]
+        assert rows and all(status == "unconfirmed" for _t, status in rows), rows
+    assert [r["title"] for r in a["results"]] == [r["title"] for r in b["results"]]
 
 
 # ----------------------------------------------------------------------------- 6

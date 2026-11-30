@@ -113,10 +113,19 @@ def test_a_python_enum_member_read_in_another_file_is_found(tmp_path):
 
 
 # ----------------------------------------------------------------------------- 4
+def test_an_unread_merge_argument_is_a_low_confidence_setting():
+    """It was a mention here; review 6066887930, 2 asks that a crypto-named literal in
+    an ``Object.assign`` / merge argument never falls below an unconfirmed asset."""
+    from aibom.cbom.detect import detect_crypto
+
+    text = "Object.assign(settings, { cipher: 'AES-256-GCM' });\n"
+    dets = [d for d in detect_crypto(text, "javascript") if d.key.startswith("aes")]
+    assert dets and all(d.low_confidence and d.config_binding == "cipher" for d in dets)
+
+
 @pytest.mark.parametrize(
     ("lang", "text"),
     [
-        ("javascript", "Object.assign(settings, { cipher: 'AES-256-GCM' });\n"),
         (
             "javascript",
             "function f(alg) {\n"
@@ -133,7 +142,7 @@ def test_a_python_enum_member_read_in_another_file_is_found(tmp_path):
         ),
     ],
 )
-def test_merges_and_membership_checks_are_mentions(lang, text):
+def test_membership_checks_are_mentions(lang, text):
     keys, ev = _keys(text, lang)
     assert not keys & {"aes", "aes-256", "md5", "sha1"}, keys
     assert ev
