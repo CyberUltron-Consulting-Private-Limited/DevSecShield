@@ -276,7 +276,8 @@ def test_healthcare_profile_keeps_the_healthcare_wording() -> None:
 @pytest.mark.parametrize(
     ("counts", "expected"),
     [
-        ((0, 0, 0, 7), (28, "B", "Moderate risk")),
+        ((0, 0, 0, 7), (14, "A", "Low risk")),
+        ((0, 0, 1, 0), (15, "B", "Moderate risk")),
         ((0, 0, 10, 32), (49, "C", "Elevated risk")),
         ((0, 3, 50, 0), (69, "D", "High risk")),
         ((2, 0, 0, 0), (80, "F", "Critical risk")),

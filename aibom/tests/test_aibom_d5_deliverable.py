@@ -234,7 +234,8 @@ def test_risk_score_is_bounded_by_the_findings(run: dict) -> None:
             (0, 0, 10, 32),
             49,
         ),  # SmarterRouter on staging: 100 / F with zero critical or high
-        ((0, 0, 0, 500), 29),
+        ((0, 0, 0, 500), 14),  # Low only: A, never "Moderate" (the one band table, review 6108374811 of #505)
+        ((0, 0, 1, 0), 49),  # one Medium: 15 / B by the floor, was 8 / A
         ((0, 3, 50, 0), 69),
         ((1, 0, 0, 0), 100),  # floor: 70, not 40 (review 6064315680 of #505)
         ((0, 0, 0, 0), 0),
@@ -244,7 +245,7 @@ def test_posture_score_never_exceeds_the_worst_severity(
     counts: tuple, cap: int
 ) -> None:
     assert posture_score(*counts) <= cap
-    floor = 70 if counts[0] else 50 if counts[1] else 0
+    floor = 70 if counts[0] else 50 if counts[1] else 15 if counts[2] else 0
     assert posture_score(*counts) == max(floor, min(
         cap if counts[0] == 0 else 100,
         min(100, 4 * (10 * counts[0] + 5 * counts[1] + 2 * counts[2] + counts[3])),
@@ -259,8 +260,12 @@ def test_posture_score_never_exceeds_the_worst_severity(
         ((0, 2, 0, 0), 50),  # was 40 / C
         ((0, 3, 0, 0), 60),  # above the floor: unchanged
         ((1, 0, 0, 15), 100),
-        ((0, 0, 4, 0), 32),  # Medium and Low: unchanged
-        ((0, 0, 0, 7), 28),
+        ((0, 0, 4, 0), 32),  # above the Medium floor: unchanged
+        ((0, 0, 1, 0), 15),  # one Medium: B, was 8 / A (filed under "Low")
+        ((0, 0, 1, 3), 20),
+        ((0, 0, 0, 3), 12),
+        ((0, 0, 0, 7), 14),  # Low only: A, was 28 / B (filed under "Medium")
+        ((0, 0, 0, 8), 14),
     ],
 )
 def test_the_worst_severity_sets_a_floor(counts: tuple, expected: int) -> None:

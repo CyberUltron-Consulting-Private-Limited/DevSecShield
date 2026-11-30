@@ -148,7 +148,9 @@ POSTURE_CASES = [
     (["Critical", "Critical"], "critical"),  # 80 / F
     (["High"] * 15, "high"),  # 69 / D (capped: no Critical)
     (["Medium"] * 4, "medium"),  # 32 / C
-    (["Low"] * 7, "medium"),  # 28 / B
+    (["Medium"], "medium"),  # 15 / B (floor: one Medium read 8 / A and filed under "Low")
+    (["Low"] * 7, "low"),  # 14 / A (cap: read 28 / B and filed under "Medium")
+    (["Low"] * 8, "low"),  # 14 / A (read 29 / B)
     (["Low"] * 3, "low"),  # 12 / A
 ]
 

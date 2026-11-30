@@ -6,26 +6,32 @@ instead of keeping a copy of the table: the engine's ``risk_band`` (shown by the
 dashboard) and the PDF's grade say the same word for the same score (review of
 #487 m2).
 
-score = min(100, 4 x (10 critical + 5 high + 2 medium + 1 low)), capped by the
-worst severity present: no critical -> at most 69 (D), no critical or high -> at
-most 49 (C), low only -> at most 29 (B), nothing -> 0 (A). Without the cap 32 low
-and 10 medium inventory rows scored 100 / F "Critical risk" with zero critical or
-high findings (audit-C G-D5-4).
+score = min(100, 4 x (10 critical + 5 high + 2 medium + 1 low)), then bounded by
+the worst severity present. ONE band table (ruling on #505 / #498, review
+6108374811), so a grade always names the worst severity found:
 
-Severity floor (review 6064315680 of #505, the worst-severity rating SonarQube
-uses): any critical -> at least 70 (F, "Critical risk"); any high -> at least 50
-(D, "High risk"). One Critical scored 40 / C and fell into the "Medium" filter
-before. Medium and low are unchanged. The cap is still the ceiling, so a score
-with a high and no critical stays within 50-69 (D).
+    worst severity   score      grade
+    critical         70 to 100  F
+    high             50 to 69   D
+    medium           15 to 49   B, C
+    low               0 to 14   A
+    none              0         A
+
+The caps: without them 32 low and 10 medium inventory rows scored 100 / F
+"Critical risk" with zero critical or high findings (audit-C G-D5-4). The floors
+(the worst-severity rating SonarQube uses, review 6064315680 of #505): one
+Critical scored 40 / C and fell into the "Medium" filter; one Medium scored
+8 / A "Low risk" and eight Lows 29 / B "Moderate risk", against the lists'
+filter labels "Medium (B-C, 15-49)" and "Low (A, <15)".
 """
 
 from __future__ import annotations
 
 POSTURE_WEIGHTS = {"critical": 10, "high": 5, "medium": 2, "low": 1}
 POSTURE_MULTIPLIER = 4
-POSTURE_CAPS = (("critical", 100), ("high", 69), ("medium", 49), ("low", 29))
-# the lowest score of the worst severity present (none for medium and low)
-POSTURE_FLOORS = (("critical", 70), ("high", 50))
+POSTURE_CAPS = (("critical", 100), ("high", 69), ("medium", 49), ("low", 14))
+# the lowest score of the worst severity present (none for low: one Low is 4)
+POSTURE_FLOORS = (("critical", 70), ("high", 50), ("medium", 15))
 # (lowest score of the grade, grade, band word). The PDF prints "<Band> risk".
 POSTURE_GRADES = (
     (70, "F", "critical"),
@@ -70,7 +76,7 @@ def posture_label(band: str) -> str:
 def posture_risk(
     critical: int, high: int, medium: int, low: int
 ) -> tuple[int, str, str]:
-    """``(score, grade, label)`` from severity counts: ``(29, "B", "Moderate risk")``
+    """``(score, grade, label)`` from severity counts: ``(14, "A", "Low risk")``
     for seven lows."""
     score = posture_score(critical, high, medium, low)
     grade, band = posture_grade(score)

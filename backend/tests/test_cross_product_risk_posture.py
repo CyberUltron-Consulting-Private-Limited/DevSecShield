@@ -72,11 +72,14 @@ def _scan(scan_type, impacts, status="success"):
 LIST_ITEM = {"sast": return_sast_list_item, "sbom_sca": return_sbom_sca_list_item, "dast": return_dast_list_item,
              "llm": return_llm_list_item, "iac": return_iac_list_item, "mcp": return_mcp_list_item}
 # impacts -> (score, grade, label): the engine's posture function, capped by the worst severity and floored by it
-# (any Critical: at least 70 / F, any High: at least 50 / D; review 6064315680 of #505, finding 3)
+# (any Critical: at least 70 / F, any High: at least 50 / D; review 6064315680 of #505, finding 3; any Medium: 15 to 49,
+# Low only: at most 14, the one band table of review 6108374811)
 CASES = [
     ([], (0, "A", "Low risk")),
     (["Low"] * 3, (12, "A", "Low risk")),
-    (["Low"] * 7, (28, "B", "Moderate risk")),
+    (["Low"] * 7, (14, "A", "Low risk")),  # cap: Low only is at most 14 / A (was 28 / B, in the "Medium" filter)
+    (["Low"] * 8, (14, "A", "Low risk")),  # was 29 / B
+    (["Medium"], (15, "B", "Moderate risk")),  # floor: was 8 / A, in the "Low" filter
     (["Medium"] * 4, (32, "C", "Elevated risk")),
     (["High"], (50, "D", "High risk")),  # floor: was 20 / B
     (["High"] * 15, (69, "D", "High risk")),  # uncapped: 300 -> 100 / F

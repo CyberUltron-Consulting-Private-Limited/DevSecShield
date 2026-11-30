@@ -626,8 +626,8 @@ GRADE_WEIGHTS = {"Critical": 10, "High": 5, "Medium": 2, "Low": 1}
 GRADE_SCORE_MULTIPLIER = 4
 GRADE_SCORE_CAP = 100
 # the worst severity present bounds the score: at most its cap, at least its floor (review 6065663183 of #505, 3)
-GRADE_CAPS = {"Critical": 100, "High": 69, "Medium": 49, "Low": 29}
-GRADE_FLOORS = {"Critical": 70, "High": 50}
+GRADE_CAPS = {"Critical": 100, "High": 69, "Medium": 49, "Low": 14}
+GRADE_FLOORS = {"Critical": 70, "High": 50, "Medium": 15}
 GRADE_BANDS = (
     (70, "F", "Critical risk"),
     (50, "D", "High risk"),
@@ -638,8 +638,9 @@ GRADE_BANDS = (
 GRADE_FORMULA = (
     "Weighted points = 10 x Critical + 5 x High + 2 x Medium + 1 x Low. "
     "Score = min(100, 4 x weighted points), then set by the worst severity found: any Critical scores at least 70, "
-    "any High at least 50 and at most 69, Medium at most 49, Low only at most 29. Grade bands: F at 70 or above, "
-    "D at 50, C at 30, B at 15, A below 15. The same score as every scan's list row, results page and PDF."
+    "any High at least 50 and at most 69, any Medium at least 15 and at most 49, Low only at most 14. Grade bands: "
+    "F at 70 or above, D at 50, C at 30, B at 15, A below 15. The same score as every scan's list row, results page "
+    "and PDF."
 )
 # the exclusion every CBOM surface applies, printed after the grade input in Appendix A (review 6066492618 of #505, 3)
 GRADE_EXCLUSION = (

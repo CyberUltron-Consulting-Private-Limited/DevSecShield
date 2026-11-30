@@ -170,9 +170,9 @@ def test_no_phi_scores_low_band() -> None:
     assert scores["risk_total"] == 0.0
     # nothing flagged: low inventory only, so the score is capped in the low band
     assert {k for k, n in scores["severity_counts"].items() if n} == {"low"}
-    assert scores["risk_normalized"] <= 29.0
-    assert scores["risk_band"] in ("low", "moderate")  # grade A or B, never worse
-    assert scores["risk_grade"] in ("A", "B")
+    assert scores["risk_normalized"] <= 14.0
+    assert scores["risk_band"] == "low"  # Low only is grade A (the one band table)
+    assert scores["risk_grade"] == "A"
 
 
 def test_normalize_score_caps_at_100() -> None:

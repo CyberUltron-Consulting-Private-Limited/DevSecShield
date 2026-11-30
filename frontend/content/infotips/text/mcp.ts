@@ -53,7 +53,7 @@ const TEXT = {
   },
   // src: backend/utilities/dashboard/risk_rollup.py:1-17,123-149, backend/utilities/dashboard/risk_scale.py:76-117, frontend/utils/riskPosture.ts:22-28, frontend/app/[team_id]/mcp/page.tsx:259-262 — risk_rollup.team_posture: the latest successful scan per target, then risk_scale.posture over every MCP finding of successful scans
   "mcp.kpi.avg_risk": {
-    what: "The current risk: the findings of the latest successful scan of each server, scored as one: 0-100: 4 × (10 per Critical, 5 per High, 2 per Medium, 1 per Low), set by the worst severity: any Critical 70+, any High 50–69, Medium at most 49, Low only 29. Grades: A <15, B 15–29, C 30–49, D 50–69, F 70+.",
+    what: "The current risk: the findings of the latest successful scan of each server, scored as one: 0-100: 4 × (10 per Critical, 5 per High, 2 per Medium, 1 per Low), set by the worst severity: any Critical 70+, any High 50–69, any Medium 15–49, Low only 0–14. Grades: A <15, B 15–29, C 30–49, D 50–69, F 70+.",
     why: "One number and grade to compare MCP risk over time, as every product shows it.",
     example: "One Critical and one Medium in the latest scans: 4 × 12 = 48, raised to 70 by the Critical, grade F.",
   },
@@ -161,7 +161,7 @@ const TEXT = {
   },
   // src: backend/utilities/db/scan_list_item.py:284,563-568, backend/utilities/dashboard/risk_scale.py:76-117, frontend/utils/riskPosture.ts:22-28, frontend/app/[team_id]/mcp/page.tsx:1019 — the row's risk_posture
   "mcp.table.risk": {
-    what: "This scan's one risk score and grade, as on its results page and PDF: 0-100: 4 × (10 per Critical, 5 per High, 2 per Medium, 1 per Low), set by the worst severity: any Critical 70+, any High 50–69, Medium at most 49, Low only 29. Grades: A <15, B 15–29, C 30–49, D 50–69, F 70+. A dash when the scan did not succeed.",
+    what: "This scan's one risk score and grade, as on its results page and PDF: 0-100: 4 × (10 per Critical, 5 per High, 2 per Medium, 1 per Low), set by the worst severity: any Critical 70+, any High 50–69, any Medium 15–49, Low only 0–14. Grades: A <15, B 15–29, C 30–49, D 50–69, F 70+. A dash when the scan did not succeed.",
     why: "Lets you compare scans by overall risk on the scale every product uses.",
     example: "1 High and 1 Low finding: 4 × 6 = 24, raised to 50 by the High, shown 50 · D.",
   },

@@ -5,7 +5,8 @@
  * reads the same "56 · D" everywhere, and in its PDF headline.
  *
  * score = min(100, 4 x (10 critical + 5 high + 2 medium + 1 low)), set by the worst severity present: any critical
- * scores at least 70 (F), any high 50-69 (D), medium at most 49, low only at most 29.
+ * scores at least 70 (F), any high 50-69 (D), any medium 15-49 (B, C), low only at most 14 (A): the grade names the
+ * worst severity found, so the filter labels below are true (one Medium is never "Low", eight Lows never "Medium").
  * Grades: A < 15 "Low risk", B 15-29 "Moderate risk", C 30-49 "Elevated risk", D 50-69 "High risk",
  * F 70 or more "Critical risk" (riskPosture.test.ts reads the engine's table and checks these).
  */

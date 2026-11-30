@@ -59,7 +59,7 @@ const TEXT = {
   },
   // src: backend/utilities/dashboard/risk_rollup.py:1-24,205-245, backend/utilities/dashboard/risk_scale.py:76-95, frontend/utils/riskPosture.ts:22-28, frontend/app/[team_id]/sbom_sca/page.tsx:284-287 — risk_rollup.team_posture / sbom_team_posture: the latest successful scan per target, each scored by its row's rule (confirmed, or the worst case of guessed-version matches when they are all it has), then risk_scale.posture over the sum; inventory rows left out (#46)
   "sbom.kpi.avg_risk": {
-    what: "The current risk of the latest successful scan of each repository and branch or uploaded project, scored as one: 0-100: 4 × (10 per Critical, 5 per High, 2 per Medium, 1 per Low), set by the worst severity: any Critical 70+, any High 50–69, Medium at most 49, Low only 29. Grades: A <15, B 15–29, C 30–49, D 50–69, F 70+. A target with only guessed-version matches counts their worst case: never better than a row.",
+    what: "The current risk of the latest successful scan of each repository and branch or uploaded project, scored as one: 0-100: 4 × (10 per Critical, 5 per High, 2 per Medium, 1 per Low), set by the worst severity: any Critical 70+, any High 50–69, any Medium 15–49, Low only 0–14. Grades: A <15, B 15–29, C 30–49, D 50–69, F 70+. A target with only guessed-version matches counts their worst case: never better than a row.",
     why: "One number and grade to compare dependency risk over time, as every product shows it.",
     example: "Rescanned 4 times, the latest scan has 15 High: 4 × 75 = 300, capped at 69, grade D; the older scans do not add up.",
   },
@@ -125,7 +125,7 @@ const TEXT = {
   },
   // src: backend/utilities/db/scan_list_item.py:199,563-567, backend/utilities/dashboard/risk_scale.py:76-95, frontend/utils/riskPosture.ts:22-28, frontend/app/[team_id]/sbom_sca/page.tsx:115-118,991 — the row's risk_posture; — before success
   "sbom.table.risk": {
-    what: "This scan's one risk score and grade, as on its results page and PDF: 0-100: 4 × (10 per Critical, 5 per High, 2 per Medium, 1 per Low), set by the worst severity: any Critical 70+, any High 50–69, Medium at most 49, Low only 29. Grades: A <15, B 15–29, C 30–49, D 50–69, F 70+. \"incomplete\" when no package was inventoried or every match is on a guessed version; — when the scan did not succeed.",
+    what: "This scan's one risk score and grade, as on its results page and PDF: 0-100: 4 × (10 per Critical, 5 per High, 2 per Medium, 1 per Low), set by the worst severity: any Critical 70+, any High 50–69, any Medium 15–49, Low only 0–14. Grades: A <15, B 15–29, C 30–49, D 50–69, F 70+. \"incomplete\" when no package was inventoried or every match is on a guessed version; — when the scan did not succeed.",
     why: "Lets you compare scans by overall risk on the scale every product uses.",
     example: "1 Critical and 1 Low vulnerability: 4 × 11 = 44, raised to 70 by the Critical, shown 70 · F.",
   },
@@ -175,7 +175,7 @@ const TEXT = {
   },
   // src: backend/utilities/dashboard/scan.py:956-957, backend/utilities/dashboard/risk_scale.py:76-95, frontend/utils/riskPosture.ts:22-28, frontend/components/SbomResults.tsx:338-341 — risk_scale.posture over this scan's known vulnerabilities; inventory rows left out (#46)
   "sbom.res.kpi.avg_risk": {
-    what: "This scan's one risk score over its known vulnerabilities, as on its list row and PDF: 0-100: 4 × (10 per Critical, 5 per High, 2 per Medium, 1 per Low), set by the worst severity: any Critical 70+, any High 50–69, Medium at most 49, Low only 29. Grades: A <15, B 15–29, C 30–49, D 50–69, F 70+. Packages with no known vulnerability are not counted.",
+    what: "This scan's one risk score over its known vulnerabilities, as on its list row and PDF: 0-100: 4 × (10 per Critical, 5 per High, 2 per Medium, 1 per Low), set by the worst severity: any Critical 70+, any High 50–69, any Medium 15–49, Low only 0–14. Grades: A <15, B 15–29, C 30–49, D 50–69, F 70+. Packages with no known vulnerability are not counted.",
     why: "One number and grade to compare this scan with others.",
     example: "1 Critical and 3 Low vulnerabilities: 4 × 13 = 52, raised to 70 by the Critical, grade F.",
   },

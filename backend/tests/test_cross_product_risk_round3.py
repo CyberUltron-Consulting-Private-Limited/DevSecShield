@@ -234,8 +234,11 @@ def test_the_board_report_prints_the_bounded_formula():
     from backend.utilities.pdf.report_branding import POSTURE_METHOD
 
     assert "at least 70" in text.GRADE_FORMULA and "at most 69" in text.GRADE_FORMULA
-    assert text.GRADE_FLOORS == {"Critical": 70, "High": 50}
-    assert text.GRADE_CAPS == {"Critical": 100, "High": 69, "Medium": 49, "Low": 29}
+    # the one band table (review 6108374811): Critical 70-100, High 50-69, Medium 15-49, Low 0-14
+    assert text.GRADE_FLOORS == {"Critical": 70, "High": 50, "Medium": 15}
+    assert text.GRADE_CAPS == {"Critical": 100, "High": 69, "Medium": 49, "Low": 14}
+    assert "any Medium at least 15 and at most 49" in text.GRADE_FORMULA and "Low only at most 14" in text.GRADE_FORMULA
+    assert "any Medium at least 15 and at most 49" in POSTURE_METHOD and "Low only at most 14" in POSTURE_METHOD
     assert POSTURE_METHOD  # the per-scan PDFs' line says the same rule
     posture = board.PostureGrade(True, "F", 70, "Critical risk", None, 1, 0, 0, 0, 10)
     assert board.worked_grade_text(posture) == (

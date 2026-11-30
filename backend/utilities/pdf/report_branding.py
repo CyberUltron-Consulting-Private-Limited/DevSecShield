@@ -1550,8 +1550,8 @@ def compute_risk_score(critical: int, high: int, medium: int, low: int) -> Tuple
 # The method of compute_posture_risk_score (aibom/src/aibom/score/posture.py), printed under the headline.
 POSTURE_METHOD = (
     "0 to 100 = 4 x (10 per Critical + 5 per High + 2 per Medium + 1 per Low), at most 100, set by the worst "
-    "severity found: any Critical scores at least 70 (F), any High at least 50 and at most 69 (D), Medium at most 49, "
-    "Low only at most 29. Grades: A under 15, B 15-29, C 30-49, D 50-69, F 70 or more."
+    "severity found: any Critical scores at least 70 (F), any High at least 50 and at most 69 (D), any Medium at "
+    "least 15 and at most 49 (B, C), Low only at most 14 (A). Grades: A under 15, B 15-29, C 30-49, D 50-69, F 70 or more."
 )
 
 
@@ -1563,8 +1563,8 @@ CBOM_METHOD_NOTE = (
 
 
 def compute_posture_risk_score(critical: int, high: int, medium: int, low: int) -> Tuple[int, str, str]:
-    """The AI BOM grade: ``compute_risk_score`` bounded by the worst severity present (no Critical -> at most D, no
-    Critical/High -> at most C, Low only -> at most B, nothing -> A). Computed by the engine's own function and table
+    """The AI BOM grade: ``compute_risk_score`` bounded by the worst severity present (Critical -> F, High -> D, Medium -> B
+    or C, Low only or nothing -> A). Computed by the engine's own function and table
     (``aibom/src/aibom/score/posture.py``, loaded by ``aibom_posture``), so the PDF and the dashboard band agree."""
     from backend.utilities.pdf.aibom_posture import posture_risk
 
