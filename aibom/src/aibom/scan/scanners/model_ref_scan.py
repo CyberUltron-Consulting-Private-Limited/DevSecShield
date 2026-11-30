@@ -23,7 +23,12 @@ from typing import Any
 from aibom.model.component import ModelCard, ModelComponent, PedigreeAncestor
 from aibom.scan.parsers import model_kb
 from aibom.scan.parsers.code_imports import notebook_text
-from aibom.scan.parsers.code_text import call_arguments, language_of, mask
+from aibom.scan.parsers.code_text import (
+    call_arguments,
+    language_of,
+    mask,
+    snippet_text,
+)
 from aibom.scan.parsers.licenses import license_choice
 from aibom.scan.parsers.model_lookup import ProjectLiterals
 from aibom.scan.parsers.model_refs import (
@@ -260,6 +265,9 @@ def _litellm_call_args(text: str, idx: int) -> str | None:
     return None
 
 
+#: hint part: the call's ``api_base`` is a string literal
+LITERAL_BASE = "literal-base"
+_LITERAL_URL_ARG = re.compile(r"""\s*(?P<q>['"])https?://[^'"\s]+(?P=q)\s*(?:[,)]|$)""")
 _LITELLM_BASE = re.compile(r"\b(?:api_base|base_url)\s*=\s*(?P<v>[^,\n)]+)")
 
 
@@ -278,6 +286,10 @@ def _litellm_unrouted_hint(args: str) -> str:
         url = _URL_HOST.search(value)
         if url:
             hint += f"|host:{url.group('host').lower()}"
+            if _LITERAL_URL_ARG.match(value):
+                # the argument IS the URL (never a getter's fallback): the call
+                # goes there, a loopback server included
+                hint += f"|{LITERAL_BASE}"
     return hint
 
 
@@ -804,7 +816,7 @@ class ModelRefScanner(Scanner):
                 # chosen by a lookup at the call (R6-M2): the call is the evidence; a
                 # dynamic key makes each value of the dict a candidate
                 props["discovery:method"] = "config-lookup"
-                props["discovery:snippet"] = lookup[1][:500]
+                props["discovery:snippet"] = snippet_text(lookup[1], 500)
                 if lookup[0]:
                     props["discovery:confidence"] = "low"
                     props["model:selection"] = "candidate"
@@ -993,7 +1005,7 @@ def _emit_candidate_groups(
             "discovery:sources": ",".join(group["sources"]),
             "discovery:method": "config-lookup",
             "discovery:confidence": "low",
-            "discovery:snippet": "; ".join(group["calls"])[:500],
+            "discovery:snippet": snippet_text("; ".join(group["calls"]), 500),
         }
         publisher: str | None = None
         licence: str | None = None

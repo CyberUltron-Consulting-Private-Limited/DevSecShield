@@ -41,7 +41,12 @@ from aibom.model.component import (
     ModelComponent,
 )
 from aibom.scan.parsers.code_imports import notebook_text
-from aibom.scan.parsers.code_text import call_arguments, language_of, mask
+from aibom.scan.parsers.code_text import (
+    call_arguments,
+    language_of,
+    mask,
+    snippet_text,
+)
 from aibom.scan.parsers.licenses import license_choice
 from aibom.scan.parsers.model_lookup import (
     ProjectLiterals,
@@ -311,12 +316,16 @@ _REASON_DEFAULT = "library default model applies"
 _REASON_CONFIG = "model from configuration"
 
 
-def _arg_value(code: str, start: int) -> str:
+def _arg_value(code: str, start: int, bare: str | None = None) -> str:
     """The argument expression starting at ``start`` (to the next top-level comma
-    or the closing parenthesis), trimmed."""
+    or the closing parenthesis), trimmed. Its end is found on ``bare`` (string
+    contents blanked), so a bracket or comma inside a string never moves it: an
+    unbalanced ``"tier (a"`` once pulled the next argument, an API key, into the
+    model expression (review 6108008689 of #498, B1b)."""
+    scan = bare if bare is not None and len(bare) == len(code) else mask(code)[1]
     depth = 0
     for k in range(start, min(len(code), start + 300)):
-        ch = code[k]
+        ch = scan[k]
         if ch in "([{":
             depth += 1
         elif ch in ")]}":
@@ -518,7 +527,7 @@ def _model_value(code: str, bare: str, open_paren: int) -> str | None:
     m = _MODEL_VALUE.search(args)
     if m is None:
         return ""
-    return _arg_value(code, open_paren + 1 + m.end())
+    return _arg_value(code, open_paren + 1 + m.end(), bare)
 
 
 def _model_calls(code: str, bare: str):  # noqa: ANN202 - a generator of tuples
@@ -561,9 +570,10 @@ def unidentified_calls(text: str, source: str) -> list[tuple[str, str, str]]:
             continue
         if cls in _SDK_LIBRARY_CLASSES:
             label = {"Ollama": "chat", "LiteLLM": "completion"}.get(cls, "create")
-            out.append((cls, _REASON_CONFIG, f"{cls} {label}(model={value[:60]})"))
+            call = f"{cls} {label}(model={snippet_text(value)})"
         else:
-            out.append((cls, _REASON_CONFIG, f"{cls}(model={value[:60]})"))
+            call = f"{cls}(model={snippet_text(value)})"
+        out.append((cls, _REASON_CONFIG, call))
     return out
 
 
@@ -592,7 +602,8 @@ def lookup_model_calls(
             continue
         callee = re.search(r"[\w.]+$", code[: m.end() - 1])
         head = callee.group(0) if callee else cls
-        out.append((cls, got[0], got[1], f"{head}(model={value[:60]})", m.start()))
+        call = f"{head}(model={snippet_text(value)})"
+        out.append((cls, got[0], got[1], call, m.start()))
     return out
 
 
@@ -629,7 +640,8 @@ def unidentified_models(
             "discovery:sources": ",".join(sources),
             "discovery:method": "model-not-named",
             "discovery:confidence": "low",
-            "discovery:snippet": "; ".join(f"{c} in {s}" for _r, c, s in sites[:20]),
+            "discovery:snippet": "; ".join(
+                f"{snippet_text(c, 200)} in {s}" for _r, c, s in sites[:20]),
         }
         if keys:
             props["model:config_keys"] = ",".join(keys)
@@ -1218,13 +1230,20 @@ def _ollama_server(
         comp.properties["service:endpoint_basis"] = basis
         if env_name:
             comp.properties["service:endpoint_env"] = env_name
-        if default:
-            # the fallback the code (or an example file) gives: a default, not the
-            # deployment's endpoint
-            comp.properties["service:endpoint_default"] = default
+        # the fallback the code (or an example file) gives: a default, not the
+        # deployment's endpoint. Host and port only: never the URL's user part,
+        # path or query (review 6108008689 of #498, B1a)
+        if default and (shown := _endpoint_only(default)):
+            comp.properties["service:endpoint_default"] = shown
         if candidates:
             # the hosts the deployment sets the variable to (review 6063929550, m1)
-            comp.properties["service:endpoint_candidates"] = candidates
+            shown_all: list[str] = []
+            for candidate in candidates.split(","):
+                shown = _endpoint_only(candidate)
+                if shown and shown not in shown_all:
+                    shown_all.append(shown)
+            if shown_all:
+                comp.properties["service:endpoint_candidates"] = ", ".join(shown_all)
         return comp
     url = host_value if "://" in host_value else f"http://{host_value}"
     host, path = _split_url(url)
@@ -1289,12 +1308,12 @@ def _ollama_services(
         value: str | None = None
         kw = _HOST_KWARG.search(args)
         if kw is not None:
-            value = _arg_value(code, open_paren + 1 + kw.end())
+            value = _arg_value(code, open_paren + 1 + kw.end(), bare)
         elif _POSITIONAL_HOST_CTOR.search(bare[m.start() : m.end()]) and args.strip():
             first = args.split(",", 1)[0]
             if "=" not in first:
                 lead = len(first) - len(first.lstrip())
-                value = _arg_value(code, open_paren + 1 + lead)
+                value = _arg_value(code, open_paren + 1 + lead, bare)
         if value is None:
             # no host given: ollama-python reads OLLAMA_HOST, else 127.0.0.1:11434
             if "OLLAMA_HOST" + CONFLICT in env:
@@ -1537,11 +1556,38 @@ def _opaque_clients(
     return list(out.values())
 
 
+_HOST_PORT = re.compile(
+    r"(?P<host>\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::(?P<port>\d{1,5}))?"
+)
+
+
 def _split_url(url: str) -> tuple[str, str | None]:
-    """``(host[:port], path)`` of an http(s) URL with user information dropped."""
+    """``(host[:port], path)`` of an http(s) URL with user information dropped. The
+    host ends at the first ``/``, ``?`` or ``#`` (``http://host?token=…`` has no
+    path, and its query is no part of the host)."""
     rest = url.split("://", 1)[-1]
-    hostpart, _, path = rest.partition("/")
-    return hostpart.rsplit("@", 1)[-1], ("/" + path) if path else None
+    hostpart = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    tail = rest[len(hostpart):]
+    path = tail if tail.startswith("/") and len(tail) > 1 else None
+    return hostpart.rsplit("@", 1)[-1], path
+
+
+def _endpoint_only(value: str) -> str | None:
+    """``scheme://host[:port]`` (or ``host[:port]`` when the value names no scheme)
+    of a configured endpoint, for display: the user part, path, query and fragment
+    are dropped, and a value that is no host at all gives None (review 6108008689 of
+    #498, B1a: ``http://root:<password>@host:11434`` was stored as written)."""
+    value = value.strip().strip("'\"")
+    if not value:
+        return None
+    scheme = value.split("://", 1)[0].lower() if "://" in value else ""
+    if scheme and not re.fullmatch(r"[a-z][a-z0-9+.-]{0,15}", scheme):
+        return None
+    host = _HOST_PORT.fullmatch(_split_url(value)[0])
+    if host is None:
+        return None  # not a host: nothing of it is shown
+    shown = host.group(0).lower()
+    return f"{scheme}://{shown}" if scheme else shown
 
 
 def _gateway_services(
