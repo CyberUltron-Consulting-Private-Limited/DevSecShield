@@ -234,7 +234,8 @@ def test_risk_score_is_bounded_by_the_findings(run: dict) -> None:
             (0, 0, 10, 32),
             49,
         ),  # SmarterRouter on staging: 100 / F with zero critical or high
-        ((0, 0, 0, 500), 14),  # Low only: A, never "Moderate" (the one band table, review 6108374811 of #505)
+        # Low only: A, never "Moderate" (the one band table, review 6108374811 of #505)
+        ((0, 0, 0, 500), 14),
         ((0, 0, 1, 0), 49),  # one Medium: 15 / B by the floor, was 8 / A
         ((0, 3, 50, 0), 69),
         ((1, 0, 0, 0), 100),  # floor: 70, not 40 (review 6064315680 of #505)
