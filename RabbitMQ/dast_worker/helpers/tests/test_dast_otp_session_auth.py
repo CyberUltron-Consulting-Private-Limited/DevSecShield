@@ -381,6 +381,63 @@ def test_session_from_import_rejects_header_injection() -> None:
         )
 
 
+def test_verify_session_fails_closed_on_empty_material(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Empty CapturedSession must never verify-pass (unauthenticated crawl risk)."""
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    srv, port, _state, _cookie, _bearer = _make_otp_server()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        empty = CapturedSession(origin=base)
+        auth = AuthRequirements(
+            auth_type="otp_form",
+            login_url=f"{base}/login",
+            username="7011554991",
+            xpath_of_username_field="//input[@id='mobile']",
+            xpath_of_otp_field="//div[@id='otp-boxes']",
+            xpath_of_submit_button="//button[@id='verify-otp']",
+            otp_code="123456",
+            session_check_url=f"{base}/",  # public 200 without auth when empty
+        )
+        # Force a public 200 landing so a missing fail-closed check would previously pass
+        from helpers.agent import session_auth as sa
+
+        egress = ScanEgress([f"{base}/", f"{base}/login"])
+        with pytest.raises(DastAuthError, match="no cookie"):
+            sa.verify_session(empty, auth, f"{base}/", egress=egress)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_totp_generated_after_send_otp_in_login_source() -> None:
+    """Regression lock: TOTP is resolved after Send-OTP wait, immediately before fill (not at launch)."""
+    import inspect
+
+    from helpers.agent import session_auth as sa
+
+    src = inspect.getsource(sa.login_with_otp_form)
+    send_idx = src.index("xpath_of_send_otp_button")
+    totp_idx = src.index("generate_totp(auth.totp_secret")
+    fill_idx = src.index("_fill_otp_or_pin(page, auth.xpath_of_otp_field")
+    assert send_idx < totp_idx < fill_idx
+
+
+def test_password_auth_requires_login_url() -> None:
+    from helpers.agent.context import validate_auth_for_worker
+
+    with pytest.raises(Exception, match="login_url"):
+        validate_auth_for_worker(
+            AuthRequirements(
+                auth_type="password",
+                username="u",
+                password="p",
+                xpath_of_username_field="//u",
+                xpath_of_password_field="//p",
+                xpath_of_submit_button="//b",
+            )
+        )
+
+
 def test_same_origin_header_routing_blocks_downgrade_and_third_party_and_dedupes() -> None:
     from helpers.agent.session_auth import _install_same_origin_headers
 

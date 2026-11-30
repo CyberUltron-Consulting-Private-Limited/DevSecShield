@@ -361,15 +361,17 @@ def login_with_otp_form(
     from playwright.sync_api import sync_playwright
 
     origin = _origin_of(target_url)
-    target_origin_key = _normalized_origin_tuple(target_url)
+    login_origin = _origin_of(auth.login_url)
+    allowed_origin_keys = {
+        _normalized_origin_tuple(target_url),
+        _normalized_origin_tuple(auth.login_url),
+    }
     timeout_ms = max(10_000, int(timeout_seconds) * 1000)
     observed_auth_headers: dict[str, str] = {}
-
-    if auth.otp_source == "totp":
-        otp_value = generate_totp(auth.totp_secret or "")
-    else:
-        otp_value = (auth.otp_code or "").strip()
-    if not otp_value:
+    # Static OTP is known up-front; TOTP is generated immediately before fill (30s window).
+    static_otp = (auth.otp_code or "").strip() if auth.otp_source != "totp" else ""
+    otp_value = static_otp
+    if auth.otp_source != "totp" and not otp_value:
         raise DastAuthError("OTP value could not be resolved")
 
     try:
@@ -382,7 +384,7 @@ def login_with_otp_form(
 
                 def _on_request(req: Any) -> None:
                     try:
-                        if _normalized_origin_tuple(req.url) != target_origin_key:
+                        if _normalized_origin_tuple(req.url) not in allowed_origin_keys:
                             return
                         hdrs = req.headers or {}
                         auth_val = hdrs.get("authorization")
@@ -400,13 +402,23 @@ def login_with_otp_form(
                 user_loc.click()
                 user_loc.fill((auth.username or "").strip())
 
-                # Step 2 (optional): Click "Send OTP" / "Continue"
+                # Step 2 (optional): Click "Send OTP" / "Continue", then wait for OTP UI
                 if auth.xpath_of_send_otp_button and auth.xpath_of_send_otp_button.strip():
                     send_btn = page.locator(f"xpath={auth.xpath_of_send_otp_button}").first
                     send_btn.wait_for(state="visible", timeout=timeout_ms)
                     send_btn.click()
+                    try:
+                        page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 5_000))
+                    except Exception:
+                        page.wait_for_timeout(400)
+                    otp_ready = page.locator(f"xpath={auth.xpath_of_otp_field or ''}").first
+                    otp_ready.wait_for(state="visible", timeout=min(timeout_ms, 20_000))
 
-                # Step 3: Fill OTP and submit
+                # Step 3: Resolve OTP as late as possible (TOTP), fill, and submit
+                if auth.otp_source == "totp":
+                    otp_value = generate_totp(auth.totp_secret or "")
+                if not otp_value:
+                    raise DastAuthError("OTP value could not be resolved")
                 _fill_otp_or_pin(page, auth.xpath_of_otp_field or "", otp_value, timeout_ms=min(timeout_ms, 20_000))
                 pre_otp_url = page.url or ""
                 submit_btn = page.locator(f"xpath={auth.xpath_of_submit_button}").first
@@ -427,7 +439,8 @@ def login_with_otp_form(
                         mpin_btn.click()
                     _wait_after_submit(page, pre_mpin_url, timeout_ms=min(timeout_ms, 8_000))
 
-                pw_cookies = context.cookies([origin])
+                cookie_urls = list(dict.fromkeys([origin, login_origin]))
+                pw_cookies = context.cookies(cookie_urls)
                 ls = page.evaluate("() => Object.assign({}, window.localStorage)") or {}
                 ss = page.evaluate("() => Object.assign({}, window.sessionStorage)") or {}
                 final_url = page.url or ""
@@ -436,7 +449,7 @@ def login_with_otp_form(
     except DastAuthError:
         raise
     except Exception as exc:
-        safe_msg = _scrub_secrets(str(exc), otp_value, auth.mpin, auth.totp_secret)[:240]
+        safe_msg = _scrub_secrets(str(exc), otp_value, static_otp, auth.mpin, auth.totp_secret)[:240]
         raise DastAuthError(f"OTP login failed during browser flow: {type(exc).__name__}: {safe_msg}") from None
 
     session = CapturedSession(
@@ -446,13 +459,13 @@ def login_with_otp_form(
         local_storage={str(k): str(v) for k, v in ls.items()} if isinstance(ls, dict) else {},
         session_storage={str(k): str(v) for k, v in ss.items()} if isinstance(ss, dict) else {},
     )
+    # Fail closed: leaving the login URL without capturing any session material must never
+    # continue into crawl/verify (unauthenticated scans would otherwise look "successful").
     if not session.has_material():
-        login_path = urllib.parse.urlparse(auth.login_url).path.rstrip("/")
-        final_path = urllib.parse.urlparse(final_url).path.rstrip("/")
-        if final_path == login_path:
-            raise DastAuthError(
-                "OTP login failed: no session cookie, token, or browser storage was established and the page stayed on the login URL."
-            )
+        raise DastAuthError(
+            "OTP login failed: no session cookie, Authorization header, or browser storage was "
+            f"established (final URL: {final_url or 'unknown'})."
+        )
     console.print(
         f"OTP login completed (cookies={'yes' if session.cookie_header else 'no'}, "
         f"headers={list(session.extra_headers.keys())}, localStorage_keys={len(session.local_storage)})",
@@ -554,6 +567,10 @@ def verify_session(
     timeout_seconds: int = 20,
 ) -> None:
     """Confirm the session is active before crawling/scanning; raises DastAuthError on failure (fail-fast)."""
+    if not session.has_material():
+        raise DastAuthError(
+            "Session verification failed: no cookie, Authorization header, or browser storage is available to verify."
+        )
     check_url = (auth.session_check_url or "").strip() or target_url
     indicator = (auth.logged_in_indicator or "").strip() or None
 

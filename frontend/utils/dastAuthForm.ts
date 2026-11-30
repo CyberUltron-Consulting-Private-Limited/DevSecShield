@@ -60,6 +60,13 @@ export const EMPTY_DAST_AUTH_FORM: DastAuthFormState = {
 
 const t = (v: string | null | undefined): string => (v ?? "").trim();
 
+/** Mirror backend `validate_totp_secret` shape checks (length + Base32 alphabet) without decoding. */
+function isLikelyBase32Secret(secret: string): boolean {
+  const cleaned = secret.replace(/[\s-]+/g, "").toUpperCase();
+  if (cleaned.length < 8) return false;
+  return /^[A-Z2-7]+$/.test(cleaned);
+}
+
 export function validateDastAuthForm(
   form: DastAuthFormState,
   options: { requireSecrets?: boolean } = {}
@@ -129,6 +136,9 @@ export function validateDastAuthForm(
   if (form.otpSource === "totp") {
     if (requireSecrets && !t(form.totpSecret)) {
       return { valid: false, message: "TOTP authenticator secret (Base32) is required." };
+    }
+    if (t(form.totpSecret) && !isLikelyBase32Secret(form.totpSecret)) {
+      return { valid: false, message: "TOTP secret must be valid Base32 (A–Z and 2–7, optional spaces/dashes)." };
     }
   } else if (requireSecrets && !t(form.otpCode)) {
     return { valid: false, message: "Static test OTP code is required (e.g. 123456)." };

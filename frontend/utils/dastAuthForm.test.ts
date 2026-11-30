@@ -89,6 +89,11 @@ assert.equal(editPayload.mpin, undefined);
 const totpForm = { ...otpForm, otpSource: "totp" as const, otpCode: "", totpSecret: "JBSWY3DPEHPK3PXP", mpin: "", xpathMpin: "" };
 assert.equal(validateDastAuthForm(totpForm).valid, true);
 assert.equal(validateDastAuthForm({ ...totpForm, totpSecret: "" }).valid, false);
+assert.equal(
+  validateDastAuthForm({ ...totpForm, totpSecret: "not!!base32" }).valid,
+  false,
+  "invalid Base32 TOTP secret must fail client-side"
+);
 
 // 4. Rerun prefill preserves OTP/session non-secret fields and NEVER copies secrets
 const otpRerun = dastRerunPrefill({

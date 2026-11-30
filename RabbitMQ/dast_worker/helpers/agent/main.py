@@ -185,8 +185,11 @@ class DASTAgent():
             return []
 
     def _record_check_error(self, check: str, url: str, error: Exception) -> None:
+        msg = str(error).replace("\n", " ")[:300]
+        if self.captured_session is not None:
+            msg = self.captured_session.scrub_text(msg)[:300]
         with self._errors_lock:
-            self.check_errors[check].setdefault(url, str(error).replace("\n", " ")[:300])
+            self.check_errors[check].setdefault(url, msg)
 
     def _checks_that_never_ran(self) -> list[str]:
         """Checks that failed on every scanned URL."""
