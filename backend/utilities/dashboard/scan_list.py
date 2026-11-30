@@ -1764,8 +1764,9 @@ def _gate_cbom_tile(counted: list, sources: Any, out: dict, rows: Any, view: Any
 
     A judged team nothing can be graded on is "not_assessed" with the reason (review 6108374811 of #505): the
     roll-up's ``view_not_assessed`` over ``view``, the very view and rule of the Board Report's card. A scan that
-    inventoried no cryptographic asset adds nothing to that view, so it is left out of the tile; when no scan with
-    assets is left, the tile reads "Not assessed", never "0 · A"."""
+    inventoried no cryptographic asset adds nothing to that view, so it does not move the score; when no scan with
+    assets is left, the tile reads "Not assessed", never "0 · A". It is still one of the scans the tile looked at, so
+    ``risk_posture_scope`` (``targets`` / ``names``, "latest scan of N targets") counts it."""
     from backend.utilities.dashboard.cbom_team_rollup import TEAM_NOT_ASSESSED_REASONS, view_not_assessed
     from backend.utilities.db.scan_list_item import gate_judged
 
