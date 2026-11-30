@@ -220,6 +220,7 @@ def test_b1_scan_list_includes_runs(api, world, no_mongo, api_run):
                      "risk_score", "risk_grade", "risk_label",  # PR #500 takeover: the one risk score
                      "risk_posture",  # the same number as #505's posture object (re-review 6063599094)
                      "risk_posture_status",
+                     "risk_not_assessed_reason",  # why a finished run has no score (#505, review 6108374811)
                      "risk_unverified"}  # #505's unverified note and worst case (re-review 6066152368)  # "not_scored" for an open / failed / cancelled run (6064703319)
     assert all(set(r) == expected_keys for r in rows)
 

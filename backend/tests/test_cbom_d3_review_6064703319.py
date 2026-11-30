@@ -47,9 +47,12 @@ def test_a_scan_that_did_not_succeed_is_not_scored(status, monkeypatch):
             assert _risk(s) == NOT_SCORED, (status, name)
 
 
-def test_a_successful_scan_is_scored_and_a_clean_one_is_zero_a(monkeypatch):
+def test_a_successful_scan_is_scored_and_one_with_nothing_to_judge_is_not_assessed(monkeypatch):
+    # a scan that inventoried no cryptographic asset was "0 · A scored" here; the Board Report says NOT ASSESSED for
+    # it, and so do the row and the results tile now (review 6108374811 of #505): an A is an assurance statement
     for name, s in _surfaces([], "success", monkeypatch).items():
-        assert (s["risk_score"], s["risk_grade"], s["risk_posture_status"]) == (0, "A", "scored"), name
+        assert (s["risk_score"], s["risk_grade"], s["risk_posture_status"]) == (None, None, "not_assessed"), name
+        assert s["risk_not_assessed_reason"] == "The scan inventoried no cryptographic assets.", name
     for name, s in _surfaces(APP, "success", monkeypatch).items():
         assert s["risk_posture_status"] == "scored" and s["risk_grade"] != "A", name
         assert s["risk_posture"]["score"] == s["risk_score"], name
@@ -72,7 +75,14 @@ def test_a_sources_run_row_is_scored_only_when_it_finished(status, scored, monke
     jobs = {"sources": {}, "rows": [], "jobs_total": 0, "jobs_done": 0}
     row = run_list.run_row(_run(status), counts, jobs, None)
     if scored:
+        # finished with nothing inventoried: "not_assessed", never "0 · A" (review 6108374811 of #505)
+        assert (row["risk_score"], row["risk_grade"], row["risk_posture_status"]) == (None, None, "not_assessed")
+        assert row["risk_not_assessed_reason"] == "The run inventoried no cryptographic assets."
+        # finished with a clean inventory (assets, no finding): a real 0 · A
+        clean = {**counts, "risk_data": {**counts["risk_data"], "total_informational": 3}, "asset_count": 3}
+        row = run_list.run_row(_run(status), clean, jobs, None)
         assert (row["risk_score"], row["risk_grade"], row["risk_posture_status"]) == (0, "A", "scored")
+        assert row["risk_not_assessed_reason"] is None
     else:
         assert _risk(row) == NOT_SCORED, status
 

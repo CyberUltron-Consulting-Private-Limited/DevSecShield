@@ -326,6 +326,12 @@ def _credits(centi: int | None) -> float:
     return round((centi or 0) / 100, 2)
 
 
+def _gated(fields: dict[str, Any], assets: int, findings: int) -> dict[str, Any]:
+    from backend.utilities.dashboard.risk_rollup import cbom_run_risk
+
+    return cbom_run_risk(fields, assets, findings)
+
+
 def run_row(run: CbomCollectionRun, counts: dict[str, Any], jobs: dict[str, Any],
             owner: tuple[str | None, str | None] | None, schedule_name: str | None = None) -> dict[str, Any]:
     sources = sorted(jobs["sources"].values(), key=lambda s: (str(s["name"]).casefold(), s["id"] or 0))
@@ -349,8 +355,11 @@ def run_row(run: CbomCollectionRun, counts: dict[str, Any], jobs: dict[str, Any]
         # the one risk score (posture function), as a code scan's list row (PR #500 takeover)
         # a run that has not finished (queued, running) or failed / was cancelled has no score (re-review 6064703319)
         # a partial run is "incomplete", as #505 (re-review 6066152368)
-        **risk_fields(risk_posture(severity), judged=str(run.status or "") in RUN_SCORED_STATUSES,
-                      incomplete=str(run.status or "") == "partial"),
+        # a finished run that inventoried nothing is "not_assessed", never "0 · A" (#505, review 6108374811): its
+        # judged rows are the findings and the clean inventory (``coverage`` rows are in neither)
+        **_gated(risk_fields(risk_posture(severity), judged=str(run.status or "") in RUN_SCORED_STATUSES,
+                             incomplete=str(run.status or "") == "partial"),
+                 sum(severity.values()) + int(risk.get("total_informational") or 0), sum(severity.values())),
         "sources": [{"id": s["id"], "name": s["name"], "kind": s["kind"]} for s in sources],
         "repo_url": None,
         "branch": None,

@@ -2294,6 +2294,8 @@ export interface CbomScanDashboardData {
     risk_posture_status?: string | null
     /** #505's unverified note and worst case (unconfirmed settings; re-review 6066152368) */
     risk_unverified?: RiskUnverified | null
+    /** why the status is "not_assessed" (nothing to judge: the Board Report's rule, #505) */
+    risk_not_assessed_reason?: string | null
   }
   remediation_metrics: {
     mean_time_to_remediate: [number, number, number]
@@ -2342,6 +2344,8 @@ export interface CBOMConversation {
   risk_posture_status?: string | null
   /** #505's unverified note and worst case (unconfirmed settings; re-review 6066152368) */
   risk_unverified?: RiskUnverified | null
+  /** why the status is "not_assessed" (nothing to judge: the Board Report's rule, #505) */
+  risk_not_assessed_reason?: string | null
   branch: string | null
   repo_url: string | null
   owner_user_email: string | null
@@ -2421,6 +2425,10 @@ export interface CBOMDashboardData {
     risk_posture_status?: string | null
     /** #505's unverified note and worst case (unconfirmed settings; re-review 6066152368) */
     risk_unverified?: RiskUnverified | null
+    /** why the status is "not_assessed" (nothing to judge: the Board Report's rule, #505) */
+    risk_not_assessed_reason?: string | null
+    /** what the tile counted: the latest successful scan per repository and branch and each source's latest collection */
+    risk_posture_scope?: { basis?: string; targets?: number | null; scan_ids?: number[] | null; names?: string[] | null } | null
   }
 }
 
@@ -2466,6 +2474,8 @@ export interface RunListRow {
    * partial run */
   risk_posture_status?: string | null
   risk_unverified?: RiskUnverified | null
+  /** why the status is "not_assessed" (nothing to judge: the Board Report's rule, #505) */
+  risk_not_assessed_reason?: string | null
   sources: { id: number; name: string; kind: string }[]
   repo_url: null
   branch: null
@@ -2793,6 +2803,8 @@ export interface AiBomScanDashboardData {
     risk_posture_status?: string | null
     /** #505's unverified note and worst case (unconfirmed settings; re-review 6066152368) */
     risk_unverified?: RiskUnverified | null
+    /** why the status is "not_assessed" (nothing to judge: the Board Report's rule, #505) */
+    risk_not_assessed_reason?: string | null
   }
   remediation_metrics: {
     mean_time_to_remediate: [number, number, number]

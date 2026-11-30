@@ -489,6 +489,12 @@ def _certificates(acc: _Acc) -> dict[str, Any]:
             "basis": "endpoints_probed" if endpoints else "no_endpoints_probed"}
 
 
+def _run_risk(fields: dict[str, Any], assets: int, findings: int) -> dict[str, Any]:
+    from backend.utilities.dashboard.risk_rollup import cbom_run_risk
+
+    return cbom_run_risk(fields, assets, findings)
+
+
 def _assemble(acc: _Acc, posture: dict[str, Any], top_risks: list[dict[str, Any]],
               provenance: list[dict[str, Any]], computed_at: str | None) -> _Computed:
     classes = posture["pqc_classes"]
@@ -516,7 +522,8 @@ def _assemble(acc: _Acc, posture: dict[str, Any], top_risks: list[dict[str, Any]
             "average_risk_score": average_risk(severity),
             # the risk score tile: the engine's posture function over the same severity counts, as a code scan's
             # (staging QA Q2-01; one KPI definition for both pages)
-            **risk_fields(risk_posture(severity)),
+            # "not_assessed" for a run that inventoried nothing, as its list row and its PDF headline (#505)
+            **_run_risk(risk_fields(risk_posture(severity)), assets, findings),
         },
         "severity_distribution": {**severity, INFORMATIONAL: assets - findings},
         "algorithm_type_distribution": dict(sorted(acc.algorithm_types.items())),
@@ -943,7 +950,8 @@ def run_results(session: Session, run: CbomCollectionRun, *, team_id: int, risk_
         # partial run's is "incomplete" (#505, re-review 6066152368)
         card = dict(dashboard.get("card_data") or {})
         dashboard["card_data"] = {**card, **risk_fields({}, judged=status in RUN_SCORED_STATUSES,
-                                                        incomplete=status == "partial")}
+                                                        incomplete=status == "partial"),
+                                  "risk_not_assessed_reason": None}
     return {
         "run": run_detail,
         "dashboard": dashboard,

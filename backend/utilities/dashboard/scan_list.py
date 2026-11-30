@@ -1771,9 +1771,20 @@ def _gate_cbom_tile(counted: list, sources: Any, out: dict, rows: Any, view: Any
 
     judged = bool(counted) or bool(getattr(sources, "rows", None))
     card = dict(out.get("card_data") or {})
+    # what the tile read, as every product's tile (review 6108374811 of #505): the latest successful scan of each
+    # repository and branch, plus each source's latest collection; the page prints "latest scan of N targets"
+    by_id = sorted(counted, key=lambda s: int(getattr(s, "id", 0) or 0))
+    collections = list(getattr(sources, "collections", None) or [])
+    names = [str(getattr(s, "title", None) or f"scan {getattr(s, 'id', '')}").strip()[:80] for s in by_id]
+    names += [str(getattr(c, "source_name", "") or f"source run {getattr(c, 'run_id', '')}").strip()[:80]
+              for c in collections]
+    card["risk_posture_scope"] = {
+        "basis": "latest successful scan per repository and branch, and each source's latest collection",
+        "targets": len(by_id) + len(collections), "scan_ids": [int(getattr(s, "id", 0) or 0) for s in by_id],
+        "names": names[:risk_rollup.SCOPE_NAMES]}
     if not judged:
         card.update({risk_scale.POSTURE_KEY: None, risk_scale.STATUS_KEY: "not_scored",
-                     "risk_score": None, "risk_grade": None, "risk_label": None})
+                     "risk_score": None, "risk_grade": None, "risk_label": None, risk_scale.REASON_KEY: None})
     else:
         code = view_not_assessed(view) if view is not None else None
         card = gate_judged(card, list(rows or []),

@@ -257,3 +257,119 @@ def test_there_is_one_rule_and_every_surface_asks_it():
     assert "code = view_not_assessed(view)" in board and "view.asset_occurrences <= 0 and not posture_active" not in board
     assert "view_not_assessed(view)" in (backend / "dashboard" / "scan_list.py").read_text(encoding="utf-8")
     assert "scan_not_assessed(scan_data)" in (backend / "db" / "scan_list_item.py").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------------------------
+# "Not assessed" on the results card and on a Sources run (the surfaces PR #500 added)
+# ---------------------------------------------------------------------------------------------
+_FLAT_A = {"risk_posture": {"score": 0, "grade": "A", "label": "Low risk", "band": "low"}, "risk_posture_status": "scored",
+           "risk_score": 0, "risk_grade": "A", "risk_label": "Low risk", "risk_unverified": None}
+_NOTHING = {"risk_posture": None, "risk_posture_status": "not_assessed", "risk_score": None, "risk_grade": None,
+            "risk_label": None, "risk_unverified": None}
+
+
+def test_the_gate_overrides_a_scored_0_a_when_nothing_was_judged():
+    """PR #500 computes ``scored`` 0 / A for any successful scan; the gate passed that status through."""
+    from backend.utilities.db import scan_list_item as items
+
+    reason = "The scan inventoried no cryptographic assets."
+    got = items.gate_judged(dict(_FLAT_A), [], ("no_assets", reason))
+    assert got == {**_NOTHING, "risk_not_assessed_reason": reason}
+    # something was judged: unchanged, and the reason key is there, null
+    assert items.gate_judged(dict(_FLAT_A), [], None) == {**_FLAT_A, "risk_not_assessed_reason": None}
+    assert items.cbom_not_assessed({"results": []}) == ("no_assets", reason)
+
+
+@pytest.mark.parametrize("case", ["no-asset", "legacy-clean", "legacy-2-weak-highs", "1-high", "clean-full"])
+def test_the_results_card_is_the_rows_answer(case):
+    """The results page's "Risk score" card and the list row of one stored scan: both "Not assessed" with one reason,
+    or both the same score (the reviewer saw "Crypto assets 0 · Quantum ready n/a · Risk score 0 · A")."""
+    import copy
+
+    import test_cross_product_risk_round4 as t4
+
+    from backend.utilities.dashboard import scan as scan_mod
+    from backend.utilities.db import scan_list_item as items
+
+    if case == "clean-full":  # a current-engine scan with assets and no finding: a real 0 · A
+        data = copy.deepcopy(next(s for s in _fixture_scans() if s["id"] == 1)["scan_data"])
+        data.pop("cbom_posture", None)
+        from backend.utilities.cbom_sources.cbom_metrics import finding_severity
+
+        cleaned = [{**r, "finding_codes": [], "weak": False, "quantum_safe": True, "impact": None}
+                   for r in data["results"]]
+        data["results"] = [r for r in cleaned if finding_severity(dict(r)) is None]
+        assert len(data["results"]) >= 5  # an inventory, and no finding in it
+        scan = t4._cbom([])
+        scan.scan_data = data
+    else:
+        rows = {"no-asset": t4.NO_ASSET, "legacy-clean": t4.LEGACY_CLEAN, "legacy-2-weak-highs": t4.LEGACY_WEAK,
+                "1-high": [t4._crypto("High", 1)]}[case]
+        scan = t4._cbom([dict(r) for r in rows])
+    row = items.return_cbom_list_item(scan)
+    card = scan_mod.generate_scan_dashboard(scan_type="cbom", scan_object=scan)["card_data"]
+    keys = ("risk_posture_status", "risk_score", "risk_grade", "risk_label", "risk_not_assessed_reason")
+    assert {k: card.get(k) for k in keys} == {k: row.get(k) for k in keys}
+    want = {"no-asset": ("not_assessed", None, None), "legacy-clean": ("not_assessed", None, None),
+            "legacy-2-weak-highs": ("not_assessed", None, None), "1-high": ("scored", 50, "D"),
+            "clean-full": ("scored", 0, "A")}[case]
+    assert (card["risk_posture_status"], card["risk_score"], card["risk_grade"]) == want
+    if want[0] == "not_assessed":
+        assert card["risk_posture"] is None and card["risk_not_assessed_reason"]
+    else:
+        assert card["risk_not_assessed_reason"] is None and row["risk_not_assessed_reason"] is None
+
+
+def test_a_failed_scans_card_stays_not_scored():
+    import test_cross_product_risk_round4 as t4
+
+    from backend.utilities.dashboard import scan as scan_mod
+
+    card = scan_mod.generate_scan_dashboard(scan_type="cbom", scan_object=t4._cbom([], status="failure"))["card_data"]
+    assert card["risk_posture_status"] == "not_scored" and card["risk_score"] is None
+
+
+@pytest.mark.parametrize("fields,assets,findings,want", [
+    (_FLAT_A, 0, 0, "not_assessed"),  # a finished run that inventoried nothing
+    (_FLAT_A, 4, 0, "scored"),  # clean inventory: a real 0 / A
+    (_FLAT_A, 0, 1, "scored"),  # a finding on a probed endpoint grades
+    ({**_NOTHING, "risk_posture_status": "not_scored"}, 0, 0, "not_scored"),  # queued, running, failed, cancelled
+    ({**_NOTHING, "risk_posture_status": "incomplete"}, 0, 0, "incomplete"),  # partial
+])
+def test_a_sources_run_that_inventoried_nothing_is_not_assessed(fields, assets, findings, want):
+    from backend.utilities.dashboard import risk_rollup
+
+    got = risk_rollup.cbom_run_risk(fields, assets, findings)
+    assert got["risk_posture_status"] == want
+    if want == "not_assessed":
+        assert got == {**_NOTHING, "risk_not_assessed_reason": "The run inventoried no cryptographic assets."}
+    else:
+        assert got == {**fields, "risk_not_assessed_reason": None}
+
+
+def test_the_run_row_and_the_run_card_ask_the_same_rule():
+    sources = REPO / "backend" / "utilities" / "cbom_sources"
+    assert "cbom_run_risk(fields, assets, findings)" in (sources / "run_list.py").read_text(encoding="utf-8")
+    assert "**_gated(risk_fields(risk_posture(severity)" in (sources / "run_list.py").read_text(encoding="utf-8")
+    assert "**_run_risk(risk_fields(risk_posture(severity)), assets, findings)" in (
+        sources / "run_results.py").read_text(encoding="utf-8")
+    pdf = (REPO / "backend" / "utilities" / "pdf" / "cbom_run_pdf.py").read_text(encoding="utf-8")
+    assert "not_assessed=headline_not_assessed(posture)" in pdf and "run_not_assessed(" in pdf
+
+
+def test_the_cbom_tile_says_what_it_counted():
+    """The CBOM tile prints "latest scan of N targets" like the other six (review 6108374811 of #505, item 4): the
+    current code scans and each source's latest collection, by name."""
+    from types import SimpleNamespace
+
+    from backend.utilities.dashboard import scan_list
+
+    scans = [SimpleNamespace(id=7, title="payments-api"), SimpleNamespace(id=3, title="web-shop")]
+    sources = SimpleNamespace(rows=[object()], collections=[SimpleNamespace(source_name="edge TLS", run_id=4)])
+    card = scan_list._gate_cbom_tile(scans, sources, {"card_data": {}}, [])["card_data"]
+    scope = card["risk_posture_scope"]
+    assert (scope["targets"], scope["scan_ids"], scope["names"]) == (3, [3, 7], ["web-shop", "payments-api", "edge TLS"])
+    none = scan_list._gate_cbom_tile([], SimpleNamespace(rows=[], collections=[]), {"card_data": {}}, [])["card_data"]
+    assert none["risk_posture_scope"]["targets"] == 0 and none["risk_posture_status"] == "not_scored"
+    page = (REPO / "frontend" / "app" / "[team_id]" / "cbom" / "page.tsx").read_text(encoding="utf-8")
+    assert "riskScopeText(card)" in page and 'data-testid="risk-scope"' in page

@@ -19,6 +19,7 @@ from backend.utilities.pdf.report_branding import (
     append_report_masthead,
     append_bom_compliance_sections,
     CBOM_METHOD_NOTE,
+    NOT_ASSESSED_HEADLINE,
     append_executive_summary,
     append_findings_catalog,
     build_finding_section,
@@ -149,8 +150,9 @@ def advisory_text(raw: Any) -> str | None:
 
 # How the D3 risk score is computed (PR #500 review 6061095673): printed under the summary.
 RISK_METHOD_TEXT = (
-    "Risk score: 4 x (10 per Critical + 5 per High + 2 per Medium + 1 per Low finding), at most 100, capped by "
-    "the worst severity found (no Critical: at most 69; no Critical or High: at most 49; Low only: at most 29). "
+    "Risk score: 4 x (10 per Critical + 5 per High + 2 per Medium + 1 per Low finding), at most 100, set by "
+    "the worst severity found (any Critical: at least 70; any High: 50 to 69; any Medium: 15 to 49; Low only: at "
+    "most 14). "
     "Findings in test, fixture or example code are listed and labelled \"test code\" but not counted in the "
     "score. A setting that names an algorithm but that no crypto call is proven to read (no import, owner or "
     "same-file read links it to one) is listed as \"unconfirmed (configuration only)\", at Low, and kept out of "
@@ -227,6 +229,11 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
     unverified = risk.get("risk_unverified") or {}
     marked = " (unverified)" if risk.get("risk_posture_status") == "unverified" else ""
     risk_text = f"{risk['risk_score']} / 100 · grade {risk['risk_grade']} · {risk['risk_label']}{marked}"
+    # nothing to judge (no cryptographic asset inventoried, or only legacy rows without finding data): no score, grade
+    # or band word anywhere in this report, as its headline card and the Board Report (review 6108374811 of #505)
+    not_assessed = headline_not_assessed(raw if raw else scan_results)
+    if not_assessed is not None:
+        risk_text = f"{NOT_ASSESSED_HEADLINE}. {not_assessed}"
     readiness = summary.readiness_pct  # one definition for every CBOM surface (cbom_metrics.quantum_readiness_pct)
     readiness_text = "n/a" if readiness is None else f"{readiness:.1f}%"  # as the team deliverables print it
     informational = summary.informational
@@ -307,7 +314,7 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         summary_part,
         report_key="cbom",
         # the headline is the shared posture: print its method and what a CBOM leaves out (#505 round 4)
-        posture_method=True, method_note=CBOM_METHOD_NOTE, not_assessed=headline_not_assessed(raw if raw else scan_results),
+        posture_method=True, method_note=CBOM_METHOD_NOTE, not_assessed=not_assessed,
         overview_rows=overview,
         severity_counts=by_impact,
         styles=styles,
@@ -325,7 +332,7 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         ],
         ctx=ctx,
       )
-    if ctx.has("summary"):
+    if ctx.has("summary") and not_assessed is None:  # the method of a score: not printed when there is none
         summary_part.append(Spacer(1, 0.12 * inch))
         summary_part.append(Paragraph(escape_html(RISK_METHOD_TEXT), styles["muted"]))
     notes = scan_notes(raw if raw else scan_results)

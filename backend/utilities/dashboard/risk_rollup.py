@@ -384,5 +384,19 @@ def cbom_posture_field(rows: Iterable[Any]) -> dict[str, Any]:
     return risk_scale.posture_field(scored, unverified=unconfirmed, unverified_kind=risk_scale.KIND_UNCONFIRMED)
 
 
-__all__ = ["unverified_severity", "cbom_counts", "cbom_posture_field", "cbom_scored_counts", "project_name", "upload_key", "endpoint_for_record", "endpoint_key", "latest_successful", "repo_key", "sbom_team_posture",
+def cbom_run_risk(fields: Mapping[str, Any], assets: Any, findings: Any) -> dict[str, Any]:
+    """A CBOM Sources run's risk fields (its list row and its results card): unchanged while the run has no score
+    ("not_scored", "incomplete") and when something was judged; "not_assessed" with the reason for a finished run that
+    inventoried no cryptographic asset: the one rule of every CBOM surface (``cbom_team_rollup.not_assessed``; review
+    6108374811 of #505), as the run PDF's headline."""
+    from backend.utilities.dashboard.cbom_team_rollup import RUN_NOT_ASSESSED_REASONS, run_not_assessed
+
+    out = {**fields, risk_scale.REASON_KEY: None}
+    if out.get(risk_scale.STATUS_KEY) in ("not_scored", "incomplete"):
+        return out
+    code = run_not_assessed(assets, findings)
+    return out if code is None else {**out, **risk_scale.not_assessed_field(code, RUN_NOT_ASSESSED_REASONS[code])}
+
+
+__all__ = ["cbom_run_risk", "unverified_severity", "cbom_counts", "cbom_posture_field", "cbom_scored_counts", "project_name", "upload_key", "endpoint_for_record", "endpoint_key", "latest_successful", "repo_key", "sbom_team_posture",
            "scan_counts", "target_key", "team_posture"]

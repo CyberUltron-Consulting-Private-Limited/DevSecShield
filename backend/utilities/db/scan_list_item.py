@@ -591,7 +591,7 @@ def _cbom_gate(scan: Scan, row: dict, rows: list) -> dict:
     "not_assessed" with the reason, and this DOES override #500's ``scored`` 0 / A: an A is an assurance statement."""
     if str(scan.scan_status or "").lower() != "success":
         return {**row, risk_scale.POSTURE_KEY: None, risk_scale.STATUS_KEY: "not_scored",
-                "risk_score": None, "risk_grade": None, "risk_label": None}
+                "risk_score": None, "risk_grade": None, "risk_label": None, risk_scale.REASON_KEY: None}
     return gate_judged(row, rows, cbom_not_assessed(scan.scan_data))
 
 
@@ -605,11 +605,21 @@ def cbom_not_assessed(scan_data: object) -> tuple[str, str] | None:
     return None if code is None else (code, SCAN_NOT_ASSESSED_REASONS[code])
 
 
+def cbom_card_risk(fields: dict, scan_data: object) -> dict:
+    """A code scan's results card (``risk_fields`` of its summary): unchanged when the scan did not succeed
+    ("not_scored") and when it has a score; "not_assessed" with the reason when it succeeded with nothing to judge,
+    exactly as its list row (``_cbom_gate``)."""
+    if fields.get(risk_scale.STATUS_KEY) == "not_scored":
+        return {**fields, risk_scale.REASON_KEY: None}
+    return gate_judged(fields, [], cbom_not_assessed(scan_data))
+
+
 def gate_judged(out: dict, rows: list, not_assessed: tuple[str, str] | None = None) -> dict:
     """``_cbom_gate`` for a judged scan or team (the tile uses it too): "not_assessed" first (``(code, reason)``: it
     replaces any score, #500's ``scored`` 0 / A included), else pass a status through, else compute."""
     if not_assessed is not None:
         return {**out, **risk_scale.not_assessed_field(*not_assessed)}
+    out = {**out, risk_scale.REASON_KEY: None}  # the key is on every CBOM row, card and tile; null with a score
     if out.get(risk_scale.STATUS_KEY):
         return out
     if risk_scale.POSTURE_KEY in out:

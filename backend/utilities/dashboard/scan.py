@@ -1224,6 +1224,7 @@ def generate_scan_dashboard(
             # (cbom_rows.is_finding), clean inventory under "informational", inventory distributions over every row,
             # app-wide 0-10 risk scale (critical=9, high=7, medium=5, low=2).
             from backend.utilities.cbom_sources.cbom_metrics import risk_fields, summarize_code_rows
+            from backend.utilities.db.scan_list_item import cbom_card_risk
 
             summary = summarize_code_rows(results)
             total_crypto_assets = summary.crypto_assets  # the scan list and the PDF count the same rows
@@ -1276,8 +1277,12 @@ def generate_scan_dashboard(
                     # number, grade and words of the PDF headline and of cbom_scores
                     # none for a scan that did not succeed: "not_scored", shown "—" (re-review 6064703319)
                     # (results passed without a scan row, or a row without a status, are a finished scan's)
-                    **risk_fields(risk, judged=str(getattr(scan, "scan_status", "success") or "").lower()
-                                  == "success"),
+                    # "not_assessed" with the reason for a scan with nothing to judge, as its list row and PDF
+                    # (review 6108374811 of #505): never "Risk score 0 · A" beside "Crypto assets 0"
+                    **cbom_card_risk(risk_fields(risk, judged=str(getattr(scan, "scan_status", "success") or "").lower()
+                                                 == "success"),
+                                     # the rows this card counts (results passed without a scan row included)
+                                     {**(_scan_data if isinstance(_scan_data, dict) else {}), "results": results}),
                 },
                 "severity_distribution": summary.severity_distribution(),
                 "algorithm_type_distribution": dict(summary.algorithm_types),

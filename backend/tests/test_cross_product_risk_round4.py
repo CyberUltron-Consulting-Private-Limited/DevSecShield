@@ -129,10 +129,13 @@ def _cbom(rows, status="success"):
 def test_the_cbom_gate_passes_a_status_through(given):
     scan = _cbom([_crypto("Critical", 1)])
     row = items._cbom_gate(scan, dict(given), scan.scan_data["results"])
-    assert row == given
+    # passed through untouched; the reason key is on every CBOM row and tile, null when something was judged
+    passed = {**given, "risk_not_assessed_reason": None}
+    assert row == passed
     out = scan_list_mod._gate_cbom_tile([object()], SimpleNamespace(rows=[]), {"card_data": dict(given)},
                                         scan.scan_data["results"])["card_data"]
-    assert out == given
+    assert out.pop("risk_posture_scope")["targets"] == 1  # what the tile read (one scan)
+    assert out == passed
     for got in (row, out):
         assert not (got[S] == "scored" and _sg(got) == (0, "A") and given[S] != "scored")
 
@@ -251,7 +254,7 @@ def test_board_report_equals_the_dashboard_tile(rows, request):
         assert grade.reason == rollup.TEAM_NOT_ASSESSED_REASONS[code] == tile["risk_not_assessed_reason"]
         assert row["risk_not_assessed_reason"] == rollup.SCAN_NOT_ASSESSED_REASONS[code]
         for got in (tile, row):
-            assert got[P] is None and got[S] == "not_assessed" and got["risk_not_assessed_code"] == code
+            assert got[P] is None and got[S] == "not_assessed"
             assert (got["risk_score"], got["risk_grade"], got["risk_label"]) == (None, None, None)  # #500's flat fields
             assert got[U] is None
         return

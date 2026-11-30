@@ -110,18 +110,18 @@ STATUSES = ("scored", "unverified", "incomplete", "not_scored", "not_assessed")
 UNVERIFIED_KEY = "risk_unverified"
 NOT_ASSESSED = "not_assessed"
 NOT_ASSESSED_LABEL = "Not assessed"  # the words every surface prints (the Board Report's card: "NOT ASSESSED")
+# the sentence saying why; on every CBOM row, card and tile, null unless the status is "not_assessed"
 REASON_KEY = "risk_not_assessed_reason"
-REASON_CODE_KEY = "risk_not_assessed_code"
 # the flat fields PR #500 puts on a CBOM row and card next to ``risk_posture``
 FLAT_KEYS = ("risk_score", "risk_grade", "risk_label")
 
 
 def not_assessed_field(code: str, reason: str, *, flat: bool = True) -> dict[str, Any]:
     """What a CBOM row, card or tile spreads when nothing could be judged: no posture, the status "not_assessed", why
-    (``code`` is the roll-up's ``NOT_ASSESSED_*``, ``reason`` its sentence), no unverified note, and #500's flat
+    (``reason``: the sentence of the roll-up's ``NOT_ASSESSED_*`` ``code``), no unverified note, and #500's flat
     ``risk_score`` / ``risk_grade`` / ``risk_label`` nulled so no reader finds a 0 / A beside it."""
-    out: dict[str, Any] = {POSTURE_KEY: None, STATUS_KEY: NOT_ASSESSED, REASON_KEY: reason, REASON_CODE_KEY: code,
-                           UNVERIFIED_KEY: None}
+    assert code  # the rule's own code: callers pass what ``cbom_team_rollup.not_assessed`` answered
+    out: dict[str, Any] = {POSTURE_KEY: None, STATUS_KEY: NOT_ASSESSED, REASON_KEY: reason, UNVERIFIED_KEY: None}
     if flat:
         out.update(dict.fromkeys(FLAT_KEYS))
     return out
@@ -220,6 +220,6 @@ def gate_dashboard(scan_type: str, dashboard: Any, scan_status: Any) -> Any:
     return out
 
 
-__all__ = ["FLAT_KEYS", "NOT_ASSESSED", "NOT_ASSESSED_LABEL", "REASON_CODE_KEY", "REASON_KEY", "not_assessed_field",
+__all__ = ["FLAT_KEYS", "NOT_ASSESSED", "NOT_ASSESSED_LABEL", "REASON_KEY", "not_assessed_field",
            "ai_bom_scores_now", "IMPACT_RISK", "KIND_UNCONFIRMED", "POSTURE_KEY", "RISK_BANDS", "SEVERITIES", "STATUSES", "STATUS_KEY", "UNVERIFIED_KEY", "gate_dashboard", "unverified_note", "average_risk", "average_risk_of", "impact_risk",
            "posture", "posture_field", "posture_of", "risk_band"]
