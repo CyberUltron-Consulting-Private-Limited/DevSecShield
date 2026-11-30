@@ -562,6 +562,20 @@ def test_otp_login_captures_target_origin_cookies_only() -> None:
     assert "context.cookies(cookie_urls)" not in src
 
 
+def test_estimate_credits_establishes_otp_session_like_run() -> None:
+    """Estimate must call establish_session for otp_form (parity with `_run`), not skip auth."""
+    import inspect
+
+    from helpers.agent import main as agent_main
+
+    src = inspect.getsource(agent_main.DASTAgent.estimate_credits)
+    assert 'auth_type in ("session", "otp_form")' in src
+    assert "establish_session(" in src
+    assert "discover_authenticated_urls(" in src
+    # Regression: session-only shortcut under-quoted OTP scans sharing input_digest with /start.
+    assert '== "session"' not in src.split("establish_session", 1)[0]
+
+
 def test_error_scrubbing_handles_long_secrets_and_suppresses_cause() -> None:
     from helpers.agent.session_auth import _scrub_secrets, verify_session
 

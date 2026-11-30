@@ -18,7 +18,6 @@ from helpers.agent.session_auth import (
     CapturedSession,
     discover_authenticated_urls,
     establish_session,
-    session_from_import,
 )
 from helpers.agent.utils import fetch_authenticated_page, get_auth_login_template
 from helpers.checks.nuclei.run_nuclei import reap_orphan_browsers, set_nuclei_concurrency
@@ -419,11 +418,34 @@ class DASTAgent():
 
 
     def estimate_credits(self):
+        """Estimate must mirror `_run` auth+crawl seeding so OTP/session quotes match the real scan.
+
+        Manual DAST estimate/start share a non-secret ``input_digest``; under-quoting an
+        unauthenticated URL set while the scan discovers authenticated URLs over-charges
+        relative to the estimate (or under-quotes capacity).
+        """
         try:
             with self._egress_scope():
+                auth_type = getattr(self.auth_requirements, "auth_type", None) or "password"
                 extra_headers = None
-                if (getattr(self.auth_requirements, "auth_type", None) or "password") == "session":
-                    extra_headers = session_from_import(self.url, self.auth_requirements).http_headers()
+                seed_urls: list[str] = []
+                if auth_type in ("session", "otp_form"):
+                    self.captured_session = establish_session(
+                        self.url,
+                        self.auth_requirements,
+                        egress=self.egress,
+                        egress_proxy=self.egress_proxy,
+                        timeout_seconds=min(int(self.runtime.nuclei_timeout_seconds), 60),
+                    )
+                    extra_headers = self.captured_session.http_headers()
+                    if self.egress_proxy:
+                        seed_urls = discover_authenticated_urls(
+                            self.url,
+                            self.captured_session,
+                            egress_proxy=self.egress_proxy,
+                            max_urls=min(self.max_urls, 50),
+                            timeout_seconds=min(int(self.runtime.nuclei_timeout_seconds), 30),
+                        )
                 crawler = Crawler(
                         url=self.url,
                         max_urls=self.max_urls,
@@ -432,6 +454,7 @@ class DASTAgent():
                         exclude_url_patterns=self.exclude_url_patterns,
                         egress=self.egress,
                         extra_headers=extra_headers,
+                        seed_urls=seed_urls or None,
                 )
                 urls = crawler.crawl()
 
