@@ -115,6 +115,7 @@ export function CbomDashboardCharts({
   quantumTip = "cbom.res.quantum",
   parts,
   variant,
+  complianceNote = null,
 }: {
   dashboard: CbomScanDashboardData;
   findingsList: CbomFinding[];
@@ -129,6 +130,9 @@ export function CbomDashboardCharts({
   parts?: readonly DashboardChartPart[];
   /** "run" (run results redesign, 08-A): every chart card the same size in one grid; default: the code page's rows */
   variant?: "run";
+  /** Under the "Compliance controls" chart: which frameworks the team's regulatory profile leaves out of it
+   * (teamApplicability.bindingControls; the caller passes a dashboard whose controls are already the binding ones). */
+  complianceNote?: string | null;
 }) {
   const show = (k: DashboardChartPart) => !parts || parts.includes(k);
   const cardData = dashboard.card_data;
@@ -409,6 +413,9 @@ export function CbomDashboardCharts({
             </BarChart>
           </ChartContainer>
         )}
+        {complianceNote ? (
+          <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400" data-testid="cbom-controls-applicability">{complianceNote}</p>
+        ) : null}
       </CardContent>
     </Card>
   );

@@ -73,6 +73,37 @@ export function applicabilityNote(view: ComplianceApplicability | null | undefin
   return `Frameworks shown for this team's regulatory profile (${view.basis}). Not applicable to it: ${names.join(", ")}.`;
 }
 
+const plain = (s: unknown) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+
+/**
+ * The "Compliance controls" chart of a results page (findings per framework, `dashboard.compliance_controls`) for the
+ * team: without the bars of the frameworks that do not bind it, and with the matrix's own sentence naming them
+ * (review 6108374811 of #505: the chips left out SEBI CSCRF, PCI-DSS 4.0 and EU CRA for a bank SEBI does not regulate
+ * and this chart, lower on the same page, still listed them). A bar is keyed by the framework's key, its title in
+ * the compliance report ("SEBI CSCRF (CBOM)") or a control label that starts with its name. Without a view the
+ * controls are returned as given, with no note.
+ */
+export function bindingControls(
+  controls: Record<string, number> | null | undefined,
+  compliance: object | null | undefined,
+  view: ComplianceApplicability | null | undefined,
+): { controls: Record<string, number>; note: string | null } {
+  const all = controls ?? {};
+  const dropped = view?.not_applicable ?? [];
+  if (!view || !Array.isArray(view.binding) || dropped.length === 0) return { controls: all, note: null };
+  const report = (compliance ?? {}) as Record<string, { title?: unknown } | null | undefined>;
+  const names = (key: string, label?: string) =>
+    [key, label, report[key]?.title].map(plain).filter((n) => n.length > 0);
+  const out = dropped.flatMap((d) => names(d.framework, d.label));
+  const kept = new Set(view.binding.flatMap((k) => names(k)));
+  const shown = Object.entries(all).filter(([key]) => {
+    const k = plain(key);
+    if (kept.has(k)) return true;
+    return !out.some((n) => k === n || k.startsWith(n));
+  });
+  return { controls: Object.fromEntries(shown), note: applicabilityNote(view) };
+}
+
 /** What a CBOM / SBOM matrix renders: the binding frameworks, chips named after them, and the note; with no view,
  * the compliance and the groups as given (no note). */
 export function teamCompliance<T extends object>(

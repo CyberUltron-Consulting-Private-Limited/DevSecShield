@@ -18,6 +18,7 @@ import {
   ComplianceApplicabilityContext,
   applicabilityNote,
   bindingCompliance,
+  bindingControls,
   groupsForFrameworks,
   teamCompliance,
   type ComplianceApplicability,
@@ -128,4 +129,41 @@ test("the run page provides the /parity view to its compliance section", () => {
   assert.match(src, /<ComplianceApplicabilityContext\.Provider value=\{cbomApplicability\}><ComplianceView ctx=\{ctx\} \/>/);
   // a run's scanMetadata is /parity's, so cbomApplicability reads its compliance_applicability
   assert.match(src, /const scanMetadata = run \? run\.parity\?\.scan_metadata \?\? null : scanMetadataProp;/);
+});
+
+test("the Compliance controls chart leaves out the frameworks that do not bind the team, and says so", () => {
+  // the bars of a bank SEBI does not regulate (review 6108374811 of #505): keyed by the report's titles and by labels
+  const view: ComplianceApplicability = {
+    regulatory_profile: { entity: "bank", jurisdiction: "IN", flags: [] },
+    basis: "Commercial bank in India, not SEBI-regulated",
+    binding: ["cert_in_cbom", "rbi_free_ai_protection", "nist_800_57", "fips_140_3", "cnsa_2_0"],
+    not_applicable: [{ framework: "sebi_cscrf_cbom", label: "SEBI CSCRF" }, { framework: "pci_dss_4", label: "PCI-DSS 4.0" },
+                     { framework: "eu_dora", label: "EU DORA" }, { framework: "eu_cra", label: "EU CRA" }],
+  };
+  const report = {
+    cert_in_cbom: { title: "CERT-In CBOM (Guidelines v2.0)" }, sebi_cscrf_cbom: { title: "SEBI CSCRF (CBOM)" },
+    pci_dss_4: { title: "PCI-DSS 4.0" }, eu_cra: { title: "EU CRA" }, rbi_free_ai_protection: { title: "RBI FREE-AI (Protection)" },
+    nist_800_57: { title: "NIST SP 800-57" }, fips_140_3: { title: "FIPS 140-3" }, cnsa_2_0: { title: "CNSA 2.0" },
+    disclaimer: "Advisory.",
+  };
+  const controls = { "CNSA 2.0": 4, "CERT-In CBOM (Guidelines v2.0)": 3, "PCI-DSS 4.0": 3, "FIPS 140-3": 2, "SEBI CSCRF (CBOM)": 2,
+                     "RBI FREE-AI (Protection)": 2, "EU CRA": 1, "NIST SP 800-57": 1, eu_dora: 1, "PCI-DSS 4.0 - Req 4.2.1": 1 };
+  const got = bindingControls(controls, report, view);
+  assert.deepEqual(Object.keys(got.controls), ["CNSA 2.0", "CERT-In CBOM (Guidelines v2.0)", "FIPS 140-3",
+                                               "RBI FREE-AI (Protection)", "NIST SP 800-57"]);
+  assert.equal(got.note, "Frameworks shown for this team's regulatory profile (Commercial bank in India, not SEBI-regulated). "
+    + "Not applicable to it: SEBI CSCRF, PCI-DSS 4.0, EU DORA, EU CRA.");
+  assert.equal(got.note, applicabilityNote(view));  // the matrix's own sentence
+  // a SEBI-regulated card processor: nothing left out, no note
+  const all = bindingControls(controls, report, { ...view, binding: Object.keys(report), not_applicable: [] });
+  assert.deepEqual(all, { controls, note: null });
+  // no view (an older backend, the pinned code-mode snapshot): as before
+  assert.deepEqual(bindingControls(controls, report, null), { controls, note: null });
+  assert.deepEqual(bindingControls(undefined, null, view), { controls: {}, note: applicabilityNote(view) });
+  // the page wires it: the chart gets the binding controls and the note
+  const page = fs.readFileSync(path.resolve(__dirname, "../CbomResults.tsx"), "utf8");
+  assert.match(page, /bindingControls\(dashboard\?\.compliance_controls/);
+  assert.match(page, /<CbomDashboardCharts dashboard=\{teamDashboard \?\? dashboard\}[^>]*complianceNote=\{teamControls\.note\}/);
+  const chart = fs.readFileSync(path.resolve(__dirname, "../cbom/results/CbomDashboardCharts.tsx"), "utf8");
+  assert.match(chart, /data-testid="cbom-controls-applicability"/);
 });

@@ -86,7 +86,7 @@ import { useDialogNav } from "@/components/cbom/results/useDialogNav";
 import { InfoTipDrawerProvider } from "@/components/ui/info-tip-drawer";
 import { ComplianceMappingSection } from "@/components/cbom/results/ComplianceSummary";
 import { buildComplianceSummary, runDrillFilters, type DrillTarget } from "@/components/cbom/results/complianceSummary";
-import { bindingCompliance, ComplianceApplicabilityContext, type ComplianceApplicability } from "@/components/compliance/teamApplicability";
+import { bindingCompliance, bindingControls, ComplianceApplicabilityContext, type ComplianceApplicability } from "@/components/compliance/teamApplicability";
 import { RunFindingDialog } from "@/components/cbom/results/RunFindingDialog";
 import { ColumnChooser, useColumnPrefs } from "@/components/cbom/results/ColumnChooser";
 import { FINDING_DIALOG_BODY, FINDING_DIALOG_CONTENT, FINDING_DIALOG_FULLSCREEN_SM, rowOpenProps, SCAN_TABLE_COLUMNS, STICKY_ACTIONS } from "@/components/cbom/results/findingTable";
@@ -575,6 +575,18 @@ export default function CbomResults({
     return c && typeof c === "object" ? bindingCompliance(c, cbomApplicability) ?? null : null;
   }, [data, scanMetadata, cbomApplicability]);
 
+  // The "Compliance controls" chart follows the same applicability as the matrix and its chips: no bar for a framework
+  // that does not bind the team, and the same sentence naming those left out (review 6108374811 of #505).
+  const teamControls = useMemo(() => {
+    const raw = (data as Record<string, unknown> | null)?.cbom_compliance
+      ?? (scanMetadata as Record<string, unknown> | null)?.cbom_compliance;
+    return bindingControls(dashboard?.compliance_controls, raw && typeof raw === "object" ? raw : null, cbomApplicability);
+  }, [dashboard, data, scanMetadata, cbomApplicability]);
+  const teamDashboard = useMemo(
+    () => (dashboard ? { ...dashboard, compliance_controls: teamControls.controls } : dashboard),
+    [dashboard, teamControls],
+  );
+
   // Compliance mapping (#270): one view over the tri-state checks (code scans and runs) and, for a run, the knowledge
   // base clauses its findings touch; every asset count drills into the findings table.
   const complianceMapping = useMemo(() => {
@@ -979,7 +991,7 @@ export default function CbomResults({
 
           {/* Dashboard */}
           {dashboard && cardData && (
-            <CbomDashboardCharts dashboard={dashboard} findingsList={findingsList ?? []} />
+            <CbomDashboardCharts dashboard={teamDashboard ?? dashboard} findingsList={findingsList ?? []} complianceNote={teamControls.note} />
           )}
 
           {/* Findings */}
