@@ -39,7 +39,10 @@ def _weak(out: dict) -> list[dict]:
         ("src/a.js", "const c = new Client({ digest: 'md5' });\n"),
         ("src/a.js", "const c = new Client({\n  host: h,\n  checksum: 'md5',\n});\n"),
         ("src/a.js", "app.use(session({ cipher: 'des-ede3-cbc' }));\n"),
-        ("src/a.js", "app.use(cookieSession({ name: 's', keys, algorithm: 'sha1' }));\n"),
+        (
+            "src/a.js",
+            "app.use(cookieSession({ name: 's', keys, algorithm: 'sha1' }));\n",
+        ),
         ("src/a.py", "client = Client(options={'checksum': 'md5'})\n"),
         ("src/a.py", "vault = Vault(config={'hash_algorithm': 'md5'})\n"),
     ],

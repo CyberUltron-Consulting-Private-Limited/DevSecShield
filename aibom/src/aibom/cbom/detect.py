@@ -2067,7 +2067,9 @@ _MERGE_CALLEES = frozenset({
 
 # calls that only print, log, send or translate their argument: an object handed
 # to them describes a value, it configures nothing
-_OUTPUT_ROOTS = frozenset({"console", "logger", "log", "logging", "res", "response", "i18n", "i18next"})
+_OUTPUT_ROOTS = frozenset({
+    "console", "logger", "log", "logging", "res", "response", "i18n", "i18next",
+})
 _OUTPUT_CALLEES = frozenset({
     "log", "info", "warn", "warning", "error", "debug", "trace", "fatal", "exception",
     "print", "json", "send", "render", "t", "translate", "gettext", "_",
