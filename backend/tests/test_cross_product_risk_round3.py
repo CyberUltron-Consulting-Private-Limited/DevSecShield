@@ -301,9 +301,13 @@ def test_uploads_are_never_keyed_on_the_bare_title_case():
     (test_cross_product_risk_round4.py). Kept here: an upload's key never depends on the title's case or extension."""
     k = risk_rollup.target_key
     up = {"zip_file_used": True}
-    a = _scan("sast", up, sid=1, title="App.ZIP", estimate={"file_sha256": "a" * 64})
-    b = _scan("sast", up, sid=2, title="app.zip", estimate={"file_sha256": "b" * 64})
-    assert k("sast", a) == k("sast", b) == ("upload", "app")
+    a = _scan("sast", up, sid=1, title="Shop-App.ZIP", estimate={"file_sha256": "a" * 64})
+    b = _scan("sast", up, sid=2, title="shop-app.zip", estimate={"file_sha256": "b" * 64})
+    assert k("sast", a) == k("sast", b) == ("upload", "shop-app")
+    # a title people give any project ("app.zip") names none: its file is the key (review 6108374811, round 5)
+    c = _scan("sast", up, sid=3, title="App.ZIP", estimate={"file_sha256": "c" * 64})
+    d = _scan("sast", up, sid=4, title="app.zip", estimate={"file_sha256": "d" * 64})
+    assert (k("sast", c), k("sast", d)) == (("upload-file", "c" * 64), ("upload-file", "d" * 64))
 
 
 def test_custom_llm_models_are_keyed_by_endpoint_and_model():
