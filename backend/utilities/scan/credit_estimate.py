@@ -43,8 +43,23 @@ def payload_section(start_scan_payload: Any, scan_type: str) -> dict[str, Any]:
 
 
 def _without_secrets(value: Any) -> Any:
+    """Strip secret keys; keep non-secret nested ``auth`` fields (e.g. ``auth_type``).
+
+    The whole ``auth`` key is secret when it is a credential string, but DAST carries a
+    nested object. Dropping that object entirely made password↔otp_form/session share one
+    ``input_digest`` while the worker crawls different authenticated surfaces.
+    """
     if isinstance(value, dict):
-        return {k: _without_secrets(v) for k, v in sorted(value.items()) if str(k).lower() not in _SECRET_KEYS}
+        out: dict[Any, Any] = {}
+        for k, v in sorted(value.items()):
+            key = str(k).lower()
+            if key == "auth" and isinstance(v, dict):
+                out[k] = _without_secrets(v)
+                continue
+            if key in _SECRET_KEYS:
+                continue
+            out[k] = _without_secrets(v)
+        return out
     if isinstance(value, list):
         return [_without_secrets(v) for v in value]
     return value

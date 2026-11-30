@@ -271,3 +271,64 @@ def test_dast_profiles_crud_with_otp_and_session(monkeypatch: pytest.MonkeyPatch
     assert r4.status_code == 200, r4.text
     assert r4.json()["auth"]["auth_type"] == "session"
     assert CANARY_COOKIE not in r4.text and CANARY_BEARER not in r4.text
+
+
+def test_dast_input_digest_includes_auth_type_excludes_secrets() -> None:
+    """Estimate/start digest must change with auth_type; secrets must never enter the blob."""
+    from backend.utilities.scan.credit_estimate import _without_secrets, input_digest
+
+    base = {
+        "target_url": "https://app.example.com/",
+        "max_urls": 50,
+        "auth": {
+            "auth_type": "password",
+            "login_url": "https://app.example.com/login",
+            "username": "user",
+            "password": "super-secret-pw",
+            "xpath_of_username_field": "//input[@name='user']",
+            "xpath_of_password_field": "//input[@name='pass']",
+            "xpath_of_submit_button": "//button[@type='submit']",
+        },
+    }
+    otp = {
+        **base,
+        "auth": {
+            "auth_type": "otp_form",
+            "login_url": "https://app.example.com/login",
+            "username": "9999999999",
+            "otp_code": CANARY_OTP,
+            "totp_secret": CANARY_TOTP,
+            "mpin": CANARY_MPIN,
+            "logged_in_indicator": "Welcome",
+            "xpath_of_username_field": "//input[@name='mobile']",
+            "xpath_of_otp_field": "//input[@name='otp']",
+            "xpath_of_submit_button": "//button[@type='submit']",
+        },
+    }
+    session = {
+        **base,
+        "auth": {
+            "auth_type": "session",
+            "session_cookie": CANARY_COOKIE,
+            "auth_header_value": CANARY_BEARER,
+            "logged_in_indicator": "Welcome",
+        },
+    }
+
+    digests = {
+        "password": input_digest("dast", base, None)["digest"],
+        "otp_form": input_digest("dast", otp, None)["digest"],
+        "session": input_digest("dast", session, None)["digest"],
+    }
+    assert len(set(digests.values())) == 3, digests
+
+    scrubbed = _without_secrets(otp)
+    blob = json.dumps(scrubbed)
+    assert scrubbed["auth"]["auth_type"] == "otp_form"
+    assert "logged_in_indicator" in scrubbed["auth"]
+    for secret in (CANARY_OTP, CANARY_TOTP, CANARY_MPIN, "super-secret-pw", CANARY_COOKIE, CANARY_BEARER):
+        assert secret not in blob
+    assert "otp_code" not in scrubbed["auth"]
+    assert "totp_secret" not in scrubbed["auth"]
+    assert "mpin" not in scrubbed["auth"]
+    assert "password" not in scrubbed["auth"]
