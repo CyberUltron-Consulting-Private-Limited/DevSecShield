@@ -44,6 +44,12 @@ def _require_mutate(user, profile, engine) -> None:
 
 def _auth_from_write(auth: DastAuthWrite, existing: dict | None = None) -> dict:
     payload = auth.model_dump()
+    # Always enforce OTP source exclusivity on create and update (not only when editing).
+    if payload.get("auth_type") == "otp_form":
+        if (payload.get("otp_source") or "static") == "totp":
+            payload["otp_code"] = None
+        else:
+            payload["totp_secret"] = None
     if existing:
         existing_type = existing.get("auth_type") or "password"
         if existing_type == payload.get("auth_type"):
@@ -52,10 +58,8 @@ def _auth_from_write(auth: DastAuthWrite, existing: dict | None = None) -> dict:
             if payload.get("auth_type") == "otp_form":
                 if (payload.get("otp_source") or "static") == "totp":
                     skip_restore.add("otp_code")
-                    payload["otp_code"] = None
                 else:
                     skip_restore.add("totp_secret")
-                    payload["totp_secret"] = None
                 if not (payload.get("xpath_of_mpin_field") or "").strip():
                     skip_restore.add("mpin")
                     payload["mpin"] = None

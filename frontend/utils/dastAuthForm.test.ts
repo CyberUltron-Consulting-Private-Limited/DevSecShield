@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 
 import {
+  authFormForTypeSwitch,
   authFormFromPublic,
   buildDastAuthPayload,
   EMPTY_DAST_AUTH_FORM,
@@ -61,6 +62,21 @@ assert.equal(sessionPayload.session_cookie, "sid=abc123");
 assert.equal(sessionPayload.auth_header_name, "Authorization");
 assert.equal(sessionPayload.auth_header_value, "Bearer tok999");
 assert.equal(sessionPayload.session_check_url, "https://portal.example/dashboard");
+assert.equal(sessionPayload.local_storage_json, '{"access_token":"ls123"}');
+assert.equal(sessionPayload.login_url, undefined, "session payload must never carry sticky login_url");
+assert.equal(
+  validateDastAuthForm({
+    ...sessionForm,
+    localStorageJson: '{"nested":{"a":1}}',
+  }).valid,
+  false,
+  "nested storage JSON must fail client-side"
+);
+assert.equal(
+  buildDastAuthPayload({ ...sessionForm, loginUrl: "https://stale.example" }).login_url,
+  undefined,
+  "session builder drops sticky login_url even if present in form state"
+);
 
 // 3. 2-step OTP form validation + payload (static OTP + MPIN, and TOTP)
 const otpForm = {
@@ -88,15 +104,19 @@ assert.equal(
 assert.equal(validateDastAuthForm({ ...otpForm, xpathMpin: "" }).valid, false, "mpin without xpath is invalid");
 const otpPayload = buildDastAuthPayload(otpForm);
 assert.equal(otpPayload.auth_type, "otp_form");
+assert.equal(otpPayload.otp_source, "static");
 assert.equal(otpPayload.otp_code, "123456");
 assert.equal(otpPayload.mpin, "4321");
+assert.equal(otpPayload.xpath_of_otp_field, "//div[@id='otp-boxes']");
+assert.equal(otpPayload.xpath_of_send_otp_button, "//button[@id='send']");
+assert.equal(otpPayload.xpath_of_mpin_field, "//input[@name='mpin']");
 
 // Blank secrets omitted on profile edit
 const editPayload = buildDastAuthPayload({ ...otpForm, otpCode: "", mpin: "" }, { omitBlankSecrets: true });
 assert.equal(editPayload.otp_code, undefined);
 assert.equal(editPayload.mpin, undefined);
 
-// TOTP source validation
+// TOTP source validation + payload
 const totpForm = { ...otpForm, otpSource: "totp" as const, otpCode: "", totpSecret: "JBSWY3DPEHPK3PXP", mpin: "", xpathMpin: "" };
 assert.equal(validateDastAuthForm(totpForm).valid, true);
 assert.equal(validateDastAuthForm({ ...totpForm, totpSecret: "" }).valid, false);
@@ -105,6 +125,17 @@ assert.equal(
   false,
   "invalid Base32 TOTP secret must fail client-side"
 );
+const totpPayload = buildDastAuthPayload(totpForm);
+assert.equal(totpPayload.otp_source, "totp");
+assert.equal(totpPayload.totp_secret, "JBSWY3DPEHPK3PXP");
+assert.equal(totpPayload.otp_code, undefined);
+
+// Auth-type switch clears sticky login_url when entering session mode
+const switched = authFormForTypeSwitch(
+  { ...otpForm, loginUrl: "https://auth.evil.example/login" },
+  "session"
+);
+assert.equal(switched.loginUrl, "");
 
 // 4. Rerun prefill preserves OTP/session non-secret fields and NEVER copies secrets
 const otpRerun = dastRerunPrefill({

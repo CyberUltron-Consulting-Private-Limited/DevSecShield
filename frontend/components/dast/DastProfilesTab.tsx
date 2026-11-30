@@ -34,8 +34,11 @@ import {
   authFormFromPublic,
   buildDastAuthPayload,
   EMPTY_DAST_AUTH_FORM,
+  validateDastAuthForm,
   type DastAuthFormState,
 } from "@/utils/dastAuthForm";
+import { showErrorToast } from "@/utils/error-handler";
+import { toast } from "@/utils/toast";
 
 function onceAtToIso(local: string): string | null {
   if (!local) return null;
@@ -127,6 +130,10 @@ export function DastProfilesTab() {
 
   const saveMutation = useMutation({
     mutationFn: async () => {
+      const authCheck = validateDastAuthForm(form.auth, { requireSecrets: !editingId });
+      if (!authCheck.valid) {
+        throw new Error(authCheck.message);
+      }
       const schedule = form.schedule;
       const body = {
         title: form.title,
@@ -156,7 +163,11 @@ export function DastProfilesTab() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["dast-profiles", teamId] });
+      toast.success(editingId ? "Profile saved" : "Profile created");
       resetForm();
+    },
+    onError: (err) => {
+      showErrorToast(err, "Failed to save DAST profile");
     },
   });
 

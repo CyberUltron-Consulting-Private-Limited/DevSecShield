@@ -76,3 +76,42 @@ def test_decrypt_auth_clears_undecryptable_ciphertext() -> None:
     assert out["username"] == "jsmith"
     # Sanity: a valid encrypt_value blob still looks like ciphertext to the helper.
     assert encrypt_value("x")[:6] in ("Z0FBQU", "gAAAAA")
+
+
+def test_encrypt_auth_password_strips_cross_mode_secrets() -> None:
+    """password auth_type must never persist OTP/session secrets as encrypt extras."""
+    polluted = {
+        **_PLAIN,
+        "auth_type": "password",
+        "otp_code": "918273",
+        "totp_secret": "JBSWY3DPEHPK3PXP",
+        "mpin": "456789",
+        "session_cookie": "sid=leak",
+        "auth_header_value": "Bearer leak",
+    }
+    stored = encrypt_auth(polluted)
+    for leaked in ("otp_code", "totp_secret", "mpin", "session_cookie", "auth_header_value"):
+        assert leaked not in stored
+    assert decrypt_auth(stored)["password"] == "demo123"
+
+
+def test_encrypt_auth_otp_source_exclusivity() -> None:
+    """static → otp_code only; totp → totp_secret only."""
+    both = {
+        "auth_type": "otp_form",
+        "login_url": "https://portal.example/login",
+        "username": "7011554991",
+        "xpath_of_username_field": "//u",
+        "xpath_of_otp_field": "//o",
+        "xpath_of_submit_button": "//b",
+        "otp_source": "static",
+        "otp_code": "123456",
+        "totp_secret": "JBSWY3DPEHPK3PXP",
+        "logged_in_indicator": "Dashboard",
+    }
+    static_stored = encrypt_auth(both)
+    assert "otp_code" in static_stored
+    assert "totp_secret" not in static_stored
+    totp_stored = encrypt_auth({**both, "otp_source": "totp"})
+    assert "totp_secret" in totp_stored
+    assert "otp_code" not in totp_stored

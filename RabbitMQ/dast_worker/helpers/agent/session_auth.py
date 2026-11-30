@@ -140,6 +140,8 @@ class CapturedSession:
     extra_headers: dict[str, str] = field(default_factory=dict, repr=False)
     local_storage: dict[str, str] = field(default_factory=dict, repr=False)
     session_storage: dict[str, str] = field(default_factory=dict, repr=False)
+    # Login-flow credentials (OTP / MPIN / TOTP) for post-establish error scrubbing.
+    credential_secrets: list[str] = field(default_factory=list, repr=False)
     verified: bool = False
     verify_url: str | None = None
 
@@ -162,6 +164,9 @@ class CapturedSession:
             for v in store.values():
                 if v and len(v) >= 4:
                     vals.append(v)
+        for cred in self.credential_secrets:
+            if cred and len(str(cred).strip()) >= 4:
+                vals.append(str(cred).strip())
         # Replace longest secrets first so substrings don't break longer matches
         return sorted(set(vals), key=len, reverse=True)
 
@@ -361,7 +366,6 @@ def login_with_otp_form(
     from playwright.sync_api import sync_playwright
 
     origin = _origin_of(target_url)
-    login_origin = _origin_of(auth.login_url)
     allowed_origin_keys = {
         _normalized_origin_tuple(target_url),
         _normalized_origin_tuple(auth.login_url),
@@ -439,8 +443,11 @@ def login_with_otp_form(
                         mpin_btn.click()
                     _wait_after_submit(page, pre_mpin_url, timeout_ms=min(timeout_ms, 8_000))
 
-                cookie_urls = list(dict.fromkeys([origin, login_origin]))
-                pw_cookies = context.cookies(cookie_urls)
+                # Capture cookies for the *target* origin only. Merging login-origin host-only
+                # cookies into a name→value jar and re-injecting with url=target would rebind
+                # them to the wrong host (and collide same-name cookies across origins).
+                # Domain=.parent cookies set during login still appear under the target URL.
+                pw_cookies = context.cookies([origin])
                 ls = page.evaluate("() => Object.assign({}, window.localStorage)") or {}
                 ss = page.evaluate("() => Object.assign({}, window.sessionStorage)") or {}
                 final_url = page.url or ""
@@ -452,12 +459,14 @@ def login_with_otp_form(
         safe_msg = _scrub_secrets(str(exc), otp_value, static_otp, auth.mpin, auth.totp_secret)[:240]
         raise DastAuthError(f"OTP login failed during browser flow: {type(exc).__name__}: {safe_msg}") from None
 
+    creds = [c for c in (otp_value, static_otp, auth.mpin, auth.totp_secret) if c and str(c).strip()]
     session = CapturedSession(
         origin=origin,
         cookie_header=_merge_cookies("", pw_cookies),
         extra_headers=observed_auth_headers,
         local_storage={str(k): str(v) for k, v in ls.items()} if isinstance(ls, dict) else {},
         session_storage={str(k): str(v) for k, v in ss.items()} if isinstance(ss, dict) else {},
+        credential_secrets=creds,
     )
     # Fail closed: leaving the login URL without capturing any session material must never
     # continue into crawl/verify (unauthenticated scans would otherwise look "successful").

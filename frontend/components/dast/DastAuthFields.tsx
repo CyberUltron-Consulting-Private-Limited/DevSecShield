@@ -11,7 +11,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { DastAuthType, DastOtpSource } from "@/utils/backend_api";
-import type { DastAuthFormState } from "@/utils/dastAuthForm";
+import { authFormForTypeSwitch, type DastAuthFormState } from "@/utils/dastAuthForm";
 
 interface DastAuthFieldsProps {
   value: DastAuthFormState;
@@ -56,7 +56,7 @@ export function DastAuthFields({
         </FieldLabel>
         <Select
           value={value.authType}
-          onValueChange={(v) => set("authType", v as DastAuthType)}
+          onValueChange={(v) => onChange(authFormForTypeSwitch(value, v as DastAuthType))}
         >
           <SelectTrigger id={`${idPrefix}-type`} data-testid="dast-auth-type-select" className={triggerClass}>
             <SelectValue />
@@ -327,7 +327,16 @@ export function DastAuthFields({
             </FieldLabel>
             <Select
               value={value.otpSource}
-              onValueChange={(v) => set("otpSource", v as DastOtpSource)}
+              onValueChange={(v) => {
+                const src = v as DastOtpSource;
+                onChange({
+                  ...value,
+                  otpSource: src,
+                  // Clear the hidden opposite secret so it cannot leak back into the UI or payload.
+                  otpCode: src === "static" ? value.otpCode : "",
+                  totpSecret: src === "totp" ? value.totpSecret : "",
+                });
+              }}
             >
               <SelectTrigger id={`${idPrefix}-otp-source`} data-testid="dast-otp-source-select" className={triggerClass}>
                 <SelectValue />

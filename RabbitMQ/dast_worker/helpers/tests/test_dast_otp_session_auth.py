@@ -520,6 +520,48 @@ def test_same_origin_header_routing_blocks_downgrade_and_third_party_and_dedupes
     assert _run("https://cdn.thirdparty.example/app.js", {"accept": "*/*"}) is None
 
 
+def test_record_check_error_scrubs_before_slice() -> None:
+    """Slice-before-scrub truncates a long JWT so scrub_text cannot match; scrub must run first."""
+    from helpers.agent.context import StartDASTScanData
+    from helpers.agent.main import DASTAgent
+
+    long_jwt = "Bearer " + ("a" * 400)
+    sess = CapturedSession(
+        origin="https://app.example.com",
+        extra_headers={"Authorization": long_jwt},
+    )
+    agent = DASTAgent(
+        dast_context=StartDASTScanData(
+            target_url="https://app.example.com",
+            max_urls=1,
+            auth=AuthRequirements(
+                auth_type="session",
+                session_cookie="sid=abc",
+                logged_in_indicator="Logout",
+            ),
+        )
+    )
+    agent.captured_session = sess
+    # Error text: short prefix + full JWT — after scrub, JWT gone; after naive [:300] first, JWT prefix remains.
+    err = RuntimeError(f"probe failed Authorization={long_jwt}")
+    agent._record_check_error("xss", "https://app.example.com/", err)
+    stored = agent.check_errors["xss"]["https://app.example.com/"]
+    assert "aaaaaaa" not in stored
+    assert "[REDACTED]" in stored
+    assert len(stored) <= 300
+
+
+def test_otp_login_captures_target_origin_cookies_only() -> None:
+    """Dual-origin cookie merge must not rebind login-host cookies onto the target origin."""
+    import inspect
+
+    from helpers.agent import session_auth as sa
+
+    src = inspect.getsource(sa.login_with_otp_form)
+    assert "context.cookies([origin])" in src
+    assert "context.cookies(cookie_urls)" not in src
+
+
 def test_error_scrubbing_handles_long_secrets_and_suppresses_cause() -> None:
     from helpers.agent.session_auth import _scrub_secrets, verify_session
 

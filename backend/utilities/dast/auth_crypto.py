@@ -58,11 +58,54 @@ _LEGACY_KEYS: tuple[str, ...] = (
 _AUTH_KEYS: tuple[str, ...] = PUBLIC_AUTH_KEYS + SECRET_AUTH_KEYS
 
 
+_SESSION_KEYS: tuple[str, ...] = (
+    "auth_type",
+    "session_cookie",
+    "auth_header_name",
+    "auth_header_value",
+    "local_storage_json",
+    "session_storage_json",
+    "session_check_url",
+    "logged_in_indicator",
+)
+
+_OTP_KEYS: tuple[str, ...] = (
+    "auth_type",
+    "login_url",
+    "username",
+    "xpath_of_username_field",
+    "xpath_of_submit_button",
+    "session_check_url",
+    "logged_in_indicator",
+    "xpath_of_send_otp_button",
+    "xpath_of_otp_field",
+    "otp_source",
+    "otp_code",
+    "totp_secret",
+    "mpin",
+    "xpath_of_mpin_field",
+    "xpath_of_mpin_submit_button",
+)
+
+
 def _selected_keys(auth: dict[str, Any]) -> tuple[str, ...]:
-    auth_type = auth.get("auth_type")
-    if not auth_type or auth_type == "password":
-        extras = tuple(k for k in _AUTH_KEYS if k not in _LEGACY_KEYS and auth.get(k) is not None)
-        return _LEGACY_KEYS + extras
+    """Strict per-mode allowlist — never persist another auth_type's secrets as extras."""
+    auth_type = auth.get("auth_type") or "password"
+    if auth_type == "password":
+        # Legacy password rows always store the core field set; never OTP/session secrets.
+        keys: list[str] = []
+        if auth.get("auth_type") is not None:
+            keys.append("auth_type")
+        keys.extend(_LEGACY_KEYS)
+        return tuple(keys)
+    if auth_type == "session":
+        return tuple(k for k in _SESSION_KEYS if k == "auth_type" or auth.get(k) is not None)
+    if auth_type == "otp_form":
+        src = (auth.get("otp_source") or "static").strip().lower()
+        allowed = [k for k in _OTP_KEYS if k not in ("otp_code", "totp_secret")]
+        # Mutual exclusivity: static stores otp_code only; totp stores totp_secret only.
+        allowed.append("totp_secret" if src == "totp" else "otp_code")
+        return tuple(k for k in allowed if k == "auth_type" or auth.get(k) is not None)
     return tuple(k for k in _AUTH_KEYS if k == "auth_type" or auth.get(k) is not None)
 
 

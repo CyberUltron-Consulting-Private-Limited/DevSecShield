@@ -102,7 +102,10 @@ class DASTAgent():
             console.print(f"Number of vulnerabilities found: {len(parsed)}",style="bold green")
             return self._attach_url(parsed, url)
         except Exception as e:
-            console.print(f"Error in security headers check for {url}: {e}",style="dim red")
+            console.print(
+                f"Error in security headers check for {url}: {self._scrubbed_error_text(e)}",
+                style="dim red",
+            )
             self._record_check_error("headers", url, e)
             return []
 
@@ -116,7 +119,10 @@ class DASTAgent():
                 session=self.captured_session,
             )
         except Exception as e:
-            console.print(f"Error fetching page content for {url}: {e}",style="dim red")
+            console.print(
+                f"Error fetching page content for {url}: {self._scrubbed_error_text(e)}",
+                style="dim red",
+            )
             return "", []
 
     def _run_page_analysis(self, url: str, documents) -> list[dict]:
@@ -132,7 +138,10 @@ class DASTAgent():
             console.print(f"Number of vulnerabilities found: {len(parsed)}",style="bold green")
             return self._attach_url(parsed, url)
         except Exception as e:
-            console.print(f"Error in page analysis check for {url}: {e}",style="dim red")
+            console.print(
+                f"Error in page analysis check for {url}: {self._scrubbed_error_text(e)}",
+                style="dim red",
+            )
             self._record_check_error("page", url, e)
             return []
 
@@ -156,7 +165,10 @@ class DASTAgent():
             console.print(f"Number of vulnerabilities found: {len(parsed)}",style="bold green")
             return self._attach_url(parsed, url)
         except Exception as e:
-            console.print(f"Error in XSS check for {url}: {e}",style="dim red")
+            console.print(
+                f"Error in XSS check for {url}: {self._scrubbed_error_text(e)}",
+                style="dim red",
+            )
             self._record_check_error("xss", url, e)
             return []
 
@@ -180,14 +192,22 @@ class DASTAgent():
             console.print(f"Number of vulnerabilities found: {len(parsed)}",style="bold green")
             return self._attach_url(parsed, url)
         except Exception as e:
-            console.print(f"Error in SQLi check for {url}: {e}",style="dim red")
+            console.print(
+                f"Error in SQLi check for {url}: {self._scrubbed_error_text(e)}",
+                style="dim red",
+            )
             self._record_check_error("sqli", url, e)
             return []
 
-    def _record_check_error(self, check: str, url: str, error: Exception) -> None:
-        msg = str(error).replace("\n", " ")[:300]
+    def _scrubbed_error_text(self, error: BaseException, *, limit: int = 300) -> str:
+        """Scrub session secrets first, then truncate (slice-before-scrub truncates JWTs mid-token)."""
+        msg = str(error).replace("\n", " ")
         if self.captured_session is not None:
-            msg = self.captured_session.scrub_text(msg)[:300]
+            msg = self.captured_session.scrub_text(msg)
+        return msg[:limit]
+
+    def _record_check_error(self, check: str, url: str, error: Exception) -> None:
+        msg = self._scrubbed_error_text(error)
         with self._errors_lock:
             self.check_errors[check].setdefault(url, msg)
 

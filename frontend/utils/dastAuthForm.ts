@@ -60,11 +60,72 @@ export const EMPTY_DAST_AUTH_FORM: DastAuthFormState = {
 
 const t = (v: string | null | undefined): string => (v ?? "").trim();
 
+/** Mirror backend `_MAX_STORAGE_JSON_BYTES` (65_536). */
+const MAX_STORAGE_JSON_BYTES = 65_536;
+
 /** Mirror backend `validate_totp_secret` shape checks (length + Base32 alphabet) without decoding. */
 function isLikelyBase32Secret(secret: string): boolean {
   const cleaned = secret.replace(/[\s-]+/g, "").toUpperCase();
   if (cleaned.length < 8) return false;
   return /^[A-Z2-7]+$/.test(cleaned);
+}
+
+/** Mirror backend `validate_storage_json` (object, primitive values, size). */
+function validateStorageJsonClient(
+  raw: string,
+  label: string
+): { valid: true } | { valid: false; message: string } {
+  if (new TextEncoder().encode(raw).length > MAX_STORAGE_JSON_BYTES) {
+    return { valid: false, message: `${label} exceeds ${MAX_STORAGE_JSON_BYTES} bytes.` };
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { valid: false, message: `${label} must be a JSON object (e.g. {"token": "..."}).` };
+    }
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!k.trim()) {
+        return { valid: false, message: `${label} keys must be non-empty strings.` };
+      }
+      const ty = typeof v;
+      if (ty !== "string" && ty !== "number" && ty !== "boolean") {
+        return {
+          valid: false,
+          message: `${label}[${JSON.stringify(k)}] must be a string or primitive value.`,
+        };
+      }
+    }
+  } catch {
+    return { valid: false, message: `${label} is not valid JSON.` };
+  }
+  return { valid: true };
+}
+
+/** Reset fields that belong to other auth modes when the user switches type. */
+export function authFormForTypeSwitch(
+  prev: DastAuthFormState,
+  nextType: DastAuthType
+): DastAuthFormState {
+  const next: DastAuthFormState = { ...prev, authType: nextType };
+  if (nextType === "session") {
+    // Session UI has no Login URL; sticky values cause opaque SSRF failures.
+    next.loginUrl = "";
+  }
+  if (nextType !== "otp_form") {
+    next.otpCode = "";
+    next.totpSecret = "";
+    next.mpin = "";
+  }
+  if (nextType !== "password") {
+    next.password = "";
+  }
+  if (nextType !== "session") {
+    next.sessionCookie = "";
+    next.authHeaderValue = "";
+    next.localStorageJson = "";
+    next.sessionStorageJson = "";
+  }
+  return next;
 }
 
 export function validateDastAuthForm(
@@ -104,24 +165,12 @@ export function validateDastAuthForm(
       };
     }
     if (t(form.localStorageJson)) {
-      try {
-        const parsed = JSON.parse(t(form.localStorageJson));
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          return { valid: false, message: "localStorage JSON must be a JSON object (e.g. {\"token\": \"...\"})." };
-        }
-      } catch {
-        return { valid: false, message: "localStorage JSON is not valid JSON." };
-      }
+      const ls = validateStorageJsonClient(t(form.localStorageJson), "localStorage JSON");
+      if (!ls.valid) return ls;
     }
     if (t(form.sessionStorageJson)) {
-      try {
-        const parsed = JSON.parse(t(form.sessionStorageJson));
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          return { valid: false, message: "sessionStorage JSON must be a JSON object." };
-        }
-      } catch {
-        return { valid: false, message: "sessionStorage JSON is not valid JSON." };
-      }
+      const ss = validateStorageJsonClient(t(form.sessionStorageJson), "sessionStorage JSON");
+      if (!ss.valid) return ss;
     }
     if (!t(form.loggedInIndicator)) {
       return {
@@ -184,7 +233,7 @@ export function buildDastAuthPayload(
 
   if (form.authType === "session") {
     const out: AuthRequirements = { auth_type: "session" };
-    if (t(form.loginUrl)) out.login_url = t(form.loginUrl);
+    // Never attach sticky login_url from a prior password/OTP mode (session UI has no Login URL field).
     if (t(form.sessionCheckUrl)) out.session_check_url = t(form.sessionCheckUrl);
     if (t(form.loggedInIndicator)) out.logged_in_indicator = t(form.loggedInIndicator);
     if (t(form.sessionCookie)) out.session_cookie = t(form.sessionCookie);
