@@ -91,7 +91,10 @@ def test_an_unprefixed_model_litellm_cannot_route_has_no_provider(tmp_path) -> N
         'litellm.completion(model="groq/llama3-8b-8192", messages=[])\n'
         'litellm.completion(model="Llama-3-70b-chat-hf", messages=[])\n'
     )})
-    assert _served(result, "Llama-3-70b-chat-hf") == []
+    # no named provider, and never Groq; the endpoint is unknown (see the follow-up
+    # test file: with no service at all the row read as a local model file)
+    assert _served(result, "Llama-3-70b-chat-hf") == ["AI endpoint (endpoint unknown)"]
+    assert (_models(result)["Llama-3-70b-chat-hf"].properties or {}).get("model:provider") is None
 
 
 # --------------------------------------------------------------------------- R8-M2

@@ -273,8 +273,15 @@ class ModelGraphLinker(Scanner):
                 )
                 continue
             model.properties = props
-            if hint == "litellm-unrouted":
-                continue  # LiteLLM cannot route the name: the provider is unknown
+            if hint and hint.startswith("litellm-unrouted"):
+                # LiteLLM cannot route the name: never an earlier route's provider
+                # (review 6066860842 of #498, R8-M1). The call still leaves through
+                # LiteLLM, so it runs at an endpoint the scan cannot name: a possible
+                # external processor like a generic client's run-time choice (R8-M2),
+                # never a local model file with the vendor checks "na"
+                ctx.add_edge(model.bom_ref, REL_SERVED_BY, _unknown_endpoint(
+                    ctx, props.get("discovery:source", "")))
+                continue
             if sdk_ref is not None or hub:
                 # served through its SDK at an endpoint the scan did not see, or
                 # open weights from the Hub that the application runs itself
@@ -385,8 +392,14 @@ class ModelGraphLinker(Scanner):
         vendor's own API anywhere in the repository; else the one service in the
         repository that can serve the vendor (review 6037909737 of #498, M2)."""
         props = model.properties or {}
-        if hint == "litellm-unrouted":
-            return "", None  # never a neighbouring route's service (R8-M1)
+        if hint and hint.startswith("litellm-unrouted"):
+            # never a neighbouring route's service (R8-M1): only the endpoint the
+            # call itself names (its ``api_base``), when the scan found it
+            for own in hint.split("|")[1:]:
+                exact = _resolve_hint(ctx, own)
+                if exact is not None:
+                    return exact
+            return "", None
         if props.get("model:provider") == "bedrock":
             if "bedrock" not in services:
                 # the id itself proves Bedrock; its regional endpoint is not known

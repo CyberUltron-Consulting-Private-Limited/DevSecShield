@@ -154,3 +154,55 @@ def test_the_same_model_in_every_branch_is_that_model(tmp_path) -> None:
     )})
     assert not _choices(result)
     assert _in_use(result) == {"phi3:mini"}
+
+
+# --------------------------------------------------------------------------- R8-M1
+
+
+def test_a_litellm_model_it_cannot_route_is_a_possible_external_processor(tmp_path) -> None:
+    """R8-M1's unknown branch, read with R8-M2: the call still leaves through LiteLLM
+    to an endpoint the scan cannot name. With no service at all the row was typed
+    ``local_model_file`` and the vendor checks read "na"."""
+    from aibom.compliance import run_all
+    from aibom.integrations.devsecshield import scan_to_devsecshield
+
+    for rel, body in {"app.py": (
+        "import litellm\n"
+        'litellm.completion(model="groq/llama3-8b-8192", messages=[])\n'
+        'litellm.completion(model="Llama-3-70b-chat-hf", messages=[])\n'
+    )}.items():
+        (tmp_path / rel).write_text(body)
+    result = scan_repo(pathlib.Path(tmp_path), level=4)
+    assert _served(result, "Llama-3-70b-chat-hf") == ["AI endpoint (endpoint unknown)"]
+    assert _served(result, "llama3-8b-8192") == ["Groq API"]
+    rows = {r["component_name"]: r for r in scan_to_devsecshield(tmp_path, level=4)["results"]}
+    assert rows["Llama-3-70b-chat-hf"]["component_type"] == "external_provider"
+    fr = {r["id"]: r for r in run_all(result)["rbi_free_ai"]["requirements"]}
+    assert fr["FREEAI-19-1"]["verdict"] != "na"
+    assert "2 served model" in fr["FREEAI-19-1"]["evidence"]
+
+
+@pytest.mark.parametrize(("model", "base", "service"), [
+    ("Llama-3-70b-chat-hf", '"http://vllm.internal:8000/v1"', "AI gateway (vllm.internal:8000)"),
+    ("gpt-4o", '"https://llm-proxy.corp.example/v1"', "AI gateway (llm-proxy.corp.example)"),
+], ids=["unroutable", "routable"])
+def test_an_unprefixed_litellm_model_with_its_own_api_base_runs_there(tmp_path, model, base, service) -> None:
+    result = _scan(tmp_path, {"app.py": (
+        "import litellm\n"
+        'litellm.completion(model="groq/llama3-8b-8192", messages=[])\n'
+        f'litellm.completion(model="{model}", api_base={base}, messages=[])\n'
+    )})
+    assert _served(result, model) == [service]
+    assert _served(result, "llama3-8b-8192") == ["Groq API"]
+
+
+@pytest.mark.parametrize("base", [
+    'os.environ["VLLM_URL"]', "BASE", 'os.getenv("VLLM_URL", "http://localhost:8000/v1")',
+], ids=["env", "variable", "env-with-default"])
+def test_an_unroutable_litellm_model_with_an_unreadable_api_base_is_never_the_neighbours(tmp_path, base) -> None:
+    result = _scan(tmp_path, {"app.py": (
+        "import litellm, os\nBASE = pick()\n"
+        'litellm.completion(model="groq/llama3-8b-8192", messages=[])\n'
+        f'litellm.completion(model="Llama-3-70b-chat-hf", api_base={base}, messages=[])\n'
+    )})
+    assert _served(result, "Llama-3-70b-chat-hf") == ["AI endpoint (endpoint unknown)"]

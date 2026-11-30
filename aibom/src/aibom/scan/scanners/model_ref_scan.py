@@ -246,18 +246,39 @@ _ROUTE_PREFIX = re.compile(r"""['"](?P<prov>[\w-]+)/(?:[\w.-]+/)*$""")
 LITELLM_UNROUTED = "litellm-unrouted"
 
 
-def _in_litellm_call(text: str, idx: int) -> bool:
-    """Whether ``idx`` is inside the arguments of a LiteLLM call."""
+def _litellm_call_args(text: str, idx: int) -> str | None:
+    """The arguments of the LiteLLM call that holds ``idx``, or None."""
     from aibom.scan.scanners.net_env_scan import _LITELLM_CALL, _LITELLM_IMPORT
 
     if not _LITELLM_IMPORT.search(text):
-        return False
+        return None
     _code, bare = mask(text, "py")
     for m in _LITELLM_CALL.finditer(bare, max(0, idx - 3000), idx):
         args = call_arguments(bare, m.end() - 1)
         if args is not None and m.end() <= idx <= m.end() + len(args):
-            return True
-    return False
+            return text[m.end() : m.end() + len(args)]
+    return None
+
+
+_LITELLM_BASE = re.compile(r"\b(?:api_base|base_url)\s*=\s*(?P<v>[^,\n)]+)")
+
+
+def _litellm_unrouted_hint(args: str) -> str:
+    """The hint of a model LiteLLM cannot route by name: :data:`LITELLM_UNROUTED`,
+    then the call's own ``api_base`` as the linker's endpoint hints
+    (``litellm-unrouted|env:VLLM_URL|host:localhost:8000``). Only that endpoint can
+    serve it; one the scan cannot name stays unknown."""
+    hint = LITELLM_UNROUTED
+    base = _LITELLM_BASE.search(args)
+    if base is not None:
+        value = args[base.start("v"):].split("\n", 1)[0]
+        env = _ENV_NAME.search(value)
+        if env:
+            hint += f"|env:{env.group('a') or env.group('b')}"
+        url = _URL_HOST.search(value)
+        if url:
+            hint += f"|host:{url.group('host').lower()}"
+    return hint
 
 
 def _gateway_hint(text: str, name: str) -> str | None:
@@ -278,13 +299,14 @@ def _gateway_hint(text: str, name: str) -> str | None:
         key = _LITELLM_PROVIDER_KEY.get(route.group("prov").lower())
         if key:
             return key
-    elif _in_litellm_call(text, idx):
+    elif (args := _litellm_call_args(text, idx)) is not None:
         # no prefix: LiteLLM routes the name by its own model map, never by an earlier
         # route's provider (review 6066860842 of #498, R8-M1)
         from aibom.scan.scanners.net_env_scan import litellm_default_provider
 
         prov = litellm_default_provider(name)
-        return _LITELLM_PROVIDER_KEY.get(prov or "", LITELLM_UNROUTED)
+        key = _LITELLM_PROVIDER_KEY.get(prov or "")
+        return key or _litellm_unrouted_hint(args)
     client = _client_hint(text, idx)
     if client is not None:
         return client
