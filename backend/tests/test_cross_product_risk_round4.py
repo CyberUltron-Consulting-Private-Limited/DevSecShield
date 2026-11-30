@@ -290,6 +290,50 @@ def test_the_cbom_scan_pdf_prints_the_method_and_the_exclusion(tmp_path):
     assert "Findings in test, fixture or example code are listed but not scored" in page
 
 
+_PLAIN_ROWS = {
+    "1-high": [_crypto("High", 1)],
+    "critical-and-low": [_crypto("Critical", 1), _crypto("Low", 2)],
+    "15-highs": [_crypto("High", i) for i in range(15)],
+    "8-mediums": [_crypto("Medium", i) for i in range(8)],
+}
+# rows only #500's engine writes (``code_context: test``, ``config_status: unconfirmed``): the scan PDF scores them
+# as the row does once #500's summary is on the tree; dev's engine never stores one
+_D3_ROWS = {
+    "test-code-only": TEST_HIGHS,
+    "unconfirmed-only": UNCONFIRMED_MD5,
+    "unconfirmed-old-row": UNCONFIRMED_OLD,
+    "low-plus-unconfirmed": [_crypto("Low", 99)] + UNCONFIRMED_MD5,
+    "high-plus-unconfirmed-plus-test": [_crypto("High", 98)] + UNCONFIRMED_MD5 + TEST_HIGHS,
+}
+
+
+@pytest.mark.parametrize("case", [*_PLAIN_ROWS, *_D3_ROWS])
+def test_the_cbom_scan_pdf_headline_is_the_rows_score(case, tmp_path):
+    """Rule P: the scan PDF's headline (grade, score, words) is the list row's, the tile's and the Board Report's for
+    the same stored rows, an "unverified" score marked so on each."""
+    import re
+
+    from support.pdf_text import pdf_pages_text
+
+    from backend.utilities.cbom_sources.cbom_metrics import CodeRowSummary
+    from backend.utilities.pdf.combined import generate_pdf_for_type, prepare_pdf_export_payload
+
+    rows = [dict(r) for r in {**_PLAIN_ROWS, **_D3_ROWS}[case]]
+    if case in _D3_ROWS and not hasattr(CodeRowSummary().add_rows([]), "risk"):
+        pytest.skip("the scan PDF scores test-code and unconfirmed rows by #500's summary (not on this tree)")
+    grade, tile, row = _board_and_tile(rows)
+    out = str(tmp_path / "c.pdf")
+    payload = {"results": [dict(r) for r in rows], "duration_of_scan": 1.0}
+    generate_pdf_for_type("cbom", prepare_pdf_export_payload("cbom", payload), out)
+    page = pdf_pages_text(Path(out).read_bytes())[0]
+    head = re.search(r"\n(\S+)\nRisk score\n(\d+)\n([^\n]+)\nTotal Issues\n", page)
+    assert head, page[:600]
+    letter, score, words = head.group(1), int(head.group(2)), head.group(3).strip()
+    assert (score, letter) == _sg(row) == _sg(tile) == (grade.score, grade.grade)
+    assert words == grade.band  # "High risk", or "High risk (unverified)" when unconfirmed settings are all there is
+    assert words.endswith("(unverified)") == (row[S] == "unverified") == (tile[S] == "unverified")
+
+
 # ------------------------------------------------------------------------------------------------- 5. legacy LLM
 def test_a_legacy_custom_llm_scan_groups_by_its_model_name():
     k = risk_rollup.target_key
