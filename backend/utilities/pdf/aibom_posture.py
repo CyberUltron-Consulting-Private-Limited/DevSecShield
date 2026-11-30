@@ -72,11 +72,7 @@ def current_scores(scores: Any, bom: Any = None, rows: Any = None) -> Any:
     if isinstance(stored, dict) and all(isinstance(stored.get(k), (int, float)) for k in keys):
         counts = {k: int(stored[k]) for k in keys}
     elif isinstance(rows, list):
-        counts = dict.fromkeys(keys, 0)
-        for row in rows:
-            key = str(row.get("impact") or "").strip().lower() if isinstance(row, dict) else ""
-            if key in counts:
-                counts[key] += 1
+        counts = impact_counts(rows)
         out["severity_counts"] = counts
     if counts is not None:
         module = engine_posture()
@@ -174,5 +170,38 @@ def partial_ai_bom_scan(scan: Any) -> bool:
     return scan_succeeded(scan) and scan_data_partial(getattr(scan, "scan_data", None))
 
 
-__all__ = ["current_scores", "engine_posture", "is_partial", "partial_ai_bom_scan", "posture_risk",
+
+def impact_counts(rows: Any) -> dict[str, int]:
+    """An AI BOM scan's rows per impact (critical / high / medium / low; a row without one is not counted): the counts
+    every surface scores, the list row, the team tile, the results card, the "Risk by Component" headline of a scan
+    stored without ``severity_counts`` and the PDF (Rule P)."""
+    counts = dict.fromkeys(("critical", "high", "medium", "low"), 0)
+    for row in rows if isinstance(rows, list) else []:
+        key = str(row.get("impact") or "").strip().lower() if isinstance(row, dict) else ""
+        if key in counts:
+            counts[key] += 1
+    return counts
+
+
+def withhold_posture(field: dict, partial: bool) -> dict:
+    """A ``risk_scale.posture_field`` with its grade, words and band withheld when a scanner did not finish: the score
+    stays, the grade reads "—" as in the PDF and the results page (review 6063929550 of #498, R5-M2)."""
+    p = field.get("risk_posture")
+    if not partial or not isinstance(p, dict):
+        return field
+    return {**field, "risk_posture": {**p, "grade": GRADE_WITHHELD, "label": WITHHELD_LABEL, "band": BAND_WITHHELD}}
+
+
+def ai_bom_posture_field(scan: Any) -> dict:
+    """``risk_posture`` / ``risk_posture_status`` of one AI BOM scan row (the list row): the engine's posture over its
+    rows by impact; no score unless it succeeded; grade withheld when partial (Rule P: the results card, the
+    "Risk by Component" headline and the PDF read the same number)."""
+    from backend.utilities.dashboard import risk_scale
+
+    data = getattr(scan, "scan_data", None)
+    rows = data.get("results") if isinstance(data, dict) else None
+    field = risk_scale.posture_field(impact_counts(rows), judged=scan_succeeded(scan))
+    return withhold_posture(field, partial_ai_bom_scan(scan))
+
+__all__ = ["ai_bom_posture_field", "current_scores", "impact_counts", "withhold_posture", "engine_posture", "is_partial", "partial_ai_bom_scan", "posture_risk",
            "scan_completeness", "scan_data_partial", "scan_succeeded", "scanners_not_finished"]

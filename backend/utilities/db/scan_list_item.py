@@ -496,7 +496,7 @@ def return_ai_bom_list_item(scan : Scan) -> dict:
     total_critical , total_high , total_medium , total_low , average_risk_score  = 0,0,0,0,0
     total_high_risk_assets , total_models = 0, 0
     model_keys: set = set()
-    from backend.utilities.pdf.aibom_posture import scan_succeeded
+    from backend.utilities.pdf.aibom_posture import ai_bom_posture_field, scan_succeeded
 
     # the status is read as the dashboards read it (review 6065595627 of #498, m5)
     if scan.scan_data and scan.scan_data != {} and "results" in scan.scan_data and scan_succeeded(scan):
@@ -561,6 +561,9 @@ def return_ai_bom_list_item(scan : Scan) -> dict:
         "scan_binaries": scan.scan_metadata.get("scan_binaries", False) if scan.scan_metadata else False,
         # a scanner did not finish: the list marks the scan partial (review 6063929550 of #498, R5-M2)
         "completeness": _ai_bom_completeness(scan),
+        # the one 0-100 risk score, as the results card, its "Risk by Component" headline and its PDF (Rule P); the
+        # 0-10 average above stays for older clients
+        **ai_bom_posture_field(scan),
     }
 
 

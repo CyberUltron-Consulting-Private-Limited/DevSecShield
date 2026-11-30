@@ -1447,7 +1447,6 @@ def generate_scan_dashboard(
 
             # Average risk score: the app's one 0-10 scale (risk_scale), the same number the AI BOM PDF prints
             from backend.utilities.dashboard.risk_scale import average_risk as _average_risk
-            from backend.utilities.pdf.aibom_posture import posture_risk as _posture_risk
 
             average_risk_score = _average_risk(severity_distribution) or 0.0
 
@@ -1486,9 +1485,9 @@ def generate_scan_dashboard(
                     "average_risk_score": round(average_risk_score * 10) / 10,
                     # the one risk score (the engine's posture function, as the AI BOM PDF headline and summary),
                     # shown by the results tile instead of the 0-10 average (PR #500 takeover)
-                    **dict(zip(("risk_score", "risk_grade", "risk_label"), _posture_risk(
-                        severity_distribution["critical"], severity_distribution["high"],
-                        severity_distribution["medium"], severity_distribution["low"]))),
+                    # Rule P: the rows by impact (aibom_posture.impact_counts), the counts the list row and the PDF
+                    # score; the grade withheld for a partial scan, as on the page and in the PDF
+                    **_ai_bom_card_risk(scan, results),
                 },
                 "severity_distribution": severity_distribution,
                 "asset_type_distribution": dict(asset_type_distribution),
@@ -1505,6 +1504,19 @@ def generate_scan_dashboard(
     except Exception as e:
         console.print(f"Error in generate_scan_dashboard: {e}",style="bold red")
         raise e
+
+
+def _ai_bom_card_risk(scan, results) -> dict:
+    """The AI BOM results card's one risk score: ``risk_posture`` / ``risk_posture_status`` and the flat
+    ``risk_score`` / ``risk_grade`` / ``risk_label`` (#500), the same as its list row (``ai_bom_posture_field``)."""
+    from backend.utilities.pdf.aibom_posture import impact_counts, is_partial, withhold_posture
+
+    data = getattr(scan, "scan_data", None) if scan is not None else None
+    bom = data.get("ai_bom_json") if isinstance(data, dict) else None
+    scores = data.get("ai_bom_scores") if isinstance(data, dict) else None
+    field = withhold_posture(_risk_posture(impact_counts(results), judged=_succeeded(scan)), is_partial(scores, bom))
+    p = field.get("risk_posture") or {}
+    return {**field, "risk_score": p.get("score"), "risk_grade": p.get("grade"), "risk_label": p.get("label")}
 
 
 def _risk_posture(impact_counts, *, judged: bool = True, incomplete: bool = False, unverified=None) -> dict:

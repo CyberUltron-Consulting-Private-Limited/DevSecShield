@@ -1953,6 +1953,13 @@ def _ai_bom_results(scan: Scan) -> list:
     return scan.scan_data.get("results", []) or []
 
 
+def _ai_bom_team_posture(scans: list[Scan]) -> dict:
+    from backend.utilities.pdf.aibom_posture import partial_ai_bom_scan, withhold_posture
+
+    current = risk_rollup.latest_successful("ai_bom", scans)
+    return withhold_posture(risk_rollup.team_posture("ai_bom", scans), any(partial_ai_bom_scan(s) for s in current))
+
+
 def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
     """Aggregate AI-BOM dashboard data across all scans for the scan-list page."""
     from backend.utilities.pdf.aibom_posture import partial_ai_bom_scan, scan_succeeded
@@ -2146,6 +2153,9 @@ def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
             "governance_readiness_score": governance_readiness_score,
             "average_risk_score": round(average_risk_score * 10) / 10,
             "partial_scans": len(partial_scan_ids),
+            # the one 0-100 risk score over the latest successful scan of each target, as every product's tile;
+            # grade withheld when one of those scans is partial (Rule P: the rows and the PDF withhold it too)
+            **_ai_bom_team_posture(scans),
         },
         "partial_scan_ids": partial_scan_ids,
         "remediation_metrics": remediation_metrics,

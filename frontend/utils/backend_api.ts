@@ -2814,6 +2814,10 @@ export interface AiBomScanDashboardData {
     average_risk_score: number
     /** scans a scanner did not finish (review 6063929550 of #498, R5-M2); absent: older backend */
     partial_scans?: number
+    /** the one 0-100 risk score (the list tile: latest successful scan per target; the results card: this scan) */
+    risk_posture?: RiskPosture | null
+    /** the team tile only: what it counted (backend risk_rollup.team_posture) */
+    risk_posture_scope?: { targets?: number | null; scan_ids?: number[] | null; names?: string[] | null } | null
     /** the one risk score (posture, 0-100) the PDF prints, its grade and words; older backends omit it */
     risk_score?: number | null
     risk_grade?: string | null
@@ -2875,6 +2879,9 @@ export interface AIBOMConversation {
   ai_bom_file_used: boolean | null
   /** "partial" when a scanner did not finish (review 6063929550 of #498, R5-M2); null for an unfinished scan */
   completeness?: "partial" | "complete" | null
+  /** the one 0-100 risk score (backend aibom_posture.ai_bom_posture_field): grade "—" for a partial scan; older backends omit it */
+  risk_posture?: RiskPosture | null
+  risk_posture_status?: string | null
   /** Progress payload from worker; often `{ current: number }`, not a display string. */
   info: ScanInfoField | string | null
   risk_data: {
