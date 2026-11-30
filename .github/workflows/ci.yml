@@ -345,7 +345,8 @@ jobs:
         python -m pytest tests -q -p no:cacheprovider
         -o addopts="" --durations=15 --junitxml="$GITHUB_WORKSPACE/test-reports/backend-junit.xml"
       artifact-paths: test-reports/
-      timeout-minutes: 35
+      # GitHub-hosted runners are slower than dss-vm (2–4 vCPU vs 24); 35m timed out mid-suite.
+      timeout-minutes: 90
 
   aibom:
     name: aibom
