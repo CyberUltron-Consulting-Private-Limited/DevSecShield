@@ -7,6 +7,7 @@ import { toast } from "@/utils/toast";
 import { readBlobErrorDetail, saveBlob } from "@/utils/download";
 import { toQuery, type ReportOptions, type ReportScanType } from "@/utils/reportOptions";
 import { checkLogoFile } from "@/utils/teamBranding";
+import type { RiskPosture } from "@/utils/riskPosture";
 
 
 // -------------------------------------------------------------- Start scan payload types (matches backend schemas) --------------------------------------------------------------
@@ -14,6 +15,17 @@ import { checkLogoFile } from "@/utils/teamBranding";
 export type RepoMode = "github" | "gitlab" | "bitbucket";
 export type Mode = RepoMode | "unknown";
 export type SastAppLang = "python" | "javascript" | "java" | "php" | "c" | "ruby" | "rust" | "swift" | "csharp" | "kotlin";
+
+/** #505's ``risk_unverified`` on a CBOM scan: settings no crypto call is proven to read, kept out of the confirmed
+ * score; ``worst_case`` (confirmed and unconfirmed together) is what the risk filter and sort read. */
+export interface RiskUnverified {
+  /** what is unverified: "unconfirmed_setting" on a CBOM code scan (the contract #505 reads) */
+  kind?: string
+  count: number
+  worst: string | null
+  note: string
+  worst_case: { score: number; grade: string; label: string; band: string }
+}
 
 export interface GithubContextSchema {
   mode: "github";
@@ -127,6 +139,10 @@ export interface SastConversation {
     app_lang?: string | null
     /** Weighted sum (critical*4 + high*3 + medium*2 + low*1); use with risk_data for 0–10 score */
     risk_score?: number | null
+    /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+    risk_posture?: RiskPosture | null
+    /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+    risk_posture_status?: string | null
     code_coverage?: number | null
     /** github, gitlab, bitbucket, zip_file */
     scan_type?: string | null
@@ -152,6 +168,10 @@ export interface TopRepoByRiskItem {
     zip_file_used: boolean
     issues: number
     risk_score: number
+    /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+    risk_posture?: RiskPosture | null
+    /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+    risk_posture_status?: string | null
     trend: string
     language: string
 }
@@ -165,6 +185,10 @@ export interface ScanListDashboardData {
     /** Pre-computed by backend when available */
     risk_totals?: { severity: string; count: number }[]
     average_risk_score?: number
+    /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+    risk_posture?: RiskPosture | null
+    /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+    risk_posture_status?: string | null
     total_issues?: number
     critical_count?: number
     owasp_by_category?: { category: string; count: number }[]
@@ -251,6 +275,10 @@ export interface SastDashboardData {
   remediation_metrics?: SastRemediationMetrics;
   policy_violations?: Record<string, number>;
   risk_scores_per_finding?: Record<string, number>;
+  /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+  risk_posture?: RiskPosture | null;
+  /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+  risk_posture_status?: string | null;
 }
 
 /** SAST scan metadata from backend get_scan_metadata (SAST branch) */
@@ -353,6 +381,10 @@ export interface SbomScanDashboardData {
     total_license_risks: number
     total_high_risk_licenses: number
     average_risk_score: number | null
+    /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+    risk_posture?: RiskPosture | null
+    /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+    risk_posture_status?: string | null
     total_reachable_issues: number
     /** matches on a version guessed from a manifest range: listed, not counted (review 6028132826 M2) */
     total_unverified_version_findings?: number
@@ -385,6 +417,10 @@ export interface SbomScanDashboardData {
 
 /** IAC single-scan dashboard from backend generate_scan_dashboard (scan.py IAC branch) */
 export interface IACScanDashboardData {
+  /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+  risk_posture?: RiskPosture | null
+  /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+  risk_posture_status?: string | null
   risk_metrics?: Record<string, number>
   owasp_top_10_metrics?: Record<string, number>
   compliance_controls_metrics?: Record<string, number>
@@ -583,6 +619,10 @@ export {
 export interface LLMCardData {
     total_scans: number
     average_risk_score: number
+    /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+    risk_posture?: RiskPosture | null
+    /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+    risk_posture_status?: string | null
     total_critical_vulnerabilities: number
     total_vulnerabilities: number
     owasp_compliance_score: number
@@ -632,6 +672,10 @@ export interface LLMScanListItem {
     info?: ScanInfoField | null
     risk_data?: ScanRiskData | null
     average_risk_score?: number | null
+    /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+    risk_posture?: RiskPosture | null
+    /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+    risk_posture_status?: string | null
     model_type?: string | null
     model_name?: string | null
     attack_iterations?: number | null
@@ -848,6 +892,10 @@ export interface MCPDashboardData {
     /** Summary cards */
     card_data?: {
         overall_risk_score?: number
+        /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+        risk_posture?: RiskPosture | null
+        /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+        risk_posture_status?: string | null
         total_findings?: number
         exploitability_index?: number
         attack_surface?: number
@@ -895,6 +943,10 @@ export interface LLMDashboardData {
         total_vulnerabilities_found: number
         pass_rate: number
         risk_score: number
+        /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+        risk_posture?: RiskPosture | null
+        /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+        risk_posture_status?: string | null
         scan_duration: number
         policy_violations: number
     }
@@ -966,6 +1018,10 @@ const getMCPConversationMessages = async ({ queryKey }: { queryKey: ['mcp-conver
 }
 
 export interface MCPConversation {
+    /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+    risk_posture?: RiskPosture | null
+    /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+    risk_posture_status?: string | null
     id: number
     title: string
     created_at: string
@@ -985,6 +1041,10 @@ export interface MCPConversation {
 
 /** MCP list dashboard card_data from backend generate_mcp_dashboard_data */
 export interface MCPListCardData {
+    /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+    risk_posture?: RiskPosture | null
+    /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+    risk_posture_status?: string | null
     total_scans: number
     total_critical_issues: number
     average_risk_score: number
@@ -997,6 +1057,8 @@ export interface MCPListDashboardData {
     card_data: MCPListCardData
     scan_status_distribution: { not_started: number; started: number; success: number; failure: number }
     risk_score_trend: Record<string, number>
+    /** per server, the one 0-100 risk score (absent: older backend) */
+    risk_posture_trend?: Record<string, number>
     risks_over_time: Record<string, { critical: number; high: number; medium: number; low: number }>
     severity_distribution: { critical: number; high: number; medium: number; low: number }
     environment_risk_analysis: { development: number; production: number; staging: number }
@@ -1526,6 +1588,10 @@ export {
 
 /** List item from GET /{team_id}/iac/scans (same shape as SAST list) */
 export interface IACConversation {
+    /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+    risk_posture?: RiskPosture | null
+    /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+    risk_posture_status?: string | null
     id: number
     title: string
     created_at: string
@@ -1549,6 +1615,10 @@ export interface IACConversation {
 
 /** IAC list dashboard card_data from backend generate_iac_dashboard_data */
 export interface IACListCardData {
+    /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+    risk_posture?: RiskPosture | null
+    /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+    risk_posture_status?: string | null
     total_scans: number
     total_issues: number
     total_critical_issues: number
@@ -1745,6 +1815,10 @@ export interface SCASBOMConversation {
     zip_file_used?: boolean | null
     branch?: string | null
     average_risk_score?: number | null
+    /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+    risk_posture?: RiskPosture | null
+    /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+    risk_posture_status?: string | null
 }
 
 /** Card counts returned by list SBOM/SCA scans (same shape as SastListCardData) */
@@ -1790,6 +1864,10 @@ export interface SBOMSCADashboardData {
         total_license_risks: number
         total_high_risk_licenses: number
         average_risk_score: number | null
+        /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+        risk_posture?: RiskPosture | null
+        /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+        risk_posture_status?: string | null
         total_reachable_issues: number
         total_unverified_version_findings?: number
     }
@@ -2085,6 +2163,12 @@ export {
 /** CBOM finding from backend get_findings_for_scan_type (cbom branch) */
 export interface CbomFinding {
   id: string
+  /** "test": found in test, fixture or example code; the engine lowered it to Low and the table labels it "test code" */
+  code_context?: string | null
+  /** "unconfirmed": a settings value no crypto call is proven to read (Low, not scored); labelled in the table */
+  config_status?: string | null
+  /** where the setting is read by a crypto call (``path:line``), when proven */
+  config_read_at?: string | null
   /** CycloneDX inventory bom-ref (charts → finding join); absent on legacy rows */
   bom_ref?: string | null
   title: string
@@ -2100,6 +2184,8 @@ export interface CbomFinding {
   crypto_strength?: string | null
   key_size?: number | null
   quantum_safe?: boolean | null
+  /** false with quantum_safe false and a weak strength: broken today (MD5), not quantum-vulnerable */
+  quantum_vulnerable?: boolean | null
   location?: string | null
   snippet?: string | null
   remediation?: RemediationData | null
@@ -2137,6 +2223,9 @@ export interface CbomScanMetadata {
   cbom_distributions?: Record<string, unknown> | null
   cbom_compliance?: Record<string, unknown> | null
   cbom_scores?: Record<string, unknown> | null
+  /** algorithm names the engine read as mentions, not uses (capped list) and their total (PR #500 review 6061095673) */
+  config_evidence?: Array<Record<string, unknown>> | null
+  config_evidence_total?: number | null
   // Normalized crypto dependency graph (nodes + edges), the peer of the AIBOM
   // lane's ai_bom_graph (I1). Pre-joined so the results-page dependency-graph
   // (F1) never re-walks the CycloneDX dependsOn/cryptoRefArray structure.
@@ -2199,6 +2288,16 @@ export interface CbomScanDashboardData {
     /** a Sources run's posture readiness_basis.status (absent on code scans) */
     quantum_readiness_status?: CbomReadinessBasis["status"]
     average_risk_score: number
+    /** the D3 risk score (0-100), its grade and words: the engine's posture function, as the PDF headline */
+    risk_score?: number | null
+    risk_grade?: string | null
+    risk_label?: string | null
+    /** "not_scored" for a scan or run that did not succeed: no score, shown "—" (as #505's risk_posture_status) */
+    risk_posture_status?: string | null
+    /** #505's unverified note and worst case (unconfirmed settings; re-review 6066152368) */
+    risk_unverified?: RiskUnverified | null
+    /** why the status is "not_assessed" (nothing to judge: the Board Report's rule, #505) */
+    risk_not_assessed_reason?: string | null
   }
   remediation_metrics: {
     mean_time_to_remediate: [number, number, number]
@@ -2224,6 +2323,8 @@ export interface CbomScanDashboardData {
     algorithm_type: string
     crypto_strength: string
     quantum_safe: boolean
+    /** the engine's quantum verdict; false with quantum_safe false is "Broken today" (absent on older responses) */
+    quantum_vulnerable?: boolean | null
     impact: string
   }>
 }
@@ -2237,6 +2338,16 @@ export interface CBOMConversation {
   last_updated: string
   estimated_credits: number | null
   average_risk_score: number | null
+  /** the one D3 risk score (posture, 0-100) with its grade and words; older backends omit it */
+  risk_score?: number | null
+  risk_grade?: string | null
+  risk_label?: string | null
+  /** "not_scored" for a scan that did not succeed: no score, shown "—" */
+  risk_posture_status?: string | null
+  /** #505's unverified note and worst case (unconfirmed settings; re-review 6066152368) */
+  risk_unverified?: RiskUnverified | null
+  /** why the status is "not_assessed" (nothing to judge: the Board Report's rule, #505) */
+  risk_not_assessed_reason?: string | null
   branch: string | null
   repo_url: string | null
   owner_user_email: string | null
@@ -2290,6 +2401,8 @@ export interface CBOMDashboardData {
     algorithm_type: string
     crypto_strength: string
     quantum_safe: boolean
+    /** the engine's quantum verdict; false with quantum_safe false is "Broken today" (absent on older responses) */
+    quantum_vulnerable?: boolean | null
     impact: string
     /** where the row came from: a code scan or a CBOM Sources run (absent on older responses) */
     origin?: CbomResultOrigin | null
@@ -2306,6 +2419,18 @@ export interface CBOMDashboardData {
     /** false: no asset has a quantum verdict; quantum_readiness_score is then a 0 placeholder (show "n/a") */
     quantum_readiness_judged?: boolean
     average_risk_score: number
+    /** the one risk score (posture, 0-100) over the team's findings, its grade and words; older backends omit it */
+    risk_score?: number | null
+    risk_grade?: string | null
+    risk_label?: string | null
+    /** "not_scored" for a scan or run that did not succeed: no score, shown "—" (as #505's risk_posture_status) */
+    risk_posture_status?: string | null
+    /** #505's unverified note and worst case (unconfirmed settings; re-review 6066152368) */
+    risk_unverified?: RiskUnverified | null
+    /** why the status is "not_assessed" (nothing to judge: the Board Report's rule, #505) */
+    risk_not_assessed_reason?: string | null
+    /** what the tile counted: the latest successful scan per repository and branch and each source's latest collection */
+    risk_posture_scope?: { basis?: string; targets?: number | null; scan_ids?: number[] | null; names?: string[] | null } | null
   }
 }
 
@@ -2343,6 +2468,16 @@ export interface RunListRow {
     total_quantum_vulnerable: number
   } | null
   average_risk_score: number | null
+  /** the one D3 risk score (posture, 0-100) with its grade and words; older backends omit it */
+  risk_score?: number | null
+  risk_grade?: string | null
+  risk_label?: string | null
+  /** "not_scored" for a run that has not finished, failed or was cancelled: no score, shown "—"; "incomplete" for a
+   * partial run */
+  risk_posture_status?: string | null
+  risk_unverified?: RiskUnverified | null
+  /** why the status is "not_assessed" (nothing to judge: the Board Report's rule, #505) */
+  risk_not_assessed_reason?: string | null
   sources: { id: number; name: string; kind: string }[]
   repo_url: null
   branch: null
@@ -2679,6 +2814,16 @@ export interface AiBomScanDashboardData {
     average_risk_score: number
     /** scans a scanner did not finish (review 6063929550 of #498, R5-M2); absent: older backend */
     partial_scans?: number
+    /** the one risk score (posture, 0-100) the PDF prints, its grade and words; older backends omit it */
+    risk_score?: number | null
+    risk_grade?: string | null
+    risk_label?: string | null
+    /** "not_scored" for a scan or run that did not succeed: no score, shown "—" (as #505's risk_posture_status) */
+    risk_posture_status?: string | null
+    /** #505's unverified note and worst case (unconfirmed settings; re-review 6066152368) */
+    risk_unverified?: RiskUnverified | null
+    /** why the status is "not_assessed" (nothing to judge: the Board Report's rule, #505) */
+    risk_not_assessed_reason?: string | null
   }
   /** ids of the partial scans counted in card_data.partial_scans */
   partial_scan_ids?: number[]
@@ -3445,6 +3590,10 @@ export interface DASTListItem {
     risk_data: { total_critical: number; total_high: number; total_medium: number; total_low: number }
     target_url: string | null
     average_risk_score: number
+    /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+    risk_posture?: RiskPosture | null
+    /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+    risk_posture_status?: string | null
     urls_scanned: number
     coverage_percentage: number
 }
@@ -3458,6 +3607,10 @@ export interface DASTListDashboardData {
         total_medium_issues: number
         total_low_issues: number
         average_risk_score: number
+        /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+        risk_posture?: RiskPosture | null
+        /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+        risk_posture_status?: string | null
     }
     severity_distribution: { critical: number; high: number; medium: number; low: number }
     issues_over_time: Record<string, { critical: number; high: number; medium: number; low: number }>
@@ -3481,6 +3634,10 @@ export interface DASTSingleScanDashboard {
         total_medium_issues: number
         total_low_issues: number
         average_risk_score: number
+        /** the one 0-100 risk score, grade and words (backend risk_scale.posture; utils/riskPosture.ts); absent: older backend */
+        risk_posture?: RiskPosture | null
+        /** "incomplete": finished but not enough to score (shown "incomplete", never A); absent: older backend */
+        risk_posture_status?: string | null
         urls_scanned: number
         coverage_percentage: number
     }

@@ -279,6 +279,19 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan, regulatory_profile: dic
                 cbom_compliance = scan.scan_data["cbom_compliance"]
             if "cbom_scores" in scan.scan_data:
                 cbom_scores = scan.scan_data["cbom_scores"]
+            if isinstance(cbom_scores, dict) and isinstance(scan.scan_data.get("results"), list):
+                # one D3 risk score (Q2-01, Rule P): a scan stored before the engine wrote the posture score carries
+                # the old flag-weight number; the API serves the engine's posture function over the scan's findings,
+                # the number the PDF and the results page show (equal to what the engine stores today)
+                from backend.utilities.cbom_sources.cbom_metrics import summarize_code_rows
+
+                risk = summarize_code_rows(scan.scan_data["results"]).risk
+                cbom_scores = {**(cbom_scores if isinstance(cbom_scores, dict) else {}),
+                               "risk_normalized": float(risk["risk_score"]), "risk_band": risk["risk_band"],
+                               "risk_grade": risk["risk_grade"], "risk_label": risk["risk_label"],
+                               "severity_counts": risk["severity_counts"], "risk_scale": "posture",
+                               "risk_posture_status": risk["risk_posture_status"],
+                               "risk_unverified": risk["risk_unverified"]}
             if "cbom_graph" in scan.scan_data:
                 cbom_graph = scan.scan_data["cbom_graph"]
             if "cbom_graph_compact" in scan.scan_data:
@@ -351,6 +364,13 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan, regulatory_profile: dic
             "cbom_distributions": cbom_distributions,
             "cbom_compliance": cbom_compliance,
             "cbom_scores": cbom_scores,
+            # what the engine read as a mention, not a use (a label, a comparison, an Enum member): listed under
+            # "Configuration mentions (not counted)" on the results page and in the PDF appendix (capped list + total)
+            "config_evidence": (scan.scan_data.get("config_evidence")
+                                if isinstance(scan.scan_data, dict) else None) or [],
+            "config_evidence_total": int((scan.scan_data.get("config_evidence_total") or 0)
+                                         if isinstance(scan.scan_data, dict) else 0)
+            or len((scan.scan_data.get("config_evidence") if isinstance(scan.scan_data, dict) else None) or []),
             "cbom_graph": cbom_graph,
             "cbom_graph_compact": cbom_graph_compact,
             "cbom_graph_expanded": cbom_graph_expanded,
@@ -423,14 +443,17 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan, regulatory_profile: dic
                 except Exception:
                     pass
             if "ai_bom_scores" in scan.scan_data:
-                # the headline from the stored severity counts through the engine's posture function, so a scan stored
-                # before a posture change reads on the page as in the PDF and the API (Rule P; review 6037909737 of
-                # #498, M5)
+                # the ONE read-time recompute of the headline (Rule P): the stored severity counts (else, on a scan
+                # stored before they were kept, its rows by impact) through the engine's posture function, so a scan
+                # stored before a posture change reads on the page what its card, list row and PDF say (review
+                # 6037909737 of #498, M5; review 6065663183 of #505, 3). ``risk_scale.ai_bom_scores_now`` is this
+                # same function.
                 from backend.utilities.pdf.aibom_posture import current_scores
 
                 # a partial scan, by its scores or its BOM's metadata, has grade and band withheld (review 6063929550 of
                 # #498, R5-M2)
-                ai_bom_scores = current_scores(scan.scan_data["ai_bom_scores"], ai_bom_json)
+                ai_bom_scores = current_scores(scan.scan_data["ai_bom_scores"], ai_bom_json,
+                                               scan.scan_data.get("results"))
 
         # the frameworks that bind the team (the PDF and the evidence pack show the same; review 6037909737 of #498, M3)
         from backend.utilities.compliance.aibom_applicability import page_view

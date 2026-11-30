@@ -51,21 +51,36 @@ def posture_risk(critical: int, high: int, medium: int, low: int) -> Tuple[int, 
     return int(score), str(grade), str(label)
 
 
-def current_scores(scores: Any, bom: Any = None) -> Any:
-    """A stored AI BOM ``ai_bom_scores`` with its headline recomputed from its own ``severity_counts`` by the engine's
-    posture function: a scan stored before a posture change shows on the page what the PDF and the API compute now
-    (Rule P; review 6037909737 of #498, M5). Anything without four severity counts keeps its stored headline.
+def current_scores(scores: Any, bom: Any = None, rows: Any = None) -> Any:
+    """A stored AI BOM ``ai_bom_scores`` with its headline (``risk_normalized``, ``risk_grade``, ``risk_band``,
+    ``risk_label``) recomputed by the engine's posture function: a scan stored before a posture change shows on the
+    page what the PDF and the API compute now (Rule P; review 6037909737 of #498, M5). The ONE read-time recompute:
+    ``risk_scale.ai_bom_scores_now`` (#505) is this function.
+
+    The counts are the stored ``severity_counts`` (what the engine scored); without them, when the scan's ``rows`` are
+    given, those rows counted by impact (what the headline and the PDF count; review 6065663183 of #505, 3), written
+    back as ``severity_counts``. Neither: the stored headline stands. ``by_component`` stays as stored.
 
     A partial scan (the scores say so, or the stored BOM's metadata does) has its grade AND band withheld, so no
     surface reads "LOW" for a scan that did not finish (review 6063929550 of #498, R5-M2)."""
     if not isinstance(scores, dict):
         return scores
     out = dict(scores)
-    counts = scores.get("severity_counts")
     keys = ("critical", "high", "medium", "low")
-    if isinstance(counts, dict) and all(isinstance(counts.get(k), (int, float)) for k in keys):
+    stored = scores.get("severity_counts")
+    counts: dict | None = None
+    if isinstance(stored, dict) and all(isinstance(stored.get(k), (int, float)) for k in keys):
+        counts = {k: int(stored[k]) for k in keys}
+    elif isinstance(rows, list):
+        counts = dict.fromkeys(keys, 0)
+        for row in rows:
+            key = str(row.get("impact") or "").strip().lower() if isinstance(row, dict) else ""
+            if key in counts:
+                counts[key] += 1
+        out["severity_counts"] = counts
+    if counts is not None:
         module = engine_posture()
-        score = module.posture_score(*(int(counts[k]) for k in keys))
+        score = module.posture_score(*(counts[k] for k in keys))
         grade, band = module.posture_grade(score)
         out.update(risk_normalized=float(score), risk_grade=grade, risk_band=band,
                    risk_label=module.posture_label(band))

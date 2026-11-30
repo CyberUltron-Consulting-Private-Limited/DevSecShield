@@ -6,24 +6,23 @@ instead of keeping a copy of the table: the engine's ``risk_band`` (shown by the
 dashboard) and the PDF's grade say the same word for the same score (review of
 #487 m2).
 
-score = min(100, 4 x (10 critical + 5 high + 2 medium + 1 low)), kept inside the
-band of the worst severity present:
+score = min(100, 4 x (10 critical + 5 high + 2 medium + 1 low)), then bounded by
+the worst severity present. ONE band table (ruling on #505 / #498, review
+6108374811), so a grade always names the worst severity found:
 
-    worst severity   score range   grades
-    critical         70 - 100      F
-    high             50 - 69       D
-    medium           15 - 49       B, C
-    low               0 - 14       A
-    nothing           0            A
+    worst severity   score      grade
+    critical         70 to 100  F
+    high             50 to 69   D
+    medium           15 to 49   B, C
+    low               0 to 14   A
+    none              0         A
 
-so grade A means exactly "the worst finding is Low" (review 6037909737 of #498, m2:
-one medium scored 8, an A). Without the caps 32 low and 10 medium inventory rows
-scored 100 / F "Critical risk" with zero critical or high findings (audit-C G-D5-4).
-Low only was capped at 29 (B, "Moderate risk") until staging QA round 2: every
-unflagged inventory item counts as Low, so a repository with no finding read
-"29 / B Moderate risk" (SmarterRouter). Any critical is at least 70 (F) and any high
-at least 50 (D): the worst-severity rating (review 6064315680 of #505; one table for
-both PRs, review 6108374811).
+The caps: without them 32 low and 10 medium inventory rows scored 100 / F
+"Critical risk" with zero critical or high findings (audit-C G-D5-4). The floors
+(the worst-severity rating SonarQube uses, review 6064315680 of #505): one
+Critical scored 40 / C and fell into the "Medium" filter; one Medium scored
+8 / A "Low risk" and eight Lows 29 / B "Moderate risk", against the lists'
+filter labels "Medium (B-C, 15-49)" and "Low (A, <15)".
 """
 
 from __future__ import annotations
@@ -44,17 +43,26 @@ POSTURE_GRADES = (
 
 
 def posture_score(critical: int, high: int, medium: int, low: int) -> int:
-    """0-100 risk score from severity counts, inside the worst severity's band."""
+    """0-100 risk score from severity counts, bounded by the worst severity: at
+    most its cap, at least its floor."""
     counts = {"critical": critical, "high": high, "medium": medium, "low": low}
-    weighted = sum(POSTURE_WEIGHTS[k] * max(0, int(n or 0)) for k, n in counts.items())
-    score = min(100, weighted * POSTURE_MULTIPLIER)
+    score = min(100, posture_weighted(critical, high, medium, low) * POSTURE_MULTIPLIER)
     cap = next((c for sev, c in POSTURE_CAPS if int(counts[sev] or 0) > 0), 0)
-    floor = next((f for sev, f in POSTURE_FLOORS if int(counts[sev] or 0) > 0), 0)
-    return max(floor, min(score, cap))
+    worst = next((sev for sev, _ in POSTURE_CAPS if int(counts[sev] or 0) > 0), None)
+    floor = dict(POSTURE_FLOORS).get(worst or "", 0)
+    return max(min(score, cap), floor)
+
+
+def posture_weighted(critical: int, high: int, medium: int, low: int) -> int:
+    """The uncapped weighted sum (10 critical + 5 high + 2 medium + 1 low): the
+    lists' second sort key, so four highs and a thousand (both 69 / D) still
+    sort apart."""
+    counts = {"critical": critical, "high": high, "medium": medium, "low": low}
+    return sum(POSTURE_WEIGHTS[k] * max(0, int(n or 0)) for k, n in counts.items())
 
 
 def posture_grade(score: float) -> tuple[str, str]:
-    """``(grade, band)`` of a 0-100 score: ``("B", "moderate")`` for 15 to 29."""
+    """``(grade, band)`` of a 0-100 score: ``("B", "moderate")`` for 29."""
     return next(
         (g, band) for floor, g, band in POSTURE_GRADES if score >= floor or floor == 0
     )
@@ -68,8 +76,8 @@ def posture_label(band: str) -> str:
 def posture_risk(
     critical: int, high: int, medium: int, low: int
 ) -> tuple[int, str, str]:
-    """``(score, grade, label)`` from severity counts: ``(14, "A", "Low risk")`` for
-    seven lows, ``(15, "B", "Moderate risk")`` for one medium."""
+    """``(score, grade, label)`` from severity counts: ``(14, "A", "Low risk")``
+    for seven lows."""
     score = posture_score(critical, high, medium, low)
     grade, band = posture_grade(score)
     return score, grade, posture_label(band)
@@ -85,4 +93,5 @@ __all__ = [
     "posture_label",
     "posture_risk",
     "posture_score",
+    "posture_weighted",
 ]

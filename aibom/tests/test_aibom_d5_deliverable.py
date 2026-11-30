@@ -234,10 +234,12 @@ def test_risk_score_is_bounded_by_the_findings(run: dict) -> None:
             (0, 0, 10, 32),
             49,
         ),  # SmarterRouter on staging: 100 / F with zero critical or high
-        ((0, 0, 0, 500), 14),  # low only: grade A since staging QA round 2
+        # Low only: A, never "Moderate" (the one band table, review 6108374811 of #505)
+        ((0, 0, 0, 500), 14),
+        ((0, 0, 1, 0), 49),  # one Medium: 15 / B by the floor, was 8 / A
         ((0, 3, 50, 0), 69),
-        # one critical scores 40 raw; the critical band starts at 70, the high
-        # band at 50 (one table with #505, review 6108374811)
+        # one critical scores 40 raw; the critical band starts at 70 (F), the high
+        # band at 50 (D): Critical >= 70, High >= 50 (review 6064315680 of #505)
         ((1, 0, 0, 0), 100),
         ((0, 1, 0, 0), 69),
         ((0, 0, 0, 0), 0),
@@ -250,6 +252,26 @@ def test_posture_score_never_exceeds_the_worst_severity(
     raw = min(100, 4 * (10 * counts[0] + 5 * counts[1] + 2 * counts[2] + counts[3]))
     assert floor <= posture_score(*counts) <= cap
     assert posture_score(*counts) == max(floor, min(cap, raw))
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected"),
+    [
+        ((1, 0, 0, 0), 70),  # one Critical: F, was 40 / C
+        ((0, 1, 0, 0), 50),  # one High: D, was 20 / B
+        ((0, 2, 0, 0), 50),  # was 40 / C
+        ((0, 3, 0, 0), 60),  # above the floor: unchanged
+        ((1, 0, 0, 15), 100),
+        ((0, 0, 4, 0), 32),  # above the Medium floor: unchanged
+        ((0, 0, 1, 0), 15),  # one Medium: B, was 8 / A (filed under "Low")
+        ((0, 0, 1, 3), 20),
+        ((0, 0, 0, 3), 12),
+        ((0, 0, 0, 7), 14),  # Low only: A, was 28 / B (filed under "Medium")
+        ((0, 0, 0, 8), 14),
+    ],
+)
+def test_the_worst_severity_sets_a_floor(counts: tuple, expected: int) -> None:
+    assert posture_score(*counts) == expected
 
 
 # --------------------------------------------------------------------------- identity
