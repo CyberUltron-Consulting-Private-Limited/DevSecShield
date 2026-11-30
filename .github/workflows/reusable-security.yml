@@ -153,7 +153,7 @@ env:
 jobs:
   scanners:
     name: scanners (semgrep, osv, trivy, checkov, hadolint, shellcheck, actionlint)
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'dss-vm' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
       contents: read
@@ -686,7 +686,7 @@ jobs:
     name: upload SARIF to code scanning
     if: ${{ inputs.upload-sarif && !cancelled() }}
     needs: [scanners]
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'dss-vm' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
