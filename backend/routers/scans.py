@@ -126,7 +126,17 @@ async def list_scans(
                 from backend.utilities.cbom_sources.collections_view import load_sources_result
 
                 sources = load_sources_result(session, team_id)
-            dashboard_data = generate_dashboard_data_for_scan_list(scans=scans,scan_type=type, sources=sources)  # ✅ done for sast , iac , sbom_sca , mcp , llm
+            extra = {}
+            if type == "cbom":  # the population reconciliation reads the register summary (SOW audit A-09, QA2 M4)
+                from backend.utilities.cbom_sources import risk_register as REG
+
+                extra = {"team_id": team_id}
+                try:
+                    extra["register_summary"] = REG.summary(session, team_id,
+                                                            datetime.now(timezone.utc).replace(tzinfo=None))
+                except Exception as exc:  # noqa: BLE001  # the block then says the register was not loaded; the cards stand
+                    console.print(f"CBOM register summary not read: {exc.__class__.__name__}", style="bold red")
+            dashboard_data = generate_dashboard_data_for_scan_list(scans=scans,scan_type=type, sources=sources, **extra)  # ✅ done for sast , iac , sbom_sca , mcp , llm
             body = {
                 "scans_list_data": scans_list_data,
                 "dashboard_data": dashboard_data, #dashboard data will look different for different scan types
@@ -937,6 +947,16 @@ def _build_scan_report(engine, team_id: int, type: str, scan_id: int, options) -
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Scan data not found for specified team and scan id")
         raw = scan.scan_data
         scan_data = prepare_pdf_export_payload(type, raw)
+        if type == "sbom_sca" and isinstance(scan_data, dict):
+            # the PDF's SBOM pages read the document /bom serves: same builder, same subject (review 6028132826 m1)
+            # and the routes' own builder (served_bom, review 6032108510 M-3): the SHA-256 printed is /bom's
+            from backend.utilities.compliance import served_bom
+            from backend.utilities.compliance.certin_attest import subject_name_for
+            from backend.utilities.pdf.sbom_sca_pdf import SUBJECT_NAME_KEY
+
+            subject = subject_name_for(scan.scan_metadata)
+            scan_data = {**scan_data, SUBJECT_NAME_KEY: subject,
+                         served_bom.SCAN_IDENTITY_KEY: served_bom.pdf_identity(type, scan_id, team_id, subject)}
         started_at, completed_at = scan.created_at, scan.last_updated
 
     if type not in TYPE_SECTIONS:  # leakage, agent discovery...: "not supported" (400) before any status read

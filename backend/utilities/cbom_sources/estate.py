@@ -113,6 +113,8 @@ class EstateWrite:
     # source_ref -> (job, attempt) it pointed at before this write, None for a new source (#352: a hook that brought
     # the source up to that job compares the new job's rows with it instead of every observation's own row)
     previous: dict[str, tuple[int, int] | None] = field(default_factory=dict)
+    # staging QA2 Q1-09: stored per-source keys this write moved to the current identity (``identity_migration``)
+    identity_moves: dict[str, int] = field(default_factory=dict)
 
 
 Hook = Callable[[Session, EstateWrite], None]
@@ -451,9 +453,13 @@ def _lock_source(session: Session, sql: _Sql, team_id: int, ref: str) -> Any:
 
 # ----------------------------------------------------------------------------- the per-run write
 def record_run(session: Session, run: CbomCollectionRun, now: _dt.datetime, *,
-               loaded: Mapping[int, list[Any]] | None = None, hooks: bool = True) -> EstateWrite:
+               loaded: Mapping[int, list[Any]] | None = None, hooks: bool = True,
+               replay: bool = False) -> EstateWrite:
     """Write ``run`` into the team's estate store (see the module docstring). ``loaded``: job id -> that job
-    attempt's rows already read by the caller (drift), so they are not read twice. The caller commits."""
+    attempt's rows already read by the caller (drift), so they are not read twice. ``replay`` (``backfill``): a run
+    with nothing left to write (every source already written at this job or a newer one) runs no hooks, so a replay
+    never closes register gaps in the name of a run whose own write closed its gaps long ago (review 6030475121
+    minor B: those closures would count in the run's report). The caller commits."""
     t0 = time.perf_counter()
     team_id, run_id = run.team_id, int(run.id or 0)
     sql = _Sql(session)
@@ -474,6 +480,21 @@ def record_run(session: Session, run: CbomCollectionRun, now: _dt.datetime, *,
     write.source_refs = sorted(jobs)
     write.previous = {ref: (int(prev[0]), int(prev[1] or 1)) if prev is not None else None
                       for ref, (_job, prev) in jobs.items()}
+    # 0b. #497 reviews 6038990137 M1 / 6057627810 M1: the keys the certificate identity rule changed move IN PLACE
+    # before the store is read, driven by the stored observations' own rows (a source whose latest job failed too).
+    # The deploy migration moved every team (``identity_migration.migrate_all``) and marked it with the highest job it
+    # covered: only rows of later jobs (an older worker's write during a rolling deploy) are looked at here, one read.
+    # Review 6060766322 m1: only during that window. Once the scheduler closed it (``identity_migration.close_due``,
+    # after its last pass), no writer of the old identity is left: one primary-key read, no pass over the certificates.
+    if write.previous:
+        from backend.utilities.cbom_sources import identity_migration
+
+        since = identity_migration.pending_since(session, team_id)
+        if since is not None:
+            for k, v in identity_migration.migrate_team(session, team_id, refs=sorted(write.previous),
+                                                        since_job=since, lock=False).items():
+                if k != "sources":
+                    write.identity_moves[k] = write.identity_moves.get(k, 0) + v
     marks = {"sources": time.perf_counter()}
 
     # 1. what the run read: rows of its successful collections, keyed across sources
@@ -491,6 +512,15 @@ def record_run(session: Session, run: CbomCollectionRun, now: _dt.datetime, *,
     marks["read"] = time.perf_counter()
     keyed = _keys_for_run(team_id, seen_rows)
     alias_to_key = keyed.alias_to_key
+    # staging QA2 Q1-09: a key the current rows' spelling changed (a row first collected after #481 under its old
+    # identity); the stored rows' own keys moved before the store was read (``identity_migration``, step 0b)
+    moves = {ref: found for ref, rows in job_rows.items()
+             if (found := ID.rekeyed_observations((r for r in rows if r.asset_type != "coverage"), ref))}
+    if moves:
+        from backend.utilities.cbom_sources import identity_migration
+
+        for k, v in identity_migration.remap(session, team_id, moves).items():
+            write.identity_moves[k] = write.identity_moves.get(k, 0) + v
     seen: dict[tuple[str, str], _Seen] = {}
     for i, (row, ref) in enumerate(seen_rows):
         key, kind, basis = _key_of(keyed.keys[i])
@@ -639,7 +669,7 @@ def record_run(session: Session, run: CbomCollectionRun, now: _dt.datetime, *,
                     "not_read": sum(1 for p in write.changed.values() if p == "not_read"),
                     "removed": sum(1 for p in write.changed.values() if p == "removed"),
                     "deleted": len(write.removed_keys)}
-    if hooks:
+    if hooks and (jobs or not replay):
         _run_hooks(session, write)
     phases, last_mark = {}, t0
     for name, at in marks.items():  # where the time went (the scale budget's evidence, CB-20)
@@ -834,7 +864,7 @@ def backfill(engine, now: _dt.datetime, *, team_id: int | None = None, hooks: bo
             run = session.get(CbomCollectionRun, run_id)
             if run is None:
                 continue
-            write = record_run(session, run, now, hooks=hooks)
+            write = record_run(session, run, now, hooks=hooks, replay=True)
             session.commit()
         out["runs"] += 1
         out["sources"] += write.counts.get("sources", 0)
@@ -854,13 +884,27 @@ def backfill(engine, now: _dt.datetime, *, team_id: int | None = None, hooks: bo
 
 def repair_due(engine, now: _dt.datetime, *, teams: int = 1) -> dict[str, int]:
     """Scheduler tick: write the runs a stale team's store missed (a deferred or failed write), hooks included, from
-    its first missed run on; the oldest stale team first, ``teams`` per tick."""
+    its first missed run on; ``teams`` per tick, the team waiting longest since its mark or its last attempt first. A
+    team whose repair fails is logged and moved to the back of the queue (its ``updated_at`` is the attempt), so one
+    broken team never blocks the others (review 6032466269 major 2)."""
     with Session(engine) as session:
         stale = session.execute(sa.select(_ET.c.team_id, _ET.c.stale_run_id).where(_ET.c.stale.is_(True))
-                                .order_by(_ET.c.stale_at, _ET.c.team_id).limit(teams)).all()
-    out = {"teams": 0, "runs": 0}
+                                .order_by(sa.func.coalesce(_ET.c.updated_at, _ET.c.stale_at), _ET.c.team_id)
+                                .limit(teams)).all()
+    out = {"teams": 0, "runs": 0, "failed": 0}
     for team_id, since in stale:
-        done = backfill(engine, now, team_id=team_id, hooks=True, since_run_id=since)
+        try:
+            done = backfill(engine, now, team_id=team_id, hooks=True, since_run_id=since)
+        except Exception as exc:  # noqa: BLE001 - the team stays stale; the next tick takes another team first
+            out["failed"] += 1
+            _LOG.error("cbom estate repair failed for team %s: %s; retried after the other stale teams", team_id,
+                       type(exc).__name__)
+            log("estate repair FAILED", team=team_id, since_run=since, error=type(exc).__name__)
+            with Session(engine) as session:
+                session.execute(sa.update(_ET).where(_ET.c.team_id == team_id, _ET.c.stale.is_(True))
+                                .values(updated_at=now))
+                session.commit()
+            continue
         out["teams"] += done["repaired_teams"]
         out["runs"] += done["runs"]
     return out

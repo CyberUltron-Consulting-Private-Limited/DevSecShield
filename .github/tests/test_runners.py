@@ -1,6 +1,9 @@
 """Every job runs on the self-hosted runners (label dss-vm) except a fork's pull request, which gets GitHub's
 ubuntu-latest, the arm64 image builds, and the Certificate Transparency live proof (deploy/staging/README.md,
 "Self-hosted runners").
+
+Temporary (dss-vm offline, 2026-11-30): PR CI / reusable PR workflows may also use a bare `ubuntu-latest`
+or `${{ inputs.runs-on || 'ubuntu-latest' }}` so same-repo PRs are not stuck behind offline self-hosted runners.
 Run: python3 -m unittest discover -s .github/tests -v
 """
 
@@ -13,8 +16,10 @@ FORK_AWARE = ("github.event.pull_request && github.event.pull_request.head.repo.
               " && 'ubuntu-latest' || 'dss-vm'")
 ALLOWED = {
     "dss-vm",
+    "ubuntu-latest",  # temporary: PR CI while dss-vm is offline
     "${{ " + FORK_AWARE + " }}",
     "${{ inputs.runs-on || (" + FORK_AWARE + ") }}",
+    "${{ inputs.runs-on || 'ubuntu-latest' }}",  # temporary: reusable PR suites
     "${{ matrix.platform.runner }}",
 }
 

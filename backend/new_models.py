@@ -548,7 +548,13 @@ class CbomCollectionJob(SQLModel, table=True):
     # (runs.queue_run) and is charged nothing (migration cb14credit001)
     __table_args__ = (_SaIndex("uq_cbomcollectionjob_open_collect", "source_id", unique=True,
                                postgresql_where=_sa_text("kind = 'collect' AND status IN ('pending', 'claimed')"),
-                               sqlite_where=_sa_text("kind = 'collect' AND status IN ('pending', 'claimed')")),)
+                               sqlite_where=_sa_text("kind = 'collect' AND status IN ('pending', 'claimed')")),
+                      # staging QA2 Q1-02 (#497 review M3, migration q102hist001): each source's collection history
+                      # (``collections_view.collection_history``) from the index, not a scan of every job's params
+                      _SaIndex("ix_cbomcollectionjob_team_source_hist", "team_id", "source_id", "created_at",
+                               postgresql_include=["status", "finished_at"],
+                               postgresql_where=_sa_text("kind = 'collect' AND run_id IS NOT NULL"),
+                               sqlite_where=_sa_text("kind = 'collect' AND run_id IS NOT NULL")))
     id: int | None = Field(default=None, primary_key=True)
     team_id: int = Field(foreign_key="team.id", index=True)
     run_id: int | None = Field(default=None, foreign_key="cbomcollectionrun.id", index=True)
@@ -761,7 +767,17 @@ class CbomCollectionAuditEvent(SQLModel, table=True):
     records an issue of the Board report (D14) for its trend, with ``name=value`` items of the figures the PDF itself
     prints (Document ID, as-of day, grade, score, counts), never a setting's value or a secret
     (``dashboard.cbom_board_issues``). It moves to a dedicated ``cbom_deliverable_issue`` table (team, number,
-    document_id unique) with the next migration (PR #485 review 2 m1)."""
+    document_id unique) with the next migration (PR #485 review 2 m1).
+
+    A second one: action ``register_model_regrade`` (actor ``system``, object ``risk_register``) records how many
+    register rows a re-grade under a new grade model moved, as ``moved=N`` and ``model_version=...``, so D12 marks that
+    week "grade model changed" (``risk_register._record_model_regrade``, PR #496 review 6057476173 M2).
+
+    A third one: action ``remediation.assign`` with object ``resource`` (one row per resource a plan edit wrote, next
+    to the request's ``run``/``scan`` row) records ``key=`` (the record written: the group key), ``group=``,
+    ``asset=`` (the shown row's own key), ``set=<field>`` and the previous ``prev.status``, ``prev.wave``,
+    ``prev.target_date`` and ``prev.done_at`` as they were; owner and note only as ``set:<length>`` or ``empty``
+    (``waves.audit_items``, PR #499 round 7)."""
     __tablename__ = "cbomcollectionauditevent"
     id: int | None = Field(default=None, primary_key=True)
     team_id: int = Field(foreign_key="team.id", index=True)
@@ -997,7 +1013,10 @@ class CbomEstateLink(SQLModel, table=True):
     code scan holds (CB-21 certificate link keys). Rebuilt when the team's scans or estate change (fingerprint in
     ``CbomEstateLinkState``), never per request."""
     __tablename__ = "cbomestatelink"
-    __table_args__ = (_SaIndex("ix_cbomestatelink_team_key", "team_id", "asset_key"),)
+    __table_args__ = (_SaIndex("ix_cbomestatelink_team_key", "team_id", "asset_key"),
+                      # one link per (asset, scan, component): a q109 merge can no longer leave two (q110linkuq001)
+                      _SaIndex("uq_cbomestatelink_link", "team_id", "asset_key", "kind", "scan_id", "component",
+                               unique=True))
     id: int | None = Field(default=None, primary_key=True)
     team_id: int = Field(foreign_key="team.id")
     asset_key: str = Field(max_length=64)

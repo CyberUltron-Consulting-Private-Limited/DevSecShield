@@ -1674,6 +1674,19 @@ def _schedule_name(session: Session, run: CbomCollectionRun) -> str | None:
     return schedule_names(session, run.team_id, [run.schedule_id]).get(run.schedule_id or 0)
 
 
+def _list_wait_reason(session: Session, job: CbomCollectionJob, nodes: dict, team_id: int, now) -> str | None:
+    """What ``status_reason`` reads of a pending node job in the run list: an offline node (with its expiry), or the
+    scan window that holds it (staging QA2 Q1-12: a run waiting for the window had no reason)."""
+    if job.status != "pending" or job.node_id not in nodes:
+        return None
+    node = nodes[job.node_id]
+    if node_status(node, now) == "offline":
+        return J.offline_wait_reason(job, node, now)
+    source = session.get(CbomCollectionSource, job.source_id) if job.source_id else None
+    reason = J.job_waiting_reason(job, node, get_or_create_settings(session, team_id), now, source)
+    return reason if reason == RUN_STATUS.WINDOW_WAIT else None
+
+
 def _list_runs(engine, team_id: int, scan_id: int | None) -> dict:
     now = utcnow()
     with Session(engine) as session:
@@ -1689,7 +1702,8 @@ def _list_runs(engine, team_id: int, scan_id: int | None) -> dict:
                                          .where(CbomCollectionSource.team_id == team_id)).all())
         nodes = {n.id: n for n in session.exec(select(CbomScanNode).where(CbomScanNode.team_id == team_id)).all()}
         # S4: the schedule's name for every run a live schedule started (one query for the page; null = deleted)
-        names = schedule_names(session, team_id, (run.schedule_id for run in runs))
+        # (named schedules_by_id, not names: #480 adds source names to this function, review 6030475121 trap C)
+        schedules_by_id = schedule_names(session, team_id, (run.schedule_id for run in runs))
         out = []
         for run in runs:
             counts: dict[str, int] = {}
@@ -1699,12 +1713,10 @@ def _list_runs(engine, team_id: int, scan_id: int | None) -> dict:
                 rows.append({"id": job.id, "status": job.status, "outcome": job.outcome, "error": job.error,
                              "summary": (job.result or {}).get("summary"),
                              "source_name": source_names.get(job.source_id) or (job.params or {}).get("source_name"),
-                             "waiting_reason": (J.offline_wait_reason(job, nodes[job.node_id], now)
-                                                if job.status == "pending" and job.node_id in nodes
-                                                and node_status(nodes[job.node_id], now) == "offline" else None)})
+                             "waiting_reason": _list_wait_reason(session, job, nodes, team_id, now)})
             # FIX-B3: the list says why a run is partial or failed, as the run detail does
             reason = RUN_STATUS.status_reason(run.status, rows)
-            out.append({**public_run(run, schedule_name=names.get(run.schedule_id or 0)), "job_counts": counts,
+            out.append({**public_run(run, schedule_name=schedules_by_id.get(run.schedule_id or 0)), "job_counts": counts,
                         "asset_count": assets.get(int(run.id), 0), "status_reason": reason["status_reason"]})
         return {"runs": out, "server_time": iso_z(now)}
 
@@ -2090,12 +2102,21 @@ async def cancel_run(team_id: TeamId, run_id: ObjectId, Authorization: AuthHeade
 
 
 # ============================================================================ audit
+# readable labels of the system and documented-exception actions (review 6060527885 n3); a user's change keeps its
+# action name, which the page words itself
+AUDIT_ACTION_LABELS = {
+    "register_model_regrade": "Risk register re-graded under a new grade model",
+    "deliverable_issued": "Board report issued",
+}
+
+
 def _audit_list(engine, team_id: int, limit: int) -> dict:
     with Session(engine) as session:
         rows = session.exec(select(CbomCollectionAuditEvent).where(CbomCollectionAuditEvent.team_id == team_id)
                             .order_by(CbomCollectionAuditEvent.id.desc()).limit(limit)).all()  # type: ignore[union-attr]
         return {"events": [{"id": r.id, "at": iso_z(r.at), "actor_type": r.actor_type, "actor_id": r.actor_id,
-                            "action": r.action, "object_type": r.object_type, "object_id": r.object_id,
+                            "action": r.action, "label": AUDIT_ACTION_LABELS.get(r.action, r.action),
+                            "object_type": r.object_type, "object_id": r.object_id,
                             "changed_fields": r.changed_fields or []} for r in rows]}
 
 

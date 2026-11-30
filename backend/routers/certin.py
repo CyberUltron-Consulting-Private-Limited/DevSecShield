@@ -10,7 +10,6 @@ import os
 import sys
 import tempfile
 import time
-import uuid
 import zipfile
 from pathlib import Path
 from typing import Annotated, Any
@@ -38,14 +37,14 @@ from backend.get_db import get_db
 from backend.new_models import Scan, scan_types
 from backend.utilities.auth.auth_utils import get_user_from_header_or_raise_exception
 from backend.utilities.cbom_sources import bom_signing as SIGN
+from backend.utilities.compliance import served_artifacts as ARTIFACTS
+from backend.utilities.compliance import served_bom as SERVED
 from backend.utilities.compliance.certin_attest import (
-    _BOM_JSON_KEY,
-    _stub_sbom_from_findings,
-    bom_dict_from_scan_data,
     compliance_key_for,
     delete_attestation,
     recompute_compliance_for_scan,
     requirement_ids_in_compliance,
+    subject_name_for,
     upsert_attestation,
 )
 from backend.utilities.pdf import generate_pdf_for_type
@@ -102,7 +101,10 @@ def _certin_module_candidates(name: str) -> list[Path]:
 
 
 def _vex_is_current(scan_type: str, vex: dict) -> bool:
-    """A CBOM VEX stored by older rules (rules 2: everything in triage; before: everything not affected) is rebuilt."""
+    """A VEX stored by older rules is rebuilt: CBOM (rules 2: everything in triage; before: everything not
+    affected), SBOM and AI BOM (before FIX-C1: a blanket not_affected per component, cert_in/vex.py)."""
+    if scan_type != "cbom":
+        return bool(_load_certin_module("vex").is_current(vex))
     from backend.utilities.cbom_sources.vex_semantics import is_current
 
     return is_current(scan_type, vex)
@@ -346,7 +348,8 @@ async def sign_scan_bom(
     check_if_user_is_in_team(user.id, team_id, engine)
     scan = _load_success_scan(engine, team_id, type, scan_id)
     data = scan.scan_data if isinstance(scan.scan_data, dict) else {}
-    bom = _scan_bom(type, scan_id, data, team_id)  # the document the downloads serve, so the HMAC covers it
+    # the document the downloads serve, so the HMAC covers it
+    bom = _scan_bom(type, scan_id, data, team_id, subject_name=subject_name_for(scan.scan_metadata))
     if not bom:
         raise HTTPException(status_code=409, detail="No BOM JSON available to sign")
     secret = _hmac_secret()
@@ -361,44 +364,10 @@ async def sign_scan_bom(
     return {"bom_signature": signature}
 
 
-_SCAN_SERIAL_NS = uuid.uuid5(uuid.NAMESPACE_URL, "https://zeroshield.ai/code-scan/bom")
-
-
-def _scan_serial(scan_type: str, scan_id: int) -> str:
-    """The scan's stable serial when its stored BOM has none: uuid5 of the scan type and id, the same on every
-    request (review 6029745818 N2)."""
-    return f"urn:uuid:{uuid.uuid5(_SCAN_SERIAL_NS, f'{scan_type}:{scan_id}')}"
-
-
-def _scan_bom(scan_type: str, scan_id: int, data: dict, team_id: int, *,
-              subject_name: str | None = None) -> dict | None:
-    """The scan's CycloneDX document exactly as every route serves, packs, signs and verifies it.
-
-    * Serial (N2): a stored BOM without a ``serialNumber``, and the stub an SBOM scan without a stored BOM gets from its
-      findings, are given the scan's stable serial (``_scan_serial``) in a copy of ``data`` BEFORE
-      ``bom_dict_from_scan_data`` runs, so the SBOM path (``sanitize_industry_sbom``, which writes a fresh uuid4 when
-      there is none) keeps it: every download, pack, VEX and verify of the scan computes the same serial. A stored
-      serial is kept as it is (drift and VEX BOM-Links name it). ``data`` is never changed.
-    * Binding (N1): every ``zs:`` metadata property of the stored document is dropped (an SBOM or CBOM scan can store a
-      user's uploaded file as it was uploaded) and the server stamps ``zs:scan_id``, ``zs:scan_type`` and
-      ``zs:team_id`` (``bom_signing.stamp_subject``); ``/signature/verify`` binds a signed file to a scan by those
-      three, never by its serial.
-    * ``subject_name`` is passed to ``bom_dict_from_scan_data`` as given (PR #489 names the SBOM subject there)."""
-    key = _BOM_JSON_KEY.get(scan_type)
-    stored = data.get(key) if key else None
-    src = data
-    if isinstance(stored, dict):
-        if not (isinstance(stored.get("serialNumber"), str) and stored["serialNumber"]):
-            src = {**data, key: {**stored, "serialNumber": _scan_serial(scan_type, scan_id)}}
-    elif scan_type == "sbom_sca" and key:
-        findings = data.get("results") if isinstance(data.get("results"), list) else None
-        src = {**data, key: {**_stub_sbom_from_findings(findings), "serialNumber": _scan_serial(scan_type, scan_id)}}
-    bom = bom_dict_from_scan_data(scan_type, src, subject_name=subject_name)
-    if not isinstance(bom, dict):
-        return None
-    if not (isinstance(bom.get("serialNumber"), str) and bom["serialNumber"]):
-        bom = {**bom, "serialNumber": _scan_serial(scan_type, scan_id)}
-    return SIGN.stamp_subject(bom, SIGN.scan_facts(scan_type, scan_id, team_id), drop_all_zs=True)
+# the one builder of the served document (review 6032108510 M-3): /bom, /vex, /sign, the pack, and the SBOM PDF's
+# minimum-elements page (pdf/sbom_sca_pdf.py, from /export and the pack) all call it
+_scan_serial = SERVED.scan_serial
+_scan_bom = SERVED.served_bom
 
 
 def _served_vex(scan_type: str, scan_id: int, team_id: int, vex: dict, bom: dict | None) -> dict:
@@ -434,7 +403,7 @@ async def get_scan_vex(
     check_if_user_is_in_team(user.id, team_id, engine)
     scan = _load_success_scan(engine, team_id, type, scan_id)
     data = scan.scan_data if isinstance(scan.scan_data, dict) else {}
-    bom = _scan_bom(type, scan_id, data, team_id)
+    bom = _scan_bom(type, scan_id, data, team_id, subject_name=subject_name_for(scan.scan_metadata))
     if not refresh and isinstance(data.get("vex_json"), dict) and _vex_is_current(type, data["vex_json"]):
         return await run_in_threadpool(_signed_vex_response, type, scan_id, team_id, data["vex_json"], bom)
     findings = data.get("results") if type in ("sbom_sca", "cbom") else None
@@ -467,7 +436,8 @@ async def download_scan_bom(
     user = await get_user_from_header_or_raise_exception(engine, Authorization)
     check_if_user_is_in_team(user.id, team_id, engine)
     scan = _load_success_scan(engine, team_id, type, scan_id)
-    bom = _scan_bom(type, scan_id, scan.scan_data if isinstance(scan.scan_data, dict) else {}, team_id)
+    bom = _scan_bom(type, scan_id, scan.scan_data if isinstance(scan.scan_data, dict) else {}, team_id,
+                    subject_name=subject_name_for(scan.scan_metadata))
     if not bom:
         raise HTTPException(status_code=409, detail="No CycloneDX document is stored for this scan")
     if format == "json":
@@ -485,6 +455,47 @@ async def download_scan_bom(
     scope = {} if signed["X-ZS-Signature"] == "unsigned" else {"X-ZS-Signature-Scope": cdx_xml.SIGNATURE_SCOPE}
     return Response(body, media_type=cdx_xml.XML_MEDIA_TYPE, headers={
         **PRIVATE, "Content-Disposition": f'attachment; filename="cbom-cyclonedx-{scan_id}.cdx.xml"', **scope, **signed})
+
+
+async def _artifact_response(team_id: int, scan_id: int, artifact: str, authorization: str | None) -> Response:
+    """The AI BOM's stored SPDX 3.0 / SARIF 2.1.0 file (``served_artifacts``) with a detached ES256 signature over the
+    exact bytes (``X-ZS-Signature``, as for the CBOM XML; D5 / review 6036875286). Verify it with
+    ``zs_bom_verify.py detached FILE FILE.sig`` (the pack carries the ``.sig``), or send the file and the header's base64
+    value to ``POST /signature/verify``, which binds it to the scan by its bytes (``_own_artifact``)."""
+    from backend.utilities.cbom_sources import cdx_xml
+
+    engine = get_db()
+    user = await get_user_from_header_or_raise_exception(engine, authorization)
+    check_if_user_is_in_team(user.id, team_id, engine)
+    scan = _load_success_scan(engine, team_id, "ai_bom", scan_id)
+    body = ARTIFACTS.stored_artifact(scan.scan_data, artifact)
+    if body is None:
+        raise HTTPException(status_code=409, detail=f"No {ARTIFACTS.ARTIFACTS[artifact][3]} is stored for this scan")
+    signed = SIGN.signature_headers(hashlib.sha256(body).digest())
+    scope = {} if signed["X-ZS-Signature"] == "unsigned" else {"X-ZS-Signature-Scope": cdx_xml.SIGNATURE_SCOPE}
+    return Response(body, media_type=ARTIFACTS.ARTIFACTS[artifact][1], headers={
+        **PRIVATE, **signed, **scope,
+        "Content-Disposition": f'attachment; filename="{ARTIFACTS.file_name(scan_id, artifact)}"'})
+
+
+@router.get("/{team_id}/ai_bom/scan/{scan_id}/spdx", dependencies=[Depends(read_limiter), access.team("scan.read")])
+async def download_ai_bom_spdx(
+    team_id: int,
+    scan_id: int,
+    Authorization: Annotated[str | None, Header()] = None,
+):
+    """The AI BOM scan's SPDX 3.0.1 JSON-LD document, as stored, signed detached."""
+    return await _artifact_response(team_id, scan_id, "spdx", Authorization)
+
+
+@router.get("/{team_id}/ai_bom/scan/{scan_id}/sarif", dependencies=[Depends(read_limiter), access.team("scan.read")])
+async def download_ai_bom_sarif(
+    team_id: int,
+    scan_id: int,
+    Authorization: Annotated[str | None, Header()] = None,
+):
+    """The AI BOM scan's SARIF 2.1.0 log, as stored, signed detached."""
+    return await _artifact_response(team_id, scan_id, "sarif", Authorization)
 
 
 def _signed_bom_bytes(bom: dict, *, indent: int | None = None) -> bytes:
@@ -520,8 +531,10 @@ async def verify_scan_bom_signature(
 
     ``valid`` is true only when the signature is this deployment's AND the file is this scan's (D4): the
     ``zs:scan_id``, ``zs:scan_type`` and ``zs:team_id`` the server stamped on the BOM / VEX, or the pack manifest's
-    ``subject`` (kind, scan id, team), never a serial number alone (review 6029745818 N1). ``signed_by_deployment``
-    says the first alone (a file of another scan or team is ``valid: false`` with ``signed_by_deployment: true``).
+    ``subject`` (kind, scan id, team), never a serial number alone (review 6029745818 N1); an AI BOM's SPDX / SARIF
+    file, which carries no such stamp, by byte equality with this scan's stored file (review 6038801363 m-1), checked
+    only after its signature verifies. ``signed_by_deployment`` says the first alone (a file of another scan or team
+    is ``valid: false`` with ``signed_by_deployment: true``).
     JSON that is not I-JSON (duplicate member names, NaN, out-of-range numbers), far denser than any BOM, or carrying a
     malformed signature member is 400 (a body that is not JSON at all is ``valid: false``, as before); one over 64 MB
     is 413. Offline checks need only the key at ``GET /{team}/bom-signing-keys``."""
@@ -557,6 +570,23 @@ SUBJECT_KEYS = ("serial", "scan_id", "scan_type", "team_id", "run_id", "kind", "
 def _malformed(reason: str) -> HTTPException:
     """400 for a body no signature can be checked over (D1, minor 1); the detail is the reason, shown as is."""
     return HTTPException(status_code=400, detail=f"Not verified: {reason}")
+
+
+def _own_artifact(scan_type: str, data: dict, sha256_hex: str) -> str | None:
+    """``ai_bom-spdx`` / ``ai_bom-sarif`` when ``sha256_hex`` is that of this scan's own stored SPDX / SARIF file as
+    GET /spdx and /sarif serve it, else None. Those files carry no ``zs:`` subject stamp (the stored documents stay
+    unchanged and SHACL-valid), so the binding of N1 is byte equality with this scan's stored file (review 6038801363
+    m-1), and nothing more: another scan whose file is byte-identical binds too (same inputs in the same second, or
+    a document built without ``generated_at``, which carries ``PINNED_TIMESTAMP``), which is harmless since the
+    content is the same. The route loaded ``data`` for this team's scan only, and calls
+    this only after the detached signature has verified (review 6039705173: the bytes never stand in for it)."""
+    if scan_type != "ai_bom":
+        return None
+    for artifact in ARTIFACTS.ARTIFACTS:
+        body = ARTIFACTS.stored_artifact(data, artifact)
+        if body is not None and hashlib.sha256(body).hexdigest() == sha256_hex:
+            return f"ai_bom-{artifact}"
+    return None
 
 
 def _verify_scan_file(scan_type: str, scan_id: int, data: dict, upload: Any, sent_b64: str | None, *,
@@ -595,6 +625,12 @@ def _verify_scan_file(scan_type: str, scan_id: int, data: dict, upload: Any, sen
                     return {**out, "method": "detached ES256", "valid": False, "reason": str(exc)}
                 if not checked["valid"]:
                     return {**out, "method": "detached ES256", **checked, "signed_by_deployment": False}
+                own = _own_artifact(scan_type, data, out["sha256"])
+                if own:  # an AI BOM's SPDX / SARIF carries no zs: stamp: its bytes are the scan's own stored file
+                    return {**out, "method": "detached ES256", **checked, "signed_by_deployment": True, "bound": True,
+                            "file_subject": {"scan_id": scan_id, "scan_type": scan_type, "team_id": team_id,
+                                             "kind": own},
+                            "valid": True}
                 return bound(checked, SIGN.file_subject(fh, upload.size), "detached ES256")
             try:
                 doc = BV.loads_file(fh)
@@ -650,13 +686,23 @@ def _pack_pdf(scan_type: str, data: dict, ctx: ReportContext) -> bytes | None:
             pass
 
 
+def _signature_matches(bom: dict | None, signature: dict) -> bool:
+    """A stored signature ships only when its digest is the SHA-256 of the canonical ``bom.cdx.json`` packed next to
+    it (review 6028132826 M6): a scan signed before its SBOM was re-emitted (CycloneDX 1.7 -> 1.6) would otherwise ship
+    a ``bom_signature.json`` that does not match. Signing itself is PR #484's; this only leaves a stale one out."""
+    if not isinstance(bom, dict) or not isinstance(signature, dict):
+        return False
+    return str(signature.get("digest") or "") == SERVED.bom_sha256(bom)
+
+
 def _build_evidence_pack(engine, team_id: int, scan_type: str, scan_id: int) -> tuple[str, ReportContext]:
     """Write the pack to a temp zip (removed here on any failure; the caller schedules its removal after sending)."""
     scan = _load_success_scan(engine, team_id, scan_type, scan_id)
     data = scan.scan_data if isinstance(scan.scan_data, dict) else {}
 
     # Ensure vex + signature exist when possible
-    bom = _scan_bom(scan_type, scan_id, data, team_id)
+    subject = subject_name_for(scan.scan_metadata)
+    bom = _scan_bom(scan_type, scan_id, data, team_id, subject_name=subject)
     try:
         vex_mod = _load_certin_module("vex")
         sign_mod = _load_certin_module("sign")
@@ -682,7 +728,7 @@ def _build_evidence_pack(engine, team_id: int, scan_type: str, scan_id: int) -> 
     tmp_path = tmp.name
     tmp.close()
     try:
-        files = _pack_members(scan_type, scan_id, team_id, data, bom, ctx)
+        files = _pack_members(scan_type, scan_id, team_id, data, bom, ctx, subject_name=subject)
         with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for name, body in files:
                 zf.writestr(name, body)
@@ -696,7 +742,7 @@ def _build_evidence_pack(engine, team_id: int, scan_type: str, scan_id: int) -> 
 
 
 def _pack_members(scan_type: str, scan_id: int, team_id: int, data: dict, bom: dict | None,
-                  ctx: ReportContext) -> list[tuple[str, bytes]]:
+                  ctx: ReportContext, *, subject_name: str | None = None) -> list[tuple[str, bytes]]:
     """The pack's files in zip order. D11 / C G-X-3: the JSON BOM carries its embedded JSF signature; with a signing
     key the pack also holds the public key, the offline verifier, the detached signature of each BOM file and a
     signed ``manifest.json`` (SHA-256 and size of every file) and ``SHA256SUMS`` (``bom_signing.pack_files``)."""
@@ -710,23 +756,36 @@ def _pack_members(scan_type: str, scan_id: int, team_id: int, data: dict, bom: d
                 files.append(("bom.cdx.xml", cdx_xml.to_xml(bom)))
             except Exception as e:  # never fail the pack over the XML copy
                 console.print(f"evidence-pack XML skipped: {e.__class__.__name__}", style="yellow")
+    if scan_type == "ai_bom":  # D5: the SPDX 3.0 and SARIF files as GET /spdx and /sarif serve them, signed detached
+        for artifact, member in (("spdx", "bom.spdx.json"), ("sarif", "bom.sarif")):
+            body = ARTIFACTS.stored_artifact(data, artifact)
+            if body is not None:
+                files.append((member, body))
     if isinstance(data.get("vex_json"), dict):  # D7: signed inside (JSF) and detached, like the BOM
         files.append(("vex.json", _signed_bom_bytes(_served_vex(scan_type, scan_id, team_id, data["vex_json"], bom),
                                                      indent=2)))
-    if isinstance(data.get("bom_signature"), dict):
+    # a stored HMAC ships only when it signs the bom.cdx.json packed next to it (review 6028132826 M6)
+    if isinstance(data.get("bom_signature"), dict) and _signature_matches(bom, data["bom_signature"]):
         files.append(("bom_signature.json", json.dumps(data["bom_signature"], indent=2).encode("utf-8")))
     ckey = compliance_key_for(scan_type)
     if isinstance(data.get(ckey), dict):
         files.append(("compliance.json", json.dumps(data[ckey], indent=2).encode("utf-8")))
     if isinstance(data.get("attestations"), dict):
         files.append(("attestations.json", json.dumps(data["attestations"], indent=2).encode("utf-8")))
-    pdf = _pack_pdf(scan_type, data, ctx)
+    pdf_data = data
+    if scan_type == "sbom_sca":  # the report's SBOM pages read this pack's bom.cdx.json: the same builder and subject
+        from backend.utilities.pdf.sbom_sca_pdf import SUBJECT_NAME_KEY
+
+        pdf_data = {**data, SUBJECT_NAME_KEY: subject_name,
+                    SERVED.SCAN_IDENTITY_KEY: SERVED.pdf_identity(scan_type, scan_id, team_id, subject_name)}
+    pdf = _pack_pdf(scan_type, pdf_data, ctx)
     if pdf is not None:
         files.append(("report.pdf", pdf))
     try:
         files += SIGN.pack_files(files, subject={"kind": f"{scan_type}-scan", "scan_id": scan_id, "team_id": team_id,
                                                  "bom_serial": (bom or {}).get("serialNumber")},
-                                 detached_for=[n for n, _b in files if n.startswith("bom.cdx.") or n == "vex.json"])
+                                 detached_for=[n for n, _b in files if n.startswith(("bom.cdx.", "bom.spdx.", "bom.sarif"))
+                                               or n == "vex.json"])
     except SIGN.SigningUnavailable as exc:  # say so in the pack (review 6029745818 minor 4); the reason names no value
         files.append(("UNSIGNED.txt", SIGN.unsigned_note(str(exc)).encode("utf-8")))
     return files

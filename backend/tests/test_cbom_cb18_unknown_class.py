@@ -213,10 +213,12 @@ def test_every_surface_shows_the_same_class(api, world):
 
 def test_export_past_the_cap_keeps_the_runs_unknown_count(api, world, monkeypatch):
     """EC-8: the first rows by id fill the cap; the unknown rows after it are still counted in the metadata."""
-    rsa = [_asset("certificate", f"/etc/ssl/rsa{i}.pem", facts=RSA_CERT, algorithm="RSA", key_size=2048)
-           for i in range(3)]
-    odd = [_asset("certificate", f"/etc/ssl/odd{i}.pem", facts=UNKNOWN_OID_CERT, algorithm="1.3.9999.6.4.13")
-           for i in range(2)]
+    # five different certificates (review 6038529822 M1: the posture counts one certificate read at several places
+    # once, so identical facts at three paths would be one asset)
+    rsa = [_asset("certificate", f"/etc/ssl/rsa{i}.pem", facts={**RSA_CERT, "subject": f"CN=rsa{i}"}, algorithm="RSA",
+                  key_size=2048) for i in range(3)]
+    odd = [_asset("certificate", f"/etc/ssl/odd{i}.pem", facts={**UNKNOWN_OID_CERT, "subject": f"CN=odd{i}"},
+                  algorithm="1.3.9999.6.4.13") for i in range(2)]
     w = RG.seed(world[0], sources=[{"name": "S-cap", "assets": rsa + odd}])
     monkeypatch.setattr(INV, "EXPORT_CAP", 3)
     doc = _export(world[0], w["run"])
@@ -229,10 +231,14 @@ def test_export_past_the_cap_keeps_the_runs_unknown_count(api, world, monkeypatc
 
 def test_a_key_another_collector_read_is_not_unknown(api, world):
     """EC-3: Tier-1 SSH could not read the key (no permission), the host agent read it as RSA: one judged key."""
+    # both collectors run in one declared network (segment "web-lab"): "web1" is a single-label name, unique only
+    # inside one network, so without a shared segment two sources' "web1" stay two hosts (review 6058574998 F5)
+    lab = {"node_segment": "web-lab"}
     w = RG.seed(world[0], sources=[
-        {"name": "S-ssh", "assets": [_asset("private_key", "/etc/ssl/private/web.key", target="web1",
-                                            facts={"path": "/etc/ssl/private/web.key", "readable": False})]},
-        {"name": "S-agent", "assets": [_asset("private_key", "/etc/ssl/private/web.key", target="web1",
+        {"name": "S-ssh", "metadata": lab,
+         "assets": [_asset("private_key", "/etc/ssl/private/web.key", target="web1",
+                           facts={"path": "/etc/ssl/private/web.key", "readable": False})]},
+        {"name": "S-agent", "metadata": lab, "assets": [_asset("private_key", "/etc/ssl/private/web.key", target="web1",
                                               facts={"path": "/etc/ssl/private/web.key", "key_alg": "RSA",
                                                      "key_size": 2048, "encrypted": False},
                                               algorithm="RSA", key_size=2048)]},
@@ -245,7 +251,9 @@ def test_a_key_another_collector_read_is_not_unknown(api, world):
     assert (d["pqc_class"], d["pqc_class_basis"], d["pqc_class_read_elsewhere"]) == ("not-applicable",
                                                                                        "read_elsewhere", read)
     assert d["q_reason"] == "not_applicable"
-    assert RG.items(api, w["run"])[unread]["pqc_class_basis"] == "read_elsewhere"
+    # staging QA Q3-01: one key two collectors read is one row of the run list, the readable read, naming the other
+    listed = RG.items(api, w["run"])
+    assert unread not in listed and listed[read]["also_seen"] == ["S-ssh"]
     doc = _export(world[0], w["run"])
     meta = {p["name"]: p["value"] for p in doc["metadata"]["properties"]}
     assert meta["zs:pqc_class_count:unknown"] == "0"

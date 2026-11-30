@@ -41,7 +41,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # Suffix -hosted breaks a deadlock where a prior dss-vm-queued ci-gate (same PR number) never
+  # acquired a runner and held the concurrency group forever, so ubuntu-latest runs stayed pending
+  # with 0 jobs. Revert the suffix once zombie dss-vm runs are cancelled in the Actions UI.
+  group: ci-${{ github.event.pull_request.number || github.ref }}-hosted
   # A new push to a PR cancels the older run. On dev / staging / main a running run is not cancelled, but GitHub
   # keeps only one PENDING run per group: with several quick merges, the middle commits can end up with no result.
   # Merge-queue runs are never cancelled here (their ref is unique per queue entry). GitHub does not cancel them
@@ -51,7 +54,7 @@ concurrency:
 jobs:
   changes:
     name: changes
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'dss-vm' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -146,6 +149,11 @@ jobs:
               - 'RabbitMQ/worker/**'
               - 'aibom/src/**'         # the sca_sbom_agent tests import aibom from source
               - 'backend/utilities/cbom_sources/address_rule.py'  # MCP/LLM egress runs this file (helpers/net/guard.py)
+              - '.github/ci/install-sbom-tools.sh'
+              # the SBOM scan loads these API files by path (sca_sbom_agent/registry_enrich.py)
+              - 'backend/utilities/compliance/sbom_registry.py'
+              - 'backend/utilities/compliance/spdx_license.py'
+              - 'backend/utilities/dashboard/sbom_license.py'
             dast-worker:
               - *pipeline
               - '.github/ci/pytest-deselect-dast-worker.txt'
@@ -270,7 +278,7 @@ jobs:
     name: ci-selftest
     needs: changes
     if: needs.changes.outputs.pipeline == 'true'
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'dss-vm' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -327,14 +335,18 @@ jobs:
       # until #392 untracked it, which turned test_cbom_api_keys and test_cbom_fleet_scaffold red.
       # pypdf and pypdfium2 (PDFium, Chrome's PDF engine; wheels for amd64 and arm64) are test-only: test_report_fonts
       # checks that non-Latin report text copies exactly in them, besides pdftotext (poppler-utils, installed above).
+      # cyclonedx-python-lib is test-only too: test_sbom_d4_review_fixes validates /bom as strict CycloneDX 1.6 JSON and
+      # XSD (review 6028132826 B1).
       test-command: >-
         CANCEL_RACE_PG_URL="$PG_URL_C1" AUTH_TEST_PG_URL="$PG_URL_AUTH" CBOM_TEST_PG_URL="$PG_URL_CBOM"
         P1_PG_URL="$PG_URL_P1"
         uv run --frozen --with pytest==9.2.0 --with moto==5.2.5 --with pypdf==7.1.1 --with pypdfium2==5.15.2
+        --with "cyclonedx-python-lib[json-validation,xml-validation]==11.12.0"
         python -m pytest tests -q -p no:cacheprovider
         -o addopts="" --durations=15 --junitxml="$GITHUB_WORKSPACE/test-reports/backend-junit.xml"
       artifact-paths: test-reports/
-      timeout-minutes: 35
+      # GitHub-hosted runners are slower than dss-vm (2–4 vCPU vs 24); 35m timed out mid-suite.
+      timeout-minutes: 90
 
   aibom:
     name: aibom
@@ -371,7 +383,7 @@ jobs:
     name: cbom-action
     needs: changes
     if: needs.changes.outputs.cbom-action == 'true'
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'dss-vm' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -455,6 +467,9 @@ jobs:
       # garak pulls torch with the CUDA wheels (several GB): make room, and do not push them into the 10 GB Actions cache.
       free-disk-space: true
       uv-cache: false
+      # the image's Syft and Grype (versions and SHA-256 read from RabbitMQ/worker/Dockerfile), so the real-Syft SBOM
+      # tests run here with the tools the image ships (review 6028132826 M3)
+      setup-command: bash "$GITHUB_WORKSPACE/.github/ci/install-sbom-tools.sh"
       install-command: uv sync --frozen
       # Every pytest-style test file: tests/, helpers/tests/test_*.py, helpers/tools/sca_sbom_agent/test_*.py. The
       # older helpers/tests/*_test.py scripts call live LLMs and services and are not part of the suite. pytest is
@@ -491,7 +506,7 @@ jobs:
     name: worker-locks
     needs: changes
     if: needs.changes.outputs.worker-locks == 'true'
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'dss-vm' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -573,7 +588,7 @@ jobs:
     if: always()
     needs: [changes, ci-selftest, pr-checks, backend, aibom, cbom-action, cbom-d1, scan-node, worker, dast-worker, worker-locks,
             frontend, security, codeql, images]
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'dss-vm' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:

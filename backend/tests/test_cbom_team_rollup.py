@@ -2238,11 +2238,16 @@ SHARED_PURE_RULES = {"backend.utilities.cbom_sources.cbom_rows", "backend.utilit
                      "backend.utilities.cbom_sources.posture_mapper"}
 
 
+DB_LOADERS = {"load_team_cbom_view", "load_core_view", "_load_core", "_load_extras"}
+
+
 def test_only_the_db_loader_imports_non_stdlib_modules_and_only_lazily():
     outside = [(n, s) for n, s in _import_sites() if n.split(".")[0] not in sys.stdlib_module_names]
     assert outside, "load_team_cbom_view must import sqlmodel / backend.new_models lazily"
     db = [(n, s) for n, s in outside if n not in SHARED_PURE_RULES]
-    assert {scope for _, scope in db} == {"load_team_cbom_view"}
+    # the DB loader family: load_team_cbom_view and load_core_view (QA Q3-04: the certificate list reads the same core
+    # view as D8) share _load_core; _load_extras holds the register / roadmap / methodology / vendor reads
+    assert {scope for _, scope in db} <= DB_LOADERS
     assert {name.split(".")[0] for name, _ in db} <= {"sqlmodel", "backend"}
     assert all(scope != "<module>" for name, scope in outside if name in SHARED_PURE_RULES)
 
@@ -2270,7 +2275,7 @@ def test_the_only_clock_read_is_in_the_db_loader():
         and isinstance(call.func, ast.Attribute)
         and call.func.attr in clock
     }
-    assert readers == {"load_team_cbom_view"}
+    assert readers == {"load_team_cbom_view", "load_core_view"}  # the two public loaders (now=None: the clock)
 
 
 @pytest.mark.parametrize("isolated", [True, False], ids=["python-S-stdlib-only", "full-venv"])
@@ -2312,7 +2317,9 @@ FROZEN_FIELDS = {
     "SourceAgg": (
         "key label kind repo_url branch scan_ids scan_count first_scanned last_scanned "
         "current_scan_id current_tier current_fidelity last_attempt_scan_id "
-        "last_attempt_status last_attempt_at asset_counts impact_counts library_count"
+        "last_attempt_status last_attempt_at asset_counts impact_counts library_count "
+        # last_attempt_reason: staging QA2 Q1-02 (a Sources source's failed latest attempt, "auth_failed")
+        "last_attempt_reason"
     ),
     "AssetAgg": (
         "source_key source_label asset_type ident title location impact finding_codes bom_ref "
@@ -2320,8 +2327,9 @@ FROZEN_FIELDS = {
         "not_valid_after security_strength_bits risk_score quantum_vulnerable quantum_safe hybrid "
         "nist_quantum_security_level pqc_migration_target pqc_migration_roadmap tier current "
         # row_kind / node_type: FIX-A3 (D1 counts libraries and encryption settings, never "other"; not compared)
+        # also_at: review 6038529822 m6 (the other places a de-duplicated certificate was read; not compared)
         "first_seen last_seen scan_count scan_ids latest_scan_id broken_today collector_codes clause_evidence "
-        "row_kind node_type asset_key"
+        "row_kind node_type asset_key also_at"
     ),
     "CertAgg": (
         "key identity_strong name file_names subject_cn issuer_cn not_before not_after "

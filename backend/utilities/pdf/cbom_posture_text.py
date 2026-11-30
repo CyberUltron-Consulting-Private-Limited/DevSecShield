@@ -7,6 +7,7 @@ This module does not read a clock and does not import a client.
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from backend.utilities.pdf.cbom_deliverable_text import CERTIN_DISCLAIMER, RBI_BOM_DISCLAIMER
 
@@ -184,10 +185,17 @@ CAPABILITY_EVIDENCE = "capability evidence, not proof that stored data is protec
 NO_CLASSIFICATION = "no classification was declared; a Business_Mapping_File supplies it"
 NO_RETENTION = "no backup retention or point-in-time recovery setting was declared"
 INFRA_LIMIT = "declared configuration is not proof of operation"
+# D6, when the team view holds an Active Directory collection (#488 review 6031264030): what LDAP cannot say
+KERBEROS_DC_DEFAULT_LIMIT = (
+    "An account without msDS-SupportedEncryptionTypes gets the domain controller's default, which LDAP cannot read: "
+    "AES only on a DC with the April 2026 update (KB5073381) unless DefaultDomainSupportedEncTypes enables RC4, RC4 "
+    "on an older DC. Such accounts are listed as on the DC default, not as RC4 or AES."
+)
 INFRA_FINDINGS_NOTE = (
     "Findings on the keys, key stores, at-rest resources, cloud-managed TLS listeners, secrets and private CAs "
-    "listed in this document. Probed and server-configured TLS endpoints are assessed in SOW D7 (TLS and crypto "
-    "protocol assessment)."
+    "listed in this document, and the Kerberos and Active Directory posture. Probed and server-configured TLS "
+    "endpoints, the domain controllers' LDAPS ports among them, are assessed in SOW D7 (TLS and crypto protocol "
+    "assessment)."
 )
 # Rows printed per posture register of D6 / D9, worst impact first.  A team with tens of thousands of collected
 # resources would otherwise get a document of thousands of pages; the note above a cut register gives the exact
@@ -375,3 +383,49 @@ def unknown_label(reason: object) -> str:
 def unknown_check(reason: object) -> str:
     key = str(reason or "").strip()
     return UNKNOWN_CHECKS.get(key, "Review the declaration by hand.")
+
+
+# ----------------------------------------------------------------------------- readable provider names (QA Q3-10)
+# What the D6 key register prints for a provider's enum (AWS KMS KeySpec / KeyUsage / KeyState, GCP purpose, Azure
+# kty): the API spelling stays in the Location / evidence, the register reads as words.
+PROVIDER_LABELS = {"aws": "AWS", "gcp": "Google Cloud", "azure": "Azure", "oci": "OCI", "self_hosted": "self-hosted"}
+_ENUM_WORDS = {
+    "SYMMETRIC_DEFAULT": "symmetric default", "ENCRYPT_DECRYPT": "encrypt / decrypt",
+    "SIGN_VERIFY": "sign / verify", "GENERATE_VERIFY_MAC": "MAC generate / verify", "KEY_AGREEMENT": "key agreement",
+    "ASYMMETRIC_SIGN": "sign (asymmetric)", "ASYMMETRIC_DECRYPT": "decrypt (asymmetric)", "MAC": "MAC",
+    "RAW_ENCRYPT_DECRYPT": "raw encrypt / decrypt", "PendingImport": "pending import (no key material)",
+    "PendingDeletion": "pending deletion", "PendingReplicaDeletion": "pending replica deletion",
+    "Enabled": "enabled", "Disabled": "disabled", "Unavailable": "unavailable", "Creating": "creating",
+    "Updating": "updating", "ENABLED": "enabled", "DISABLED": "disabled", "DESTROYED": "destroyed",
+    "DESTROY_SCHEDULED": "destroy scheduled", "PENDING_GENERATION": "pending generation",
+}
+_SPEC = re.compile(r"^(RSA|HMAC|ECC_NIST|ECC_SECG|SM2)_?P?(\d+)?K?(\d*)$")
+
+
+def readable_enum(value: Any) -> str:
+    """``RSA_2048`` -> "RSA 2048", ``ECC_NIST_P256`` -> "ECC NIST P-256", ``SIGN_VERIFY`` -> "sign / verify",
+    ``PendingImport`` -> "pending import (no key material)"; any other value as it is."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if text in _ENUM_WORDS:
+        return _ENUM_WORDS[text]
+    # a post-quantum key spec reads as its standard parameter-set name, resolved by algid (the one place PQ names live)
+    from backend.utilities.cbom_sources import algid
+
+    found = algid.resolve(text)
+    if found is not None and found.name and found.quantum == "safe" and found.standard:
+        return found.name
+    match = _SPEC.match(text)
+    if match and match.group(2):
+        family, bits = match.group(1).replace("_", " "), match.group(2)
+        if family.startswith("ECC"):
+            return f"{family} {'P-' if 'NIST' in family else 'secp'}{bits}" + ("k1" if match.group(3) else "")
+        return f"{family} {bits}"
+    if re.fullmatch(r"[A-Z0-9]+(_[A-Z0-9]+)+", text):
+        return text.replace("_", " ").lower()
+    return text
+
+
+def provider_label(provider: Any) -> str:
+    return PROVIDER_LABELS.get(str(provider or ""), str(provider or ""))

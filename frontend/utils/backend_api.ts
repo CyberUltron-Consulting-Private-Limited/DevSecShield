@@ -323,6 +323,8 @@ export interface SbomFinding {
   reachability?: string | null
   dependency_type?: string | null
   license_type?: string | null
+  /** the manifest range a guessed version came from: the match is unverified and not counted (review 6032108510 m2) */
+  version_guessed_from?: string | null
   remediation?: RemediationData | null
 }
 
@@ -352,6 +354,8 @@ export interface SbomScanDashboardData {
     total_high_risk_licenses: number
     average_risk_score: number | null
     total_reachable_issues: number
+    /** matches on a version guessed from a manifest range: listed, not counted (review 6028132826 M2) */
+    total_unverified_version_findings?: number
   }
   remediation_actions_required: {
     total_findings: number
@@ -1785,6 +1789,7 @@ export interface SBOMSCADashboardData {
         total_high_risk_licenses: number
         average_risk_score: number | null
         total_reachable_issues: number
+        total_unverified_version_findings?: number
     }
     average_risk_score_per_reachability_level: Record<string, number>
     policy_compliance_data: Record<string, number>
@@ -2265,6 +2270,8 @@ export interface CBOMListCardData {
 
 /** CBOM list dashboard from backend generate_cbom_dashboard_data */
 export interface CBOMDashboardData {
+  /** The population reconciliation the deliverables print (SOW audit A-09, QA2 M4); absent on older backends. */
+  population?: { title: string; steps: { key: string; value: number; text: string }[] } | null
   severity_distribution: { critical: number; high: number; medium: number; low: number }
   algorithm_type_distribution: Record<string, number>
   strength_distribution: Record<string, number>
@@ -2478,19 +2485,6 @@ const postCertInSign = async (
   return response.data as { bom_signature: Record<string, unknown> };
 };
 
-const getCertInVex = async (
-  team_id: number,
-  scan_type: CertInBomScanType,
-  scan_id: number,
-  refresh = false,
-) => {
-  const response = await api.get(
-    `/${team_id}/${scan_type}/scan/${scan_id}/vex`,
-    { params: refresh ? { refresh: true } : undefined },
-  );
-  return response.data as Record<string, unknown>;
-};
-
 const getCertInEvidencePack = async (
   team_id: number,
   scan_type: CertInBomScanType,
@@ -2581,7 +2575,8 @@ const downloadCbomDeliverable = (
   team_id: number,
   slug: CbomDeliverableSlug,
   options: ReportOptions,
-): Promise<ReportDownload> => downloadDeliverable(team_id, slug, options);
+  issue = false,
+): Promise<ReportDownload> => downloadDeliverable(team_id, slug, options, issue);
 
 /** Team-scoped: GET /{team_id}/cbom/deliverables/{slug}.csv (the same rows as the PDF, UTF-8 with BOM). */
 const downloadCbomDeliverableCsv = async (team_id: number, slug: CbomDeliverableSlug): Promise<Blob> => {
@@ -2598,7 +2593,6 @@ export {
   reinitializeCBOMScanWithPayload,
   postCertInAttestation,
   postCertInSign,
-  getCertInVex,
   getCertInEvidencePack,
   getCbomDeliverables,
   downloadCbomDeliverable,
@@ -3625,14 +3619,33 @@ const getDASTConversationMessages = async ({queryKey}: {queryKey: ['dast-convers
     }
 }
 
-/** Auth fields for DAST (matches backend AuthRequirements). All required when starting a DAST scan. */
+export type DastAuthType = "password" | "session" | "otp_form"
+export type DastOtpSource = "static" | "totp"
+
+/** Auth fields for DAST (matches backend AuthRequirements). Required fields depend on auth_type (default: "password"). */
 export interface AuthRequirements {
-    login_url: string
-    xpath_of_username_field: string
-    xpath_of_password_field: string
-    username: string
-    password: string
-    xpath_of_submit_button: string
+    auth_type?: DastAuthType
+    login_url?: string | null
+    xpath_of_username_field?: string | null
+    xpath_of_password_field?: string | null
+    username?: string | null
+    password?: string | null
+    xpath_of_submit_button?: string | null
+    session_cookie?: string | null
+    auth_header_name?: string | null
+    auth_header_value?: string | null
+    local_storage_json?: string | null
+    session_storage_json?: string | null
+    session_check_url?: string | null
+    logged_in_indicator?: string | null
+    xpath_of_send_otp_button?: string | null
+    xpath_of_otp_field?: string | null
+    otp_source?: DastOtpSource | null
+    otp_code?: string | null
+    totp_secret?: string | null
+    mpin?: string | null
+    xpath_of_mpin_field?: string | null
+    xpath_of_mpin_submit_button?: string | null
 }
 
 /** DAST start payload (matches backend StartDASTScanData). Include and exclude URL patterns are not used together. Auth is required. */
@@ -3677,11 +3690,20 @@ const reinitializeDASTScan = async (
 }
 
 export interface DastProfileAuthPublic {
+    auth_type?: DastAuthType
     login_url?: string
     xpath_of_username_field?: string
     xpath_of_password_field?: string
     username?: string
     xpath_of_submit_button?: string
+    auth_header_name?: string
+    session_check_url?: string
+    logged_in_indicator?: string
+    xpath_of_send_otp_button?: string
+    xpath_of_otp_field?: string
+    otp_source?: DastOtpSource
+    xpath_of_mpin_field?: string
+    xpath_of_mpin_submit_button?: string
 }
 
 export type DastScheduleKind =
@@ -3735,7 +3757,7 @@ export interface DastScanProfile {
 export interface DastProfileWrite {
     title: string
     target_url: string
-    auth: Omit<AuthRequirements, "password"> & { password?: string }
+    auth: AuthRequirements
     allowed_hosts?: string[] | null
     scan_speed?: "fast" | "medium" | "slow"
     max_urls?: number
@@ -4776,6 +4798,8 @@ export interface CbomAuditEvent {
     actor_type: "user" | "node" | "vendor" | "system"
     actor_id: number | null
     action: string
+    /** readable wording of a system action (e.g. "Risk register re-graded under a new grade model"); else the action */
+    label?: string
     object_type: string
     object_id: number | null
     changed_fields: string[]
@@ -5123,6 +5147,18 @@ const getCbomAssetDetail = async (team_id: number, asset_id: number): Promise<Cb
 /** The code lane's finding status, the unified status of a run asset (assignment open/in_progress/done/accepted_risk). */
 export type CbomFindingStatus = "not_started" | "in_progress" | "fixed" | "ignored"
 
+/** The SSL Labs-style grade of a probed TLS endpoint (backend network_estate.Grade.record). */
+export interface CbomTlsGrade {
+    grade: string
+    letter: string
+    score: number | null
+    provisional: boolean
+    if_trusted: string | null
+    caps: string[]
+    warnings: string[]
+    model: string
+}
+
 /** One item of GET /runs/{id}/assets with the CB-38 additions (W1) and the CB-19 / CB-24 / CB-38 PR-4 passthroughs. */
 export interface CbomRunAssetItem extends CbomAsset {
     asset_key?: string | null
@@ -5142,6 +5178,10 @@ export interface CbomRunAssetItem extends CbomAsset {
     fix_class_floor?: string | null
     ticket_key?: string | null
     ticket_url?: string | null
+    /** Staging QA round 2 (D7 grade, item 5): a probed TLS endpoint's grade, exactly as D7 prints it (network_estate.grade_tls); null otherwise */
+    tls_grade?: CbomTlsGrade | null
+    /** Staging QA round 2 (one resource once, item 1): the other sources of the run that read the same resource (the row is the newest read) */
+    also_seen?: string[]
     /** W2b (PARITY.md S13): the code page's finding fields for a run asset */
     bom_ref?: string | null
     title?: string | null
@@ -5799,8 +5839,10 @@ export const downloadRunReport = (team_id: number, run_id: number, options: Repo
 
 /** A team-wide CBOM deliverable: /{team_id}/cbom/deliverables/{slug}, its cover options in a POST body (a plain GET
  * when none is set). No toast. */
-export const downloadDeliverable = (team_id: number, slug: CbomDeliverableSlug, options: ReportOptions): Promise<ReportDownload> =>
-    getReport(`/${team_id}/cbom/deliverables/${slug}`, toQuery(options, "deliverable"))
+export const downloadDeliverable = (team_id: number, slug: CbomDeliverableSlug, options: ReportOptions,
+                                   issue = false): Promise<ReportDownload> =>
+    // issue: the board report (D14) is recorded as a formal issue, the one the next issue's trend compares with
+    getReport(`/${team_id}/cbom/deliverables/${slug}${issue ? "?issue=1" : ""}`, toQuery(options, "deliverable"))
 
 // -------------------------------------------------------------- Team report logo (plan §5) --------------------------------------------------------------
 

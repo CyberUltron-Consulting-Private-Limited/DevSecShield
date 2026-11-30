@@ -56,7 +56,8 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { useRouter, useSearchParams, useParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { updateScan, createTicket, toggleFindingState, postCertInAttestation, postCertInSign, getCertInVex, getCertInEvidencePack, type SbomScanDashboardData, type SbomFinding, type SbomScanMetadata, type ScanTicketingIntegrationSettings } from "@/utils/backend_api";
+import { updateScan, createTicket, toggleFindingState, postCertInAttestation, postCertInSign, getCertInEvidencePack, type SbomScanDashboardData, type SbomFinding, type SbomScanMetadata, type ScanTicketingIntegrationSettings } from "@/utils/backend_api";
+import { downloadOutcome, downloadServedBom, downloadServedVex } from "@/utils/api/bomDownload";
 import { showErrorToast } from "@/utils/error-handler";
 import { filterFindingsByRelatedRefs } from "@/utils/relatedFindingMatch";
 import { overlayBomCompliance } from "@/utils/overlayBomCompliance";
@@ -254,7 +255,7 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
   return (
     <div className="space-y-6">
       {/* 1. Card data */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-8 gap-4">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardContent className="pt-4 pb-4 flex items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400">
@@ -329,6 +330,17 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
             <div className="min-w-0">
               <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Reachable issues <InfoTip id="sbom.res.kpi.reachable" /></p>
               <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">{card.total_reachable_issues ?? 0}</p>
+            </div>
+          </CardContent>
+        </Card>
+        <Card className="border-zinc-200 dark:border-zinc-800" data-testid="sbom-kpi-unverified">
+          <CardContent className="pt-4 pb-4 flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
+              <HelpCircle className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Unverified version <InfoTip id="sbom.res.kpi.unverified" /></p>
+              <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums" title="Matched on a version guessed from a manifest range; not counted in the totals">{card.total_unverified_version_findings ?? 0}</p>
             </div>
           </CardContent>
         </Card>
@@ -745,22 +757,17 @@ function SbomResultsView({
     });
   };
 
-  const handleDownloadSbomJson = () => {
-    const meta = scanMetadata as SbomScanMetadata | null;
-    const raw = meta?.sbom_json;
-    if (!raw) {
-      toast.error("No SBOM JSON available");
-      return;
-    }
+  // The server's signed CycloneDX document, byte for byte (GET /bom): the file bom_signature and X-ZS-Signature
+  // cover. A copy rebuilt here from scan_metadata.sbom_json had other bytes and none of the server's stamps.
+  const handleDownloadSbomJson = async () => {
+    const tid = parseInt(teamId ?? "0", 10);
+    if (!conversationId || Number.isNaN(tid) || tid <= 0) return;
     try {
-      const bom = overlayBomCompliance(raw, meta?.sbom_compliance);
-      downloadBlob(
-        new Blob([JSON.stringify(bom, null, 2)], { type: "application/json" }),
-        `sbom-cyclonedx-${conversationId}.json`,
-      );
-      toast.success("CycloneDX SBOM downloaded");
+      const saved = await downloadServedBom(tid, "sbom_sca", conversationId, "json");
+      const said = downloadOutcome("CycloneDX SBOM", saved);
+      toast[said.level](said.text);
     } catch (err) {
-      showErrorToast(err, "Failed to download SBOM JSON");
+      showErrorToast(err, "Failed to download the CycloneDX SBOM");
     }
   };
 
@@ -768,13 +775,10 @@ function SbomResultsView({
     const tid = parseInt(teamId ?? "0", 10);
     if (!conversationId || Number.isNaN(tid)) return;
     try {
-      const cached = (scanMetadata as SbomScanMetadata | null)?.vex_json;
-      const vex = cached ?? (await getCertInVex(tid, "sbom_sca", conversationId));
-      downloadBlob(
-        new Blob([JSON.stringify(vex, null, 2)], { type: "application/json" }),
-        `sbom-vex-${conversationId}.json`,
-      );
-      toast.success("VEX downloaded");
+      // always the API, saved as served: it rebuilds a VEX stored by older rules and signs it like the BOM
+      const saved = await downloadServedVex(tid, "sbom_sca", conversationId);
+      const said = downloadOutcome("VEX", saved);
+      toast[said.level](said.text);
       queryClient.invalidateQueries({
         queryKey: ["sbom_sca-conversation-data", tid, conversationId],
       });
@@ -964,7 +968,8 @@ function SbomResultsView({
             <Button
               variant="outline"
               className="cursor-pointer"
-              onClick={handleDownloadSbomJson}
+              onClick={() => void handleDownloadSbomJson()}
+              data-testid="sbom-download-bom"
             >
               <Download className="h-4 w-4 mr-2" />
               Download SBOM
@@ -973,6 +978,7 @@ function SbomResultsView({
               variant="outline"
               className="cursor-pointer"
               onClick={() => void handleDownloadVex()}
+              data-testid="sbom-download-vex"
             >
               <Download className="h-4 w-4 mr-2" />
               VEX
@@ -1146,7 +1152,7 @@ function SbomResultsView({
           />
         )}
 
-      <SbomBillOfMaterialsTable bom={inventoryBom} onDownload={handleDownloadSbomJson} />
+      <SbomBillOfMaterialsTable bom={inventoryBom} onDownload={() => void handleDownloadSbomJson()} />
 
       <Card id="bom-findings">
         <CardHeader>
@@ -1321,6 +1327,16 @@ function SbomResultsView({
                           >
                             {(f.title ?? "").trim() || "Untitled"}
                           </button>
+                          {f.version_guessed_from ? (
+                            <Badge
+                              variant="outline"
+                              className="ml-2 border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                              title={`Matched on the lower bound of the manifest range ${f.version_guessed_from}; not counted in the totals. Pin the dependency and rescan.`}
+                              data-testid="sbom-finding-unverified"
+                            >
+                              Unverified version
+                            </Badge>
+                          ) : null}
                         </TableCell>
                         <TableCell className="text-sm text-zinc-600 dark:text-zinc-400 max-w-[120px] truncate" title={f.dependency ?? undefined}>
                           {(f.dependency ?? "").trim() || "—"}

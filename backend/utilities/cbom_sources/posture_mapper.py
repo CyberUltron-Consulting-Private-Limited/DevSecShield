@@ -30,8 +30,11 @@ from typing import Any
 
 __all__ = [
     "EVIDENCE",
+    "KERBEROS_KINDS",
     "MAPPED_TYPES",
     "LIBRARY_TYPES",
+    "PRODUCT_TYPES",
+    "crypto_product",
     "library_component",
     "posture_fact",
     "purl_identity",
@@ -539,21 +542,70 @@ def _cloud_ca(base: dict[str, Any], facts: dict[str, Any], algorithm: Any, key_s
     return base
 
 
+_ACCOUNT_TYPES = {"domain_controller": "Domain controller", "krbtgt": "krbtgt", "service_account": "Service account",
+                  "gmsa": "Group managed service account", "computer": "Computer"}  # the collector's account types
+
+
+def _kerberos(node_type: str, base: dict[str, Any], facts: dict[str, Any]) -> dict[str, Any]:
+    """An Active Directory domain (``ad_domain``) or one Kerberos account (``kerberos_account``) read by the scan
+    node's read-only LDAP collector: the D6 Kerberos and Active Directory register (#488 review 6031264030, D6).
+    ``verdict`` is None: neither is an at-rest or transport fact, so the at-rest KPIs never count it."""
+    base["verdict"] = None
+    if node_type == "ad_domain":
+        accounts = facts.get("accounts")
+        systems = facts.get("dc_operating_systems")
+        level = facts.get("domain_functional_level")
+        base.update({
+            "kind": "ad_domain", "native_type": "Active Directory domain",
+            "address": base["name"] or _text(facts.get("domain"), 200) or base["address"],
+            "domain_functional_level": level if isinstance(level, int) and not isinstance(level, bool) else None,
+            "domain_functional_level_name": _text(facts.get("domain_functional_level_name"), 60),
+            "krbtgt_password_last_set": _text(facts.get("krbtgt_password_last_set"), 25),
+            "accounts": {str(k): v for k, v in accounts.items() if isinstance(v, int) and not isinstance(v, bool)}
+            if isinstance(accounts, Mapping) else {},
+            "dc_operating_systems": [_text(v, 80) for v in systems[:20] if isinstance(v, str)]
+            if isinstance(systems, list) else [],
+            # account searches the collector cut (MAX_COMPUTERS, a stop): its tally is then a lower bound
+            "truncated": [_text(v, 60) for v in facts["truncated"][:10] if isinstance(v, str)]
+            if isinstance(facts.get("truncated"), list) else [],
+        })
+        return base
+    from backend.utilities.cbom_sources.classify_ext.ad import strongest_enctype  # the one enctype order
+
+    names = [str(v) for v in facts.get("enc_types") or [] if isinstance(v, str)] \
+        if isinstance(facts.get("enc_types"), list) else []
+    account_type = _text(facts.get("account_type"), 40)
+    base.update({
+        "kind": "kerberos_account", "native_type": _ACCOUNT_TYPES.get(account_type, account_type or "Kerberos account"),
+        "account_type": account_type, "domain": _text(facts.get("domain"), 200),
+        "key_algorithm": strongest_enctype(names) or "", "enc_types": ", ".join(names),
+        "enc_types_source": _text(facts.get("enc_types_source"), 20), "dc_default": _tri(facts.get("dc_default")),
+        "rc4_only": _tri(facts.get("rc4_only")), "password_last_set": _text(facts.get("password_last_set"), 25),
+    })
+    return base
+
+
 _LANES = {"kms_key": "sources_keys", "managed_key": "sources_keys", "key_store": "sources_keys",
           "storage_encryption": "sources_cloud", "glue_catalog": "sources_cloud", "load_balancer_tls": "sources_cloud",
           "cdn_tls": "sources_cloud", "api_tls": "sources_cloud", "cloud_secret": "sources_cloud",
           "key_vault": "sources_cloud", "cloud_ca": "sources_cloud", "db_encryption": "sources_database",
-          "database_config": "sources_database", "disk_encryption": "sources_host"}
+          "database_config": "sources_database", "disk_encryption": "sources_host",
+          # #488 review 6031264030 (D6): the AD collector's domain and Kerberos accounts
+          "kerberos_account": "sources_identity", "ad_domain": "sources_identity"}
+KERBEROS_KINDS = frozenset({"kerberos_account", "ad_domain"})
 MAPPED_TYPES = frozenset(_LANES)
 
 
 def posture_fact(node_type: str, facts: Any, *, fact_id: str, name: Any = None, location: Any = None,
                  algorithm: Any = None, key_size: Any = None, impact: Any = None, finding_codes: Iterable[Any] = (),
-                 source_label: str = "", source_kind: str = "") -> dict[str, Any] | None:
+                 source_label: str = "", source_kind: str = "",
+                 code_impacts: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
     """One stored Sources asset as a posture fact, or ``None`` when no posture register reads its type.  PURE.
 
     ``fact_id`` must be unique within the team view (``sources:<job>:<identity>``); ``source_label`` is printed in the
-    Source column ("Sources run #52 · AWS production"); the resource id goes in ``location``."""
+    Source column ("Sources run #52 · AWS production"); the resource id goes in ``location``.  ``code_impacts``: the
+    classifier's impact per code on this asset; kept for the fact's own codes (``code_impacts``), so a findings table
+    states the impact the asset was judged at, not the KB default (#493 review 6032906354 M1)."""
     if node_type not in MAPPED_TYPES:
         return None
     data = _facts(facts)
@@ -563,6 +615,9 @@ def posture_fact(node_type: str, facts: Any, *, fact_id: str, name: Any = None, 
     base = _base(node_type, fact_id=fact_id, kind=node_type, provider=provider, native=node_type, name=title,
                  location=where, source_label=source_label, impact=impact, codes=list(finding_codes or ()),
                  facts=data, lane=_LANES[node_type])
+    if isinstance(code_impacts, Mapping):
+        base["code_impacts"] = {code: str(code_impacts[code]) for code in base["finding_codes"]
+                                if code_impacts.get(code) in ("Critical", "High", "Medium", "Low")}
     if node_type in ("kms_key", "managed_key"):
         base["kind"] = "kms_key"
         return _key(node_type, base, data, algorithm, key_size)
@@ -583,7 +638,9 @@ def posture_fact(node_type: str, facts: Any, *, fact_id: str, name: Any = None, 
         return _managed_tls(node_type, base, data)
     if node_type in ("cloud_secret", "key_vault"):
         return _secret(node_type, base, data)
-    return _cloud_ca(base, data, algorithm, key_size)  # cloud_ca
+    if node_type in KERBEROS_KINDS:  # before the fall-through: a type without its branch would print as a private CA
+        return _kerberos(node_type, base, data)
+    return _cloud_ca(base, data, algorithm, key_size)  # cloud_ca (test_cbom_ad_followups: every lane has a branch)
 
 
 # ----------------------------------------------------------------------------------------------- D10 components
@@ -622,3 +679,74 @@ def library_component(node_type: str, facts: Any, *, name: Any = None, location:
     status = [label for code, label in _STATUS if code in codes]
     return {"name": title, "version": version, "purl": _text(data.get("purl"), 300), "ecosystem": ecosystem,
             "status": "; ".join(status), "codes": tuple(codes), "where": where}
+
+
+# ----------------------------------------------------------------------------------------------- D10 crypto products
+# The cryptographic products the estate relies on, read by a Sources collection (staging QA Q3-11): an HSM token's
+# PKCS#11 library, a KMIP key server, a key manager (Vault transit), a network appliance, and a cloud key service.
+# One component per product (and version when the product reports one): every key a cloud KMS holds names the same
+# service, so the D10 row is the service with every source that relies on it, not one row per key.
+PRODUCT_TYPES = frozenset({"key_store", "appliance_config", "kms_key", "managed_key", "key_vault"})
+_CLOUD_KMS = {"aws": "AWS Key Management Service (KMS)", "gcp": "Google Cloud Key Management Service",
+              "azure": "Azure Key Vault", "oci": "OCI Vault (Key Management)"}
+_STORE_PRODUCT = {"pkcs11": "HSM (PKCS#11)", "kmip": "KMIP key server", "vault_transit": "HashiCorp Vault",
+                  "vault": "HashiCorp Vault", "aws_kms_custom": "AWS KMS custom key store"}
+
+
+def crypto_product(node_type: str, facts: Any, *, name: Any = None, location: Any = None, source_kind: str = "",
+                   finding_codes: Iterable[Any] = ()) -> dict[str, Any] | None:
+    """A cryptographic product as a D10 component (``library_component``'s shape), or ``None``.  PURE.
+
+    * ``key_store``: the HSM's PKCS#11 library or token model and its version, the KMIP server's product, the key
+      manager (Vault transit);
+    * ``appliance_config``: the appliance's vendor platform (Cisco IOS / ASA, FortiOS, PAN-OS, F5 BIG-IP);
+    * ``kms_key`` / ``key_vault`` of a cloud account: the provider's key service (the key itself is a D6 row);
+      a ``managed_key`` of a key manager is covered by its ``key_store`` row and gives nothing here."""
+    if node_type not in PRODUCT_TYPES:
+        return None
+    data = _facts(facts)
+    where = _text(location, 200)
+    codes = tuple(str(c) for c in finding_codes or () if isinstance(c, str))
+    if node_type == "key_store":
+        store = str(data.get("store") or "")
+        product = _text(data.get("token_model") or data.get("library_manufacturer") or data.get("vendor")
+                        or data.get("custom_key_store_type") or _STORE_PRODUCT.get(store) or name, 120)
+        version = _text(data.get("library_version") or data.get("firmware_version") or data.get("version"), 60)
+        kind = _STORE_PRODUCT.get(store, "key store")
+        protocol = _text(data.get("cryptoki_version") and f"Cryptoki {data['cryptoki_version']}"
+                         or data.get("protocol_version") and f"KMIP {data['protocol_version']}", 40)
+        ecosystem = f"crypto product: {kind}" + (f" ({protocol})" if protocol else "")
+    elif node_type == "appliance_config":
+        product = _text(data.get("vendor_label") or data.get("vendor"), 120)
+        version = _text(data.get("os_version") or data.get("software_version") or data.get("firmware"), 60)
+        ecosystem = "crypto product: network appliance"
+        where = _text(data.get("appliance") or where, 200)
+    else:
+        provider = provider_of(node_type, data, where, source_kind)
+        if node_type == "managed_key" or provider not in _CLOUD_KMS:
+            return None
+        product, version, ecosystem = _CLOUD_KMS[provider], "", "crypto product: cloud key service"
+        where = _account_of(provider, where) or where
+    if not product:
+        return None
+    return {"name": product, "version": version, "purl": "", "ecosystem": ecosystem, "status": "",
+            "codes": codes if node_type != "kms_key" else (), "where": where}
+
+
+_ARN = re.compile(r"^arn:[^:]+:[^:]+:([^:]*):(\d{12}):")
+
+
+def _account_of(provider: str, location: str) -> str:
+    """``aws 111122223333 ap-south-1`` for an ARN, ``projects/<p>/locations/<l>`` for GCP, the vault host for Azure: the
+    place a cloud key service is used, so one D10 row lists where (not every key)."""
+    if provider == "aws":
+        match = _ARN.match(location)
+        return f"AWS account {match.group(2)}" + (f" {match.group(1)}" if match.group(1) else "") if match else ""
+    if provider == "gcp" and location.startswith("projects/"):
+        parts = location.split("/")
+        return "/".join(parts[:4]) if len(parts) >= 4 else location
+    if provider == "azure" and ".vault.azure.net" in location:
+        return location.split("/keys/", 1)[0].split("/secrets/", 1)[0]
+    if provider == "oci":
+        return location.split("/kms/", 1)[0]
+    return ""

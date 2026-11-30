@@ -285,6 +285,61 @@ and requires the resulting `POST /send_code`):
 python3 scripts/deploy/staging_browser_check.py --frontend-url https://<FRONTEND_HOST> --api-url https://<API_HOST>
 ```
 
+## Certificate identity re-key window (`CBOM_IDENTITY_WINDOW_HOURS`)
+
+The certificate identity migration (`q109certkey001`) moves every team's stored keys at deploy. For
+`CBOM_IDENTITY_WINDOW_HOURS` after that (`backend.env`; default 24, clamped to 1..720 hours; a non-number, `inf`, `NaN`
+or a negative value is refused, the default used and one log line `identity window setting REFUSED` written), each
+store write also re-keys rows that a process of the OLDER release wrote under the old identity. Then the scheduler
+makes one last pass per team (`identity window closed` in the log) and later writes skip that step (it cost 2-3 s per
+run at 20,000 certificates).
+
+A compose deploy runs the `migrate` one-shot first and recreates every container, so no older-release process is
+left once it finishes. If one did write after the window closed, that team would show a duplicate asset (the old key
+`removed`, the new key `present`) and the old key's open Q0 item closed as `observation` (counted as a gap the team
+closed), with a new item on the new key; accepted risks stay on the new key. Before a long or staggered rollout
+(old and new releases side by side for more than a day), raise the variable on the new release.
+
+## Migrations that build an index CONCURRENTLY
+
+`q102hist001` and `q110linkuq001` build their index `CONCURRENTLY` (writes are not blocked). Such a build waits for
+every transaction older than it, so an idle-in-transaction connection holds the `migrate` one-shot, and everything
+that waits for it. `q110linkuq001` waits at most 60 s per attempt (`lock_timeout`), three attempts, dropping the
+invalid index a failed attempt leaves; if the one-shot still fails on it, find the old sessions
+(`SELECT pid, state, xact_start, query FROM pg_stat_activity WHERE state LIKE 'idle in transaction%' ORDER BY
+xact_start`), end them (`pg_terminate_backend(pid)`) and run the deploy again: the migration is retry-safe.
+Worst-case total wait for `q110linkuq001` with a transaction that stays open: about 3.5 minutes. Attempt 1 waits
+60 s to build; attempts 2 and 3 each wait 60 s to drop the INVALID index it left; two 10 s pauses; one final 2 s
+wait to drop it (`DROP INDEX CONCURRENTLY`, so the table's readers and writers never queue behind it; when it cannot
+get its lock it logs "cleanup drop ... gave up" and the next run drops the index first): 3 x 60 s + 2 x 10 s + 2 s =
+202 s. Each build wait is cut at 60 s (`lock_timeout`); end the session and rerun.
+
+## Remediation plans move to their resource's key (`q111remgroup001`)
+
+`q111remgroup001` copies every stored CBOM Sources remediation plan and Jira ticket to its resource's own record
+(one per resource and team, whichever source read it). From then on that record is the resource's final word on
+every page, a reset to "not started" included. After the deploy, read the `migrate` one-shot's output for the lines
+that start `cbom sources cbom remediation group backfill`:
+
+* `blank newer than the plan copied team=<id> count=<n> keys=...`: on these resources a record with nothing planned
+  is newer than the plan that was copied. If a person had reset the plan before the upgrade, the older plan is shown
+  again: **make that reset again** (the keys are the first 12 characters of the record's `asset_key`).
+* `unplaced team=<id> count=<n>`: plans whose collected rows were purged; they stay where they were and show again
+  only when the same source reads the resource again.
+* `ticket conflict team=<id> shown=<key> not_shown=<keys>`: two Jira issues exist for one resource; the one shown is
+  kept, close the other in Jira.
+* `FAILED team=<id>`: that team's plans were not copied (the other teams were; the deploy goes on). Until it is run
+  again, a run that does not read the source holding a plan shows the resource as not started, and a plan edited
+  from such a run starts from blank. Run it again for that team (safe to repeat; it never replaces a record):
+
+  ```sh
+  docker exec dss-staging-backend-1 python -c "
+  from backend.get_db import get_db
+  from backend.utilities.cbom_sources import remediation_backfill as RB
+  with get_db().begin() as conn:
+      print(RB.backfill_all(conn, teams=[<team id>]))"
+  ```
+
 ## Rollback
 
 ```sh
@@ -341,8 +396,8 @@ optional for the backend: `CBOM_NODE_IMAGE_REF` (see "Scan node downloads").
 `backend.env` (backend-image containers only): `JWT_SECRET_KEY`, `JWT_REFRESH_SECRET_KEY`, `ENCRYPTION_KEY`,
 `CERTIN_HMAC_SECRET`, `CORS_ORIGINS`, `CBOM_PUBLIC_APP_URL`, mail (`SMTP_*`, `MAIL_FROM` or `TENANT_ID`,
 `CLIENT_ID`, `CLIENT_SECRET`, `EMAIL_SENDER`), `CBOM_AWS_*`, `CBOM_AI_*` (see "AI remediation"), `CBOM_CT_DISCOVERY`
-(see "Certificate Transparency discovery on staging"; not a secret), `CBOM_IDP_ALLOWED_PRIVATE`, `CBOM_EXTRA_CA_FILE`;
-the full list is `backend/.env.example`.
+(see "Certificate Transparency discovery on staging"; not a secret), `CBOM_IDP_ALLOWED_PRIVATE`, `CBOM_EXTRA_CA_FILE`,
+`CBOM_IDENTITY_WINDOW_HOURS` (see "Certificate identity re-key window"); the full list is `backend/.env.example`.
 
 ## AWS collection on staging (lab mode)
 
@@ -661,7 +716,11 @@ scan tries to reach the Internet or refuses an older database. Import a newer ar
 
 Air-gapped sites: `GIT_ALLOWED_HOSTS` (self-hosted Git; same value for backend and workers),
 `CBOM_IDP_ALLOWED_PRIVATE` + `CBOM_EXTRA_CA_FILE` (identity provider on a private network with a private CA),
-`DSS_SBOM_REGISTRY=0` (no public registry lookups).
+`DSS_SBOM_REGISTRY=0` (no public registry lookups). Public-registry lookups (PyPI, npm, api.github.com,
+deps.dev) are opt-in: they run only where `DSS_SBOM_REGISTRY=1`, and the variable is read in two places, so set it
+the same in both: `backend.env` (the API, for SBOMs stored before the worker resolved licences) **and** `.env`, which
+the scan worker and the CI/CD worker read (they resolve an SBOM's licences, authors and hashes once, when the scan
+finishes). Unset means off in both.
 
 Integrations (Settings > Integrations: ServiceNow, syslog / Splunk HEC, signed webhooks, OSCAL push). Every
 connection goes through one SSRF guard (`backend/utilities/integrations/outbound.py`): loopback, link-local / cloud

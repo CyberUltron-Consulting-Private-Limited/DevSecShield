@@ -72,6 +72,17 @@ class Collection:
     metadata: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
     # how the collection was made (``collection_info``: method, window, credential reference by name only); D1 prints it
     info: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
+    # where its job read from (``resource_identity.job_scope``): a private address or a single-label name it reports
+    # is one resource only within this network (the scan node's segment) or machine (the node), review 6039899144 M2
+    network_scope: str = field(default="", compare=False, repr=False)
+    machine_scope: str = field(default="", compare=False, repr=False)
+    # a newer attempt of this source that read nothing (``latest_collections``): its job id and when it finished; the
+    # documents say "newest collection read nothing on <date>; last read <date>" (review 6039899144 M4)
+    newer_attempt_job_id: int | None = field(default=None, compare=False, repr=False)
+    newer_attempt_at: _dt.datetime | None = field(default=None, compare=False, repr=False)
+    # the source's collect-job history (``collection_history``): successful collections, the first one, and the latest
+    # attempt whatever its status (D1's "Scans", "First scanned" and "Last attempt"; staging QA2 Q1-02)
+    history: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def label(self) -> str:
@@ -102,6 +113,31 @@ class SourcesRow:
     # the parts its standards statuses are judged on (classify.standards_parts): the team roll-up judges each
     # collection's CNSA 2.0 / FIPS 140-3 requirements on them (cbom_sources.frameworks, CB-16)
     standards_parts: tuple[tuple[str, Any, Any], ...] = field(default=(), compare=False, repr=False)
+    # code -> the impact the classifier gave that code on this asset (``classify.shown``'s ``impacts``): a code whose
+    # impact depends on the facts (a domain's functional level, a key's size) keeps it in the posture facts, so a
+    # deliverable's findings table never falls back to the KB default for it (#493 review 6032906354 M1)
+    code_impacts: dict[str, str] = field(default_factory=dict, compare=False, repr=False)
+    # the other (still existing) sources that read the same resource, when this row is the observation kept
+    # (``resolve``: one asset counted once; staging QA Q3-01)
+    also_seen: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    also_seen_keys: tuple[str, ...] = field(default=(), compare=False, repr=False)  # their collection keys
+    # the stored algorithm and key size (``CbomCollectedAsset``): D13's population reads the asset's function from
+    # them (``waves.population_from_rows``), as the roadmap does from the stored row (review 6038529822 M2)
+    algorithm: str | None = field(default=None, compare=False, repr=False)
+    key_size: int | None = field(default=None, compare=False, repr=False)
+
+
+def is_deleted_source(collection: Any) -> bool:
+    """THE rule for a collection whose source was deleted (``Collection.source_kind`` is "" then): its last collection
+    is history, never current population or posture evidence. The team roll-up (D1, D12, D14, posture), the dashboard
+    and the certificate / network estates all ask this one function (staging QA2 Q1-01)."""
+    return not str(getattr(collection, "source_kind", "") or "")
+
+
+def current_only(found: SourcesResult) -> SourcesResult:
+    """``found`` without the collections (and rows) of deleted sources: what every population count reads."""
+    return SourcesResult(collections=[c for c in found.collections if not is_deleted_source(c)],
+                         rows=[r for r in found.rows if not is_deleted_source(r.collection)])
 
 
 # remediation status of a Sources finding (waves) -> the dashboard's finding status buckets
@@ -160,6 +196,17 @@ def _algorithm_type(node_type: str, cdx_type: str) -> str:
     return "configuration"
 
 
+def code_impacts(view: Mapping[str, Any]) -> dict[str, str]:
+    """The classifier's impact per code of a judged view (``classify.shown`` / ``classify.classify``), for the codes
+    the view shows; empty when the rules could not re-read the asset (``impacts`` None)."""
+    impacts = view.get("impacts")
+    if not isinstance(impacts, Mapping):
+        return {}
+    shown_codes = {c for c in view.get("finding_codes") or [] if isinstance(c, str)}
+    return {str(c): str(i) for c, i in impacts.items()
+            if c in shown_codes and i in ("Critical", "High", "Medium", "Low")}
+
+
 def node_row(asset: Any, collection: Collection, view: Mapping[str, Any]) -> dict[str, Any]:
     """A stored ``CbomCollectedAsset`` (judged today: ``view`` is ``classify.shown``) as a code-scan results[] row.
 
@@ -172,7 +219,11 @@ def node_row(asset: Any, collection: Collection, view: Mapping[str, Any]) -> dic
     facts = asset.facts if isinstance(asset.facts, dict) else {}
     codes = [c for c in (view.get("finding_codes") or []) if isinstance(c, str) and c]
     impact = view.get("impact") if view.get("impact") in ("Critical", "High", "Medium", "Low") else None
-    qv = asset.quantum_vulnerable
+    from backend.utilities.cbom_sources.posture import stored_verdict
+
+    # the verdict every count reads: a symmetric cipher, MAC or hash is never quantum-vulnerable (review 6038529822
+    # M5, the class function's own rule), so readiness, the dashboard and the documents follow the grade
+    qv = stored_verdict(asset)
     # a finding is weak unless its only codes are quantum verdicts; an impact without any code is a weakness too
     weak = bool(impact) and (not codes or any(c not in _NOT_WEAK for c in codes))
     name = asset.name or asset.algorithm or asset.asset_type
@@ -201,8 +252,25 @@ def node_row(asset: Any, collection: Collection, view: Mapping[str, Any]) -> dic
 
 
 # ----------------------------------------------------------------------------- loading (the one DB read)
-def latest_jobs(session: Any, team_id: int, *, limit: int = 2_000) -> list[Any]:
-    """The newest successful collect job of each source (newest first)."""
+def read_nothing(job: Any) -> bool:
+    """A collect job that finished "success" but read nothing: ``jobs`` gives it the ``failed`` outcome exactly when
+    it stored no row other than coverage rows (every target skipped, refused or unreachable), and refunds it.  The
+    refund rule (``jobs.complete``) and OSCAL (``integrations.oscal``: "nothing read") already treat it as no
+    collection; so do the documents (review 6039899144 M4)."""
+    return getattr(job, "status", None) == "success" and getattr(job, "outcome", None) == "failed"
+
+
+def latest_collections(session: Any, team_id: int, *, limit: int = 2_000) -> list[tuple[Any, Any]]:
+    """``(job, newer)`` per source, newest first: ``job`` is the source's newest successful collect job that read
+    something, ``newer`` the newest attempt after it that read nothing (``read_nothing``), else None.
+
+    A newer attempt that read nothing never replaces the source's last real collection: before review 6039899144 M4
+    one failed run with zero assets dropped every certificate of the source from D8 and the certificate hygiene list
+    (15 -> 0).  A source whose every job read nothing keeps its newest one (``newer`` None), so D1 / D2 still name it
+    with what it read: nothing."""
+    from types import SimpleNamespace
+
+    from sqlalchemy import or_
     from sqlmodel import select
 
     from backend.new_models import CbomCollectionJob, CbomCollectionSource
@@ -210,15 +278,152 @@ def latest_jobs(session: Any, team_id: int, *, limit: int = 2_000) -> list[Any]:
 
     sources = {s.id: s for s in session.exec(select(CbomCollectionSource).where(
         CbomCollectionSource.team_id == team_id)).all()}
-    latest: dict[str, Any] = {}
+    usable: dict[str, Any] = {}
+    empty: dict[str, Any] = {}  # the newest attempt that read nothing, per source, until a usable one is found
+    order: list[str] = []
+    seen = 0
     for job in session.exec(select(CbomCollectionJob).where(
             CbomCollectionJob.team_id == team_id, CbomCollectionJob.kind == "collect",
             CbomCollectionJob.status == "success", CbomCollectionJob.run_id.is_not(None))  # type: ignore[union-attr]
             .order_by(CbomCollectionJob.finished_at.desc().nulls_last(),  # type: ignore[union-attr]
                       CbomCollectionJob.id.desc())  # type: ignore[union-attr]
             .limit(limit)).all():
-        latest.setdefault(ID.job_source_ref(job, sources.get(job.source_id or 0)), job)
-    return list(latest.values())
+        seen += 1
+        ref = ID.job_source_ref(job, sources.get(job.source_id or 0))
+        if ref in usable:
+            continue
+        if ref not in order:
+            order.append(ref)
+        if read_nothing(job):
+            empty.setdefault(ref, job)
+            continue
+        usable[ref] = job
+    # review 6058574998 F7: the window is shared by every job, so a source whose recent attempts all read nothing (an
+    # hourly schedule failing for weeks) or that ran long ago can have its last real read outside it.  Each existing
+    # source without a real read in the window is asked for its own newest one (one indexed query per such source,
+    # usually none); a deleted source is history and keeps what the window holds.
+    found = 0
+    for source in sources.values():
+        ref = ID.job_source_ref(SimpleNamespace(params={}, source_id=source.id, id=0), source)
+        if ref in usable or (ref not in empty and seen < limit):
+            continue  # a real read in the window, or none anywhere (the window held every job and none of this one)
+        job = session.exec(select(CbomCollectionJob).where(
+            CbomCollectionJob.team_id == team_id, CbomCollectionJob.source_id == source.id,
+            CbomCollectionJob.kind == "collect", CbomCollectionJob.status == "success",
+            CbomCollectionJob.run_id.is_not(None),  # type: ignore[union-attr]
+            or_(CbomCollectionJob.outcome.is_(None), CbomCollectionJob.outcome != "failed"))  # type: ignore[union-attr]
+            .order_by(CbomCollectionJob.finished_at.desc().nulls_last(),  # type: ignore[union-attr]
+                      CbomCollectionJob.id.desc()).limit(1)).first()  # type: ignore[union-attr]
+        if job is None or ID.job_source_ref(job, source) != ref:
+            continue
+        found += 1
+        usable[ref] = job
+        if ref not in order:
+            order.append(ref)
+    out = [(usable[ref], empty.get(ref)) if ref in usable else (empty[ref], None) for ref in order]
+    if found:  # newest first, as the window gives them
+        out.sort(key=lambda pair: (_aware(pair[0].finished_at or pair[0].created_at), pair[0].id or 0), reverse=True)
+    return out
+
+
+def latest_jobs(session: Any, team_id: int, *, limit: int = 2_000) -> list[Any]:
+    """The latest collection of each source (``latest_collections``: the newest successful collect job that read
+    something, else its newest one), newest first."""
+    return [job for job, _newer in latest_collections(session, team_id, limit=limit)]
+
+
+# "Nothing collected: <target>: <code> (<detail>)" (scan node ``zscollect``): the code is the attempt's reason
+_NOTHING_CODE = re.compile(r"Nothing collected: .*?: ([a-z][a-z0-9_]{2,40})\b")
+_OPEN_STATUSES = {"pending": "waiting", "claimed": "running"}
+
+
+def attempt_reason(status: Any, error: Any, outcome: Any = None) -> str | None:
+    """A short reason for a collect attempt that did not read everything ("auth_failed", "expired", "partial"), None
+    for a complete success. Never a secret: the collector's own error code, else the first words of its message."""
+    status = str(status or "")
+    if status == "success":
+        return None if outcome in (None, "", "ok") else str(outcome)
+    if status in _OPEN_STATUSES:
+        return _OPEN_STATUSES[status]
+    found = _NOTHING_CODE.search(str(error or ""))
+    if found:
+        return found.group(1)
+    if status in ("expired", "cancelled") and not error:
+        return status
+    text = " ".join(str(error or status or "failed").split())
+    return text if len(text) <= 60 else text[:59].rstrip() + "\u2026"
+
+
+def collection_history(session: Any, team_id: int, sources: Mapping[int, Any]) -> dict[str, dict[str, Any]]:
+    """Per source ref (``identity.job_source_ref``): how many collections succeeded (``scans``), when the first one
+    finished (``first_scanned``) and the latest attempt whatever its status (``last_attempt_*``: run, job, status,
+    reason, time). D1's Sources rows print it (staging QA2 Q1-02).
+
+    Aggregated in SQL (#497 review M3: reading every job's params was 2.1 s and 529 MB at 60k jobs): one statement for
+    the per-source totals (success count, first success, newest creation time), grouped by source id over the history
+    index (``ix_cbomcollectionjob_team_source_hist``: no row and no params read) plus, UNION ALL, a deleted source's
+    detached jobs grouped by the uid their params kept; then one statement for each source's newest job, found by
+    (source, created_at) on the same index, of which only status, error and outcome are read."""
+    import sqlalchemy as sa
+
+    from backend.new_models import CbomCollectionJob as J
+
+    base = (J.team_id == team_id, J.kind == "collect", J.run_id.is_not(None))  # type: ignore[union-attr]
+    ok = J.status == "success"
+    done_at = sa.case((ok, sa.func.coalesce(J.finished_at, J.created_at)), else_=None)
+    measures = (sa.func.sum(sa.case((ok, 1), else_=0)), sa.func.min(done_at), sa.func.max(J.created_at))
+    # a detached job (its source deleted): the uid its params kept, else its name
+    uid = J.params["source_uid"].as_string()  # type: ignore[index]
+    name = J.params["source_name"].as_string()  # type: ignore[index]
+    detached = sa.case((uid.is_not(None), sa.literal("u:") + uid), else_=sa.literal("n:") + sa.func.coalesce(name, ""))
+    attached_q = (sa.select(J.source_id, sa.literal(None, sa.String).label("g"), *measures)
+                  .where(*base, J.source_id.is_not(None)).group_by(J.source_id))  # type: ignore[union-attr]
+    detached_q = (sa.select(sa.literal(None, sa.Integer).label("source_id"), detached.label("g"), *measures)
+                  .where(*base, J.source_id.is_(None)).group_by(detached))  # type: ignore[union-attr]
+    totals = [(f"i:{sid}" if sid is not None else g, sid, scans, first, newest)
+              for sid, g, scans, first, newest in session.execute(sa.union_all(attached_q, detached_q)).all()]
+    pairs = sorted({(sid, newest) for _k, sid, _s, _f, newest in totals if sid is not None and newest is not None})
+    loose = sorted({newest for _k, sid, _s, _f, newest in totals if sid is None and newest is not None})
+    latest: dict[str, Any] = {}  # group -> its newest job (created_at, then id), status / error / outcome only
+    for start in range(0, max(len(pairs), len(loose)), 250):
+        found = [sa.and_(J.source_id.is_(None), J.created_at.in_(loose[start:start + 250]))]  # type: ignore[union-attr]
+        if pairs[start:start + 250]:
+            found.append(sa.tuple_(J.source_id, J.created_at).in_(pairs[start:start + 250]))
+        for row in session.execute(sa.select(J.source_id, detached, J.id, J.run_id, J.status, J.error, J.outcome,
+                                             J.created_at, J.finished_at).where(*base, sa.or_(*found))).all():
+            key = f"i:{row[0]}" if row[0] is not None else row[1]
+            held = latest.get(key)
+            if held is None or (row[7], row[2]) > (held[6], held[1]):
+                latest[key] = (key, *row[2:])
+    totals = [(key, scans, first, newest) for key, _sid, scans, first, newest in totals]
+    rows = []
+    for key, scans, first, newest in totals:
+        row = latest.get(key)
+        if row is not None and row[6] == newest:
+            rows.append((key, scans, first, *row[1:]))
+    out: dict[str, dict[str, Any]] = {}
+    for key, scans, first, job_id, run_id, status, error, outcome, created, finished in rows:
+        kind, _sep, value = str(key).partition(":")
+        if kind == "i":
+            source = sources.get(int(value))
+            ref = source.source_uid if source is not None and source.source_uid else f"source-{value}"
+        else:
+            ref = value if kind == "u" else f"deleted:{value or job_id}"
+        if isinstance(first, str):  # SQLite returns the aggregated time as text
+            first = _dt.datetime.fromisoformat(first)
+        h: dict[str, Any] = {"scans": int(scans or 0), "first_scanned": _aware(first) if first is not None else None,
+                             "last_attempt_run_id": int(run_id), "last_attempt_job_id": int(job_id),
+                             "last_attempt_status": str(status), "last_attempt_at": _aware(finished or created),
+                             "last_attempt_reason": attempt_reason(status, error, outcome)}
+        held = out.get(ref)
+        if held is not None:  # a source's attached and detached jobs (rare): one history, the newer attempt
+            h["scans"] += held["scans"]
+            firsts = [f for f in (h["first_scanned"], held["first_scanned"]) if f is not None]
+            h["first_scanned"] = min(firsts) if firsts else None
+            if (held["last_attempt_at"], held["last_attempt_job_id"]) > (h["last_attempt_at"], h["last_attempt_job_id"]):
+                h.update({k: v for k, v in held.items() if k.startswith("last_attempt")})
+        out[ref] = h
+    return out
 
 
 @dataclass
@@ -295,7 +500,10 @@ def credential_reference(session: Any, source: Any) -> str:
 def load_sources_result(session: Any, team_id: int, now: _dt.datetime | None = None) -> SourcesResult:
     from sqlmodel import select
 
-    from backend.new_models import CbomCollectedAsset, CbomCollectionSource, CbomRemediationAssignment
+    from backend.new_models import (
+        CbomCollectedAsset,
+        CbomCollectionSource,
+    )
     from backend.utilities.cbom_sources import clause_evidence as CE
     from backend.utilities.cbom_sources import crypto_kb
     from backend.utilities.cbom_sources import identity as ID
@@ -304,9 +512,15 @@ def load_sources_result(session: Any, team_id: int, now: _dt.datetime | None = N
     today = _aware(now or _dt.datetime.now(UTC)).replace(tzinfo=None)  # classify works in naive UTC
     sources = {s.id: s for s in session.exec(select(CbomCollectionSource).where(
         CbomCollectionSource.team_id == team_id)).all()}
+    from backend.new_models import CbomScanNode
+    from backend.utilities.cbom_sources.resource_identity import job_scope
+
+    nodes = {n.id: n for n in session.exec(select(CbomScanNode).where(CbomScanNode.team_id == team_id)).all()}
     out = SourcesResult()
-    for job in latest_jobs(session, team_id):
+    history = collection_history(session, team_id, sources)
+    for job, newer in latest_collections(session, team_id):
         source = sources.get(job.source_id or 0)
+        network, machine = job_scope(job, nodes.get(job.node_id or 0), ID.job_source_ref(job, source))
         assets = [a for a in session.exec(select(CbomCollectedAsset).where(
             CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.job_id == job.id,
             CbomCollectedAsset.attempt == job.attempts).order_by(CbomCollectedAsset.id)).all()
@@ -316,7 +530,11 @@ def load_sources_result(session: Any, team_id: int, now: _dt.datetime | None = N
             source_name=ID.job_source_name(job, source), source_kind=(source.kind if source is not None else ""),
             observed_at=_aware(job.finished_at or job.created_at), asset_count=len(assets),
             endpoints_probed=sum(1 for a in assets if a.asset_type in NETWORK_TYPES),
-            metadata=_source_metadata(source, job), info=collection_info(session, source, job))
+            metadata=_source_metadata(source, job), info=collection_info(session, source, job),
+            network_scope=network, machine_scope=machine,
+            newer_attempt_job_id=int(newer.id) if newer is not None else None,
+            newer_attempt_at=_aware(newer.finished_at or newer.created_at) if newer is not None else None,
+            history=history.get(ID.job_source_ref(job, source), {}))
         out.collections.append(collection)
         for asset in assets:
             # its identity in its own source; link_certificates gives certificates their cross-source asset key
@@ -328,20 +546,46 @@ def load_sources_result(session: Any, team_id: int, now: _dt.datetime | None = N
                                        target=asset.target, facts=dict(asset.facts or {}),
                                        asset_key=ID.stable_key("node", collection.source_ref, own),
                                        clause_evidence=CE.evidence_by_code(asset, rule_codes) if rule_codes else {},
-                                       standards_parts=_parts(asset)))
-    # the remediation status a finding has on the Sources pages (waves): open / in_progress / done / accepted_risk
-    keys = list(dict.fromkeys(item.asset_key for item in out.rows))
-    status: dict[str, str] = {}
+                                       standards_parts=_parts(asset), code_impacts=code_impacts(view),
+                                       algorithm=asset.algorithm, key_size=asset.key_size))
+    link_certificates(out.rows)
+    link_resources(out.rows)
+    remediation_statuses(session, team_id, out.rows)
+    out.collections.sort(key=lambda c: (c.source_name.casefold(), c.source_ref))
+    return out
+
+
+def remediation_statuses(session: Any, team_id: int, rows: list[SourcesRow]) -> None:
+    """Each row's ``remediation_status`` (open / in_progress / done / accepted_risk): the assignment of its RESOURCE,
+    ``remediation_group.resolve`` over the group key and every copy's key of the rows that share its identity, the
+    rule waves and the run list use too (review 6060688856 M4).  Every copy gets the same status, so the row
+    "latest observation wins" keeps carries it whichever source that is."""
+    from sqlmodel import select
+
+    from backend.new_models import CbomRemediationAssignment
+    from backend.utilities.cbom_sources import remediation_group as RG
+
+    groups: dict[str, list[SourcesRow]] = {}
+    group_keys: dict[str, set[str]] = {}
+    for item in rows:
+        groups.setdefault(item.identity, []).append(item)
+        gk = RG.row_group_key(item.node_type, item.target, item.row.get("location"), item.facts,
+                              team_id=team_id, network=item.collection.network_scope,
+                              machine=item.collection.machine_scope, cluster=item.collection.source_ref)
+        if gk:
+            group_keys.setdefault(item.identity, set()).add(gk)
+    keys = list(dict.fromkeys([*(item.asset_key for item in rows), *(k for ks in group_keys.values() for k in ks)]))
+    found: dict[str, Any] = {}
     for start in range(0, len(keys), 500):
         for a in session.exec(select(CbomRemediationAssignment).where(
                 CbomRemediationAssignment.team_id == team_id,
                 CbomRemediationAssignment.asset_key.in_(keys[start:start + 500]))).all():  # type: ignore[attr-defined]
-            status[a.asset_key] = a.status or "open"
-    for item in out.rows:
-        item.row["remediation_status"] = status.get(item.asset_key, "open")
-    link_certificates(out.rows)
-    out.collections.sort(key=lambda c: (c.source_name.casefold(), c.source_ref))
-    return out
+            found[a.asset_key] = a
+    for ident, members in groups.items():
+        own = members[0].asset_key
+        resolved = RG.resolve(found, sorted(group_keys.get(ident, ())), [m.asset_key for m in members], own)
+        for item in members:
+            item.row["remediation_status"] = resolved.status or "open"
 
 
 def _source_metadata(source: Any, job: Any) -> dict[str, Any]:
@@ -391,6 +635,51 @@ def link_certificates(rows: list[SourcesRow]) -> int:
             item.identity = key
             changed += 1
     return changed
+
+
+def link_resources(rows: list[SourcesRow]) -> int:
+    """Give every row that names a resource two sources can both read (``resource_identity``: a cloud resource id,
+    ``host:port``, or target + location) that cross-source identity, so "latest observation wins" counts it once
+    (staging QA Q3-01: two IAM roles reading one AWS account printed every key, bucket and listener twice).  A key two
+    rows of one collection share is ambiguous: those rows keep their own identity.  Idempotent; returns the rows whose
+    identity changed."""
+    from backend.utilities.cbom_sources.resource_identity import (
+        PREFIX,
+        resource_identity,
+    )
+
+    keys: dict[int, str] = {}
+    seen: dict[tuple[str, str], int] = {}
+    for index, item in enumerate(rows):
+        if item.identity.startswith(PREFIX):
+            continue
+        if not item.identity.startswith("node|"):
+            continue  # a certificate's cross-source key (link_certificates) or a hand-made identity
+        key = resource_identity(item.node_type, item.target, item.row.get("location"), item.facts,
+                                network=item.collection.network_scope, machine=item.collection.machine_scope,
+                                cluster=item.collection.source_ref)
+        if key is None:
+            continue
+        own = (item.collection.key, key)
+        seen[own] = seen.get(own, 0) + 1
+        keys[index] = key
+    changed = 0
+    for index, key in keys.items():
+        item = rows[index]
+        if seen[(item.collection.key, key)] > 1:
+            continue
+        item.identity = key
+        changed += 1
+    return changed
+
+
+def _rank(item: SourcesRow) -> tuple:
+    """The observation kept for an identity (``resource_identity.rank``, the same rule): a source that still exists
+    before a deleted one, then an observation with a quantum verdict, then the newer collection, then the higher job
+    id.  Latest observation wins, so a stale source never hides a fresh read (review 6060688856 M1); the plan and the
+    ticket are the resource's, whichever row is kept (``remediation_group``)."""
+    return (not is_deleted_source(item.collection), item.row.get("quantum_safe") is not None,
+            item.collection.observed_at, item.collection.job_id)
 
 
 # ----------------------------------------------------------------------------- latest observation wins
@@ -486,12 +775,26 @@ def resolve(code_observations: Iterable[tuple[int, _dt.datetime, str]], rows: It
         at = _aware(created)
         if canon not in newest_code or at > newest_code[canon]:
             newest_code[canon] = at
+    link_resources(rows)  # idempotent: rows built without load_sources_result get their resource identities too
     best: dict[str, SourcesRow] = {}
+    members: dict[str, list[SourcesRow]] = {}  # only identities read more than once (50k rows: no list per row)
     for item in rows:
         held = best.get(item.identity)
-        if held is None or (item.collection.observed_at, item.collection.job_id) > (
-                held.collection.observed_at, held.collection.job_id):
+        if held is None:
             best[item.identity] = item
+            continue
+        members.setdefault(item.identity, [held]).append(item)
+        if _rank(item) > _rank(held):
+            best[item.identity] = item
+    for ident, group in members.items():  # the other sources that read it (deleted sources are never named)
+        item = best[ident]
+        if len(group) > 1:
+            others = [m for m in sorted(group, key=_rank, reverse=True)
+                      if m is not item and not is_deleted_source(m.collection)
+                      and m.collection.key != item.collection.key]
+            item.also_seen = tuple(dict.fromkeys(m.collection.label for m in others
+                                                 if m.collection.label != item.collection.label))
+            item.also_seen_keys = tuple(dict.fromkeys(m.collection.key for m in others))
     kept: list[SourcesRow] = []
     winners_at: dict[str, _dt.datetime] = {}
     for ident, item in best.items():
@@ -507,6 +810,64 @@ def resolve(code_observations: Iterable[tuple[int, _dt.datetime, str]], rows: It
                       aliases={ident: canon for _s, _c, ident, canon in code_list if canon != ident})
 
 
-__all__ = ["Collection", "link_certificates", "NETWORK_TYPES", "REMEDIATION_BUCKET", "ORIGIN_CODE", "ORIGIN_SOURCES", "Resolution", "SourcesResult",
-           "SourcesRow", "cert_identity", "code_cert_identities", "code_row_identity", "latest_jobs",
-           "load_sources_result", "node_row", "origin_label", "resolve"]
+def dedup_counts(rows: Iterable[SourcesRow], resolution: Resolution) -> dict[str, int]:
+    """How "latest observation wins" (``resolve``) counted the rows of current collections, each bucket counted
+    (SOW audit A-09, review 6038529822 B1): ``same_source_places`` (a certificate one source read at another place),
+    ``cross_source`` (an asset another source also read: a certificate, or a resource ``resource_identity`` keys; the
+    kept observation is counted),
+    ``to_code`` (a certificate a code scan saw at the same time or later; the code row is counted), and
+    ``estate_repeats`` (current Sources occurrences of one estate asset beyond the first: one endpoint two probes
+    read, ``asset_keys.distinct_assets``, the estate store's own key)."""
+    from backend.utilities.cbom_sources import asset_keys as AK
+
+    kept = [r for r in resolution.sources_rows if not is_deleted_source(r.collection)]
+    winner = {r.identity: r for r in resolution.sources_rows}
+    kept_ids = {id(r) for r in resolution.sources_rows}
+    out = {"same_source_places": 0, "cross_source": 0, "to_code": 0}
+    for row in rows:
+        if is_deleted_source(row.collection) or id(row) in kept_ids:
+            continue
+        held = winner.get(row.identity)
+        if held is None:
+            out["to_code"] += 1
+        elif held.collection.source_ref == row.collection.source_ref:
+            out["same_source_places"] += 1
+        else:
+            out["cross_source"] += 1
+    # only rows that can link to another source's (certificates, endpoints, cloud resources) can repeat an estate
+    # asset; every other row is its own asset by construction (``estate._linkless``), so it is not correlated
+    linkable = [r for r in kept if r.node_type in AK.CERT_TYPES or r.node_type in AK.ENDPOINT_TYPES
+                or r.row.get("algorithm_type") == "certificate"
+                or AK._maybe_cloud((r.facts or {}).get("identity")) or AK._maybe_cloud(r.row.get("location"))]
+    out["estate_repeats"] = len(linkable) - AK.distinct_assets(linkable) if linkable else 0
+    return out
+
+
+__all__ = [
+    "NETWORK_TYPES",
+    "ORIGIN_CODE",
+    "ORIGIN_SOURCES",
+    "REMEDIATION_BUCKET",
+    "Collection",
+    "Resolution",
+    "SourcesResult",
+    "SourcesRow",
+    "attempt_reason",
+    "cert_identity",
+    "code_cert_identities",
+    "code_row_identity",
+    "collection_history",
+    "current_only",
+    "dedup_counts",
+    "is_deleted_source",
+    "latest_collections",
+    "latest_jobs",
+    "link_certificates",
+    "link_resources",
+    "load_sources_result",
+    "node_row",
+    "origin_label",
+    "read_nothing",
+    "remediation_statuses",
+    "resolve",
+]

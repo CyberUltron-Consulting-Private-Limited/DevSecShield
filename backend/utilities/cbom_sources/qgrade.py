@@ -361,8 +361,13 @@ NO_ANSWER_CHECK = "no answer"
 
 def coverage_kind(facts: dict[str, Any] | None) -> str:
     """``gap`` (an unread scope), ``by_choice`` (left out by the team), ``no_answer`` (an address that answered on no
-    probed port: nothing there to read, FP-1) or ``not_present`` (the target has no such thing)."""
+    probed port: nothing there to read, FP-1), ``not_present`` (the target has no such thing) or ``enrichment`` (a
+    listed asset missing one added fact, ``common.enrichment_only``: no scope is unread, review 6058574998 F3)."""
+    from backend.utilities.cbom_sources.common import enrichment_only
+
     facts = facts if isinstance(facts, dict) else {}
+    if enrichment_only(facts):
+        return "enrichment"
     status = str(facts.get("status") or "").strip()
     check = str(facts.get("check") or "").strip()
     detail = str(facts.get("detail") or "")
@@ -519,11 +524,18 @@ def disallowed_now(row: Any) -> bool:
 
 
 def graded_pqc_class(cls: str, row: Any, disallowed: bool | None = None) -> str:
-    """The class the grade reads: ``posture.classify_pqc``'s, except that a not-applicable asset whose algorithm
-    SP 800-131A disallows is ``deprecated`` (FORMULA_TEXT "class"; rules 24-25). ``disallowed``: the caller's
-    ``disallowed_now(row)`` when it has it."""
-    if cls != "not-applicable":
+    """The class the grade reads: ``posture.classify_pqc``'s, except that an asset whose algorithm SP 800-131A
+    disallows is ``deprecated`` when it has no public-key class: a not-applicable one (FORMULA_TEXT "class"; rules
+    24-25), or a symmetric cipher, MAC, hash or KDF the class function read as weakened or quantum-safe (DES, Triple
+    DES, RC4, MD5 a collector marked quantum-vulnerable or safe: review 6057476173 B1). A disallowed asset is outside
+    readiness, so it never reads "ready". ``disallowed``: the caller's ``disallowed_now(row)`` when it has it."""
+    if cls not in ("not-applicable", "grover-weakened", "quantum-safe"):
         return cls
+    if cls != "not-applicable":
+        facts = getattr(row, "facts", None)
+        if P.symmetric_key(str(getattr(row, "asset_type", "") or ""), getattr(row, "algorithm", None),
+                           facts if isinstance(facts, dict) else {}, getattr(row, "key_size", None)) is None:
+            return cls  # a post-quantum or hybrid asset keeps its class; only a symmetric one is "deprecated"
     return "deprecated" if (disallowed_now(row) if disallowed is None else disallowed) else cls
 
 
@@ -764,7 +776,7 @@ class GradeContext:
         explain = {**empty, "fallback": False, "anchor": False, "missing": [], "assumed": [], "provenance": "observed",
                    "item_kind": "scope", "coverage": kind, "check": facts.get("check"), "status": status,
                    "sp800_131a_disallowed": False, "correlation": None}
-        if kind in ("not_present", "no_answer"):
+        if kind in ("not_present", "no_answer", "enrichment"):
             return RowGrade(None, "not_an_item", None, self._stamp(explain))
         reason = "excluded_by_choice" if kind == "by_choice" else "coverage_gap"
         target = str(row.target or "")

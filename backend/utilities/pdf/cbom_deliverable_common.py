@@ -57,9 +57,7 @@ from backend.utilities.dashboard.cbom_team_rollup import (
     TeamCbomView,
 )
 from backend.utilities.pdf import cbom_deliverable_text as authored
-from backend.utilities.pdf.report_fonts import needs_unicode_font, unicode_paragraph
 from backend.utilities.pdf.report_branding import (
-    masthead_cover_rows,
     BAR_LOW,
     BAR_MEDIUM,
     BAR_UNKNOWN,
@@ -95,7 +93,9 @@ from backend.utilities.pdf.report_branding import (
     get_report_styles,
     make_cover_callback,
     make_footer_callback,
+    masthead_cover_rows,
 )
+from backend.utilities.pdf.report_fonts import needs_unicode_font, unicode_paragraph
 
 TEMPLATE_VERSION = "1.0"
 
@@ -291,19 +291,28 @@ def sow_number(report_key: str) -> int | None:
     return int(value) if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def document_digest_of(view: TeamCbomView, number: int | str) -> str:
+    """The digest of one document (``TeamCbomView.digest_for``: only the parts it prints), else the team's."""
+    digits = re.sub(r"[^0-9]", "", number) if isinstance(number, str) else str(int(number))
+    per_document = getattr(view, "digest_for", None)
+    return str((per_document(int(digits or 0)) if callable(per_document) else None)
+               or getattr(view, "document_digest", None) or view.fingerprint or "")
+
+
 def document_id(view: TeamCbomView, number: int | str) -> str:
     """``CBOM-D08-T1-20261019-ab12cd34``: SOW deliverable ID (two digits, D01 ... D14), team, as-of day, fingerprint.
 
-    The fingerprint part is the first 8 hex characters of ``view.document_digest`` (padded with
-    zeros when it is shorter or empty): the scans and collections, plus the team settings and register
-    inputs the documents print (regulatory profile, source metadata, grade inputs). The same content
-    always yields the same ID, and different content never shares one (SOW review M1).
+    The fingerprint part is the first 8 hex characters of the document's digest (``document_digest_of``, padded
+    with zeros when it is shorter or empty): the scans and collections, plus the team settings and register
+    inputs the documents print (regulatory profile, source metadata, grade inputs), and only the parts this document
+    prints (D2's live set-up, D10's vendors and D14's previous issue are in their own document's digest only). The
+    same content always yields the same ID, and different content never shares one (SOW review M1, QA2 m2).
     """
-    digest = getattr(view, "document_digest", None) or view.fingerprint
+    digits = re.sub(r"[^0-9]", "", number) if isinstance(number, str) else str(int(number))
+    digest = document_digest_of(view, number)
     fingerprint = re.sub(r"[^0-9a-f]", "", str(digest or "").lower())[:8]
     day = view.as_of
     stamp = f"{day.year:04d}{day.month:02d}{day.day:02d}"
-    digits = re.sub(r"[^0-9]", "", number) if isinstance(number, str) else str(int(number))
     code = f"D{int(digits or 0):02d}"
     return f"CBOM-{code}-T{int(view.team_id)}-{stamp}-{fingerprint.ljust(8, '0')}"
 
@@ -478,6 +487,29 @@ def _fit_cell(value: Any, width: float, styles: Styles, limit: int, max_height: 
     return Paragraph(pdf_multiline(value, limit=low), style)
 
 
+def header_fit_widths(labels: Sequence[str], widths: Sequence[float], style: Any) -> list[float]:
+    """Column widths in which every header word fits on one line (staging QA Q3-10: "#Sou / rces", "Classificatio / n",
+    "Attestatio / n status" split mid-word).  A column narrower than its longest header word (plus the cell padding)
+    is widened; the points come from the other columns in proportion to their width, none giving up more than 15 % of
+    its width or going below its own longest header word, so the total never changes and a column laid out for its
+    content (a date, a long source name) keeps nearly all of it.  When that cannot fit every word the widths are
+    returned unchanged."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    font, size = style.fontName, style.fontSize
+    need = [max((stringWidth(word, font, size) for word in str(label).split()), default=0.0) + 2 * _DENSE_PAD + 1
+            for label in labels]
+    out = [float(w) for w in widths]
+    short = sum(max(0.0, n - w) for n, w in zip(need, out))
+    if short <= 0:
+        return out
+    give = [min(0.15 * w, max(0.0, w - n)) if w >= n else 0.0 for n, w in zip(need, out)]
+    spare = sum(give)
+    if spare < short:
+        return out
+    return [w - (g / spare) * short if w >= n else n for n, w, g in zip(need, out, give)]
+
+
 def dense_table(
     headers: Sequence[str],
     rows: Iterable[Sequence[Any]],
@@ -512,12 +544,16 @@ def dense_table(
     manual = sorted({c for c in manual_cols if isinstance(c, int) and 0 <= c < ncols})
     styles = _shared_styles()
 
-    head: list[Any] = []
+    labels: list[str] = []
     for col, header in enumerate(headers):
         label = pdf_plain(header, limit=80)
         if col in manual and authored.ASSESSOR_SUFFIX not in label:
             label = f"{label} {authored.ASSESSOR_SUFFIX}".strip()
-        head.append(Paragraph(escape_html(label), styles["dense_header"]))
+        labels.append(label)
+    if not any(_is_flowable_cell(value) for row in body_rows for value in row):
+        # ready-made flowables were laid out for the caller's widths: those tables keep them
+        col_widths = header_fit_widths(labels, col_widths, styles["dense_header"])
+    head: list[Any] = [Paragraph(escape_html(label), styles["dense_header"]) for label in labels]
     data: list[list[Any]] = [head]
     commands: list[tuple] = [
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -837,8 +873,7 @@ def _control_table(
         (labels["window"], pdf_text(_window_text(view)), value),
         (labels["basis"], pdf_text(authored.BASIS_CONTROL_SUMMARY), value),
         (labels["template"], pdf_text(f"{TEMPLATE_VERSION} \u00b7 {authored.TOOL_NAME}"), value),
-        (labels["fingerprint"], pdf_text(getattr(view, "document_digest", None) or view.fingerprint or "n/a",
-                                         limit=40), mono),
+        (labels["fingerprint"], pdf_text(document_digest_of(view, number) or "n/a", limit=40), mono),
     ]
     presentation = presentation_text(ctx)
     if presentation is not None:
@@ -909,7 +944,9 @@ def basis_scans_line(view: TeamCbomView) -> str:
         not_completed=count(EXCLUDED_NOT_COMPLETED),
         no_data=count(EXCLUDED_NO_DATA),
     )
-    collections = len(view.collections or ())
+    from backend.utilities.dashboard.cbom_team_rollup import current_collections
+
+    collections = len(current_collections(view))  # a deleted source's collection is not counted (QA2 Q1-01)
     if collections == 1:
         line += authored.BASIS_SCANS_COLLECTION_ONE
     elif collections:
@@ -957,7 +994,9 @@ def _disclaimer_box(
         Paragraph(pdf_text(authored.DISCLAIMER_HEADING), styles["box_title"])
     ]
     rows += [
-        Paragraph(pdf_text(paragraph, limit=600), styles["box_text"]) for paragraph in chosen
+        # 1 600 characters: the method sentence names the collections (capped at "and N more" by its author), so it
+        # is never cut mid-word (staging QA Q3-10: "... is not proof that...")
+        Paragraph(pdf_text(paragraph, limit=1600), styles["box_text"]) for paragraph in chosen
     ]
     return _box(rows, width, accent=BAR_UNKNOWN)
 
@@ -1095,6 +1134,7 @@ __all__ = [
     "Styles",
     "build_document",
     "dense_table",
+    "document_digest_of",
     "document_id",
     "fmt_date_utc",
     "fmt_utc_ist",
