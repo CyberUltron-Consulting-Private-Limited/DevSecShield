@@ -847,6 +847,19 @@ def test_a_run_a_user_asked_to_cancel_is_never_marked_running():
         assert run.status == "queued" and run.cancelled_at is not None
         assert s.get(CbomCollectionJob, 1).status == "claimed"
     assert "marked_running" not in stats
+    # the node confirms the stop: the closer takes the run from "queued" to its final status (it is not stranded)
+    with Session(engine) as s:
+        job = s.get(CbomCollectionJob, 1)
+        job.status, job.finished_at, job.lease_id, job.lease_expires_at = "cancelled", now, None, None
+        s.add(job)
+        s.commit()
+    with Session(engine) as s:
+        J.reap(s, now, stats=stats)
+        s.commit()
+    with Session(engine) as s:
+        run = s.get(CbomCollectionRun, 1)
+        assert run.status == "cancelled" and run.finished_at is not None
+    assert "marked_running" not in stats
 
 
 @needs_pg
