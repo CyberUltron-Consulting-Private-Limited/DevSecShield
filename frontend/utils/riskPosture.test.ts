@@ -27,6 +27,7 @@ import {
   riskScoreHint,
   riskScoreText,
   riskTone,
+  RISK_TONES,
   triagePosture,
   triageScore,
 } from "./riskPosture";
@@ -70,9 +71,38 @@ test("postureOf reads risk_posture, or the CBOM's flat fields, never an older nu
   assert.equal(riskScoreText(postureOf({ risk_posture: p })), "69 · D");
   assert.equal(riskScoreText(null), "—");
   assert.equal(riskScoreHint(p), "of 100 · High risk");
-  assert.equal(riskTone(69).icon, "text-red-500");
+  assert.equal(riskTone(69).icon, "text-orange-500");
   assert.equal(riskTone(30).icon, "text-amber-500");
-  assert.equal(riskTone(29).icon, "text-green-500");
+  assert.equal(riskTone(29).icon, "text-amber-500");
+});
+
+test("tile tones follow the one band table at every edge; no score is grey, never green (review 6112258694)", () => {
+  const icon = (s: number | null | undefined) => riskTone(s).icon;
+  // Low (A) 0-14 green, Medium (B-C) 15-49 amber, High (D) 50-69 orange, Critical (F) 70-100 red
+  for (const [score, want] of [[0, "text-green-500"], [14, "text-green-500"], [15, "text-amber-500"], [29, "text-amber-500"],
+    [30, "text-amber-500"], [49, "text-amber-500"], [50, "text-orange-500"], [69, "text-orange-500"], [70, "text-red-500"],
+    [100, "text-red-500"]] as const) {
+    assert.equal(icon(score), want, `score ${score}`);
+  }
+  // each tone is the band the Risk score filter files the score under
+  for (let score = 0; score <= 100; score++) {
+    const tier = (["critical", "high", "medium", "low"] as const).find((t) => matchesRiskTier(score, t));
+    assert.deepEqual(riskTone(score), RISK_TONES[tier!], `score ${score}`);
+  }
+  // no score: "incomplete", "—", "N/A", "Not assessed" tiles
+  for (const none of [null, undefined, Number.NaN]) assert.deepEqual(riskTone(none), RISK_TONES.none);
+  assert.equal(riskTone(null).icon, "text-zinc-500");
+  assert.equal(riskTone(postureScore({ risk_posture_status: "incomplete", risk_score: 0, risk_grade: "A" })).icon, "text-zinc-500");
+  assert.equal(riskTone(postureScore({ risk_posture_status: "not_scored" })).icon, "text-zinc-500");
+  assert.equal(riskTone(postureScore({ risk_posture_status: "not_assessed", risk_posture: null })).icon, "text-zinc-500");
+  assert.ok(!Object.values(RISK_TONES.none).some((v) => /green/.test(v)));
+});
+
+test("the CBOM tile uses the one tone helper, not its own 50/30 cut", () => {
+  const src = read("frontend/app/[team_id]/cbom/page.tsx");
+  assert.match(src, /riskTone\(card\.risk_score\)\.box/);
+  assert.match(src, /riskTone\(card\.risk_score\)\.icon/);
+  assert.doesNotMatch(src, /risk_score >= 30/);
 });
 
 test("a finished scan that cannot be scored reads incomplete; a failed or running one reads a dash; never A", () => {

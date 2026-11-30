@@ -122,7 +122,7 @@ import {
 } from "recharts";
 import { IfAllowed } from "@/components/rbac/team-access";
 import { quantumReadinessBars } from "@/utils/cbomReadiness";
-import { NOT_ASSESSED_TEXT, notAssessedReason, riskScopeNames, riskScopeText } from "@/utils/riskPosture";
+import { NOT_ASSESSED_TEXT, notAssessedReason, riskScopeNames, riskScopeText, riskTone } from "@/utils/riskPosture";
 
 type ScanStatus = "pending" | "started" | "retry" | "failure" | "success" | "partial" | "not_started" | "cancelled";
 
@@ -373,9 +373,9 @@ function CBOMScanListDashboard({ dashboardData }: { dashboardData: CBOMDashboard
         <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
           <CardContent className="p-0">
             <div className="flex flex-col items-start gap-2">
-              {/* no green for a team with no score: "Not assessed" (nothing to judge) is not a good grade */}
-              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${typeof card.risk_score !== "number" ? "bg-zinc-500/15 dark:bg-zinc-500/10" : card.risk_score >= 50 ? "bg-red-500/15 dark:bg-red-500/10" : card.risk_score >= 30 ? "bg-amber-500/15 dark:bg-amber-500/10" : "bg-green-500/15 dark:bg-green-500/10"}`}>
-                <Activity className={`h-4 w-4 ${typeof card.risk_score !== "number" ? "text-zinc-500" : card.risk_score >= 50 ? "text-red-500" : card.risk_score >= 30 ? "text-amber-500" : "text-green-500"}`} />
+              {/* the one band table's tone (riskTone): grey with no score ("Not assessed" is not a good grade), amber from 15 */}
+              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(card.risk_score).box}`}>
+                <Activity className={`h-4 w-4 ${riskTone(card.risk_score).icon}`} />
               </div>
               <div>
                 {/* the one risk score (posture, 0-100) as the results page and the PDF, not the 0-10 average */}
@@ -1221,9 +1221,10 @@ export default function CBOMPage() {
                                     {riskNote(row)}
                                   </span>
                                 ) : null}
-                                {/* why there is no score: nothing to judge, the Board Report's NOT ASSESSED (#505) */}
+                                {/* why there is no score: nothing to judge, the Board Report's NOT ASSESSED (#505); one line in the
+                                    narrow column, the whole reason in the hint (review 6112258694: six lines tall at 1366) */}
                                 {riskNotAssessed(row) ? (
-                                  <span className="block text-[11px] leading-tight text-zinc-500 dark:text-zinc-400 font-normal" data-testid="cbom-risk-not-assessed">
+                                  <span className="block max-w-[9rem] truncate text-[11px] leading-tight text-zinc-500 dark:text-zinc-400 font-normal" data-testid="cbom-risk-not-assessed" title={riskNotAssessed(row) ?? undefined}>
                                     {riskNotAssessed(row)}
                                   </span>
                                 ) : null}
