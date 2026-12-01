@@ -41,7 +41,15 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from backend.utilities.pdf.report_fonts import needs_unicode_font, unicode_paragraph  # noqa: E402 (as the imports above)
+from backend.utilities.pdf.report_fonts import (  # noqa: E402 (as the imports above)
+    base_style,
+    install_body_fonts,
+    needs_unicode_font,
+    unicode_paragraph,
+)
+
+# every Paragraph of every report: text Helvetica/Courier cannot draw (Indian scripts, CJK, ...) in its Noto face
+install_body_fonts()
 
 BRAND_NAME = "Zero Shield"
 BRAND_URL = "zeroshield.ai"
@@ -1264,14 +1272,18 @@ def bound_row_heights(
     v_pad: float,
     max_height: float = MAX_ROW_HEIGHT,
     continued_style: Optional[ParagraphStyle] = None,
+    continued_suffix: str = "(continued)",
 ) -> List[List[Any]]:
     """``rows`` with every row whose text would be taller than ``max_height`` split into continuation rows.
 
     A long list in one cell (the model calls of every AI sub-project, every unreadable notebook) is cut at line breaks
     into consecutive rows of the same table, so the table continues on the next page under its repeated header and
     no text is lost or shrunk. Only ``Paragraph`` cells are cut; other cells (a badge, a nested table) stay on the
-    first row. A first-column cell with nothing left reads "(continued)". ``h_pad`` / ``v_pad`` are the table's
-    left+right / top+bottom cell padding, each side. Rows that fit are returned as they are (the same objects)."""
+    first row. On a continuation row the first column at least an inch wide, when its own text is used up, repeats
+    that text (shortened) followed by ``continued_suffix``: "Sources (continued)" in a key/value table, the finding's
+    name with "(cont.)" in a catalog, so a row that starts a page says what it continues (a narrow "#" column stays
+    blank). ``h_pad`` / ``v_pad`` are the table's left+right / top+bottom cell padding, each side. Rows that fit are
+    returned as they are (the same objects)."""
     out: List[List[Any]] = []
     budget = max_height - 2 * v_pad
     for row in rows:
@@ -1282,18 +1294,34 @@ def bound_row_heights(
             out.append(row)  # type: ignore[arg-type]
             continue
         parts = [_paragraph_parts(c, w, budget) if isinstance(c, Paragraph) else [c] for c, w in zip(cells, widths)]
+        named = next((i for i, w in enumerate(col_widths) if float(w) >= inch), None)  # a narrow "#" stays blank
         for k in range(max(len(p) for p in parts)):
             new_row: List[Any] = []
             for i, p in enumerate(parts):
                 if k < len(p):
                     new_row.append(p[k])
-                elif i == 0 and k > 0 and float(col_widths[0]) >= inch:  # a narrow "#" column stays blank
-                    style = continued_style or (cells[0].style if isinstance(cells[0], Paragraph) else None)
-                    new_row.append(Paragraph("(continued)", style) if style is not None else "(continued)")
+                elif i == named and k > 0:
+                    new_row.append(_continued_cell(cells[i], continued_style, continued_suffix))
                 else:
                     new_row.append("")
             out.append(new_row)
     return out
+
+
+#: how much of a cell's text a continuation row repeats before its "(continued)"
+CONTINUED_NAME_MAX = 60
+
+
+def _continued_cell(cell: Any, style: Optional[ParagraphStyle], suffix: str) -> Any:
+    """The cell a continuation row shows under ``cell`` once ``cell``'s text is used up: its text (shortened), then
+    ``suffix``, in ``cell``'s own style (the report's style, not the one ``report_fonts`` derived for its scripts)."""
+    if isinstance(cell, Paragraph):
+        name = " ".join("".join(getattr(f, "text", "") for f in cell.frags).split())
+        style = style or base_style(cell.style)
+    else:
+        name = " ".join(str(cell or "").split())
+    label = f"{clip_text(name, CONTINUED_NAME_MAX)} {suffix}" if name else suffix
+    return Paragraph(escape_html(label), style) if style is not None else label
 
 
 #: the longest masthead title printed (a repository or project name), in characters
@@ -2360,7 +2388,7 @@ def append_findings_catalog(
     counts: List[int] = []  # findings each panel begins
     height, budget = 0.0, BLOCK_MAX_HEIGHT - 70  # less the panel's title bar and the table's header row
     for number, finding in enumerate(normalized, start=1):
-        for k, row in enumerate(bound_row_heights([finding], widths, h_pad=8, v_pad=7)):
+        for k, row in enumerate(bound_row_heights([finding], widths, h_pad=8, v_pad=7, continued_suffix="(cont.)")):
             h = row_height(row, widths, h_pad=8, v_pad=7)
             if not chunks or height + h > budget or (k == 0 and counts[-1] >= chunk_size):
                 chunks.append([])

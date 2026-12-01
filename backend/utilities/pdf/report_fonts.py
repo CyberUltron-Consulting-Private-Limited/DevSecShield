@@ -470,5 +470,227 @@ def unicode_paragraph(text: str, style: ParagraphStyle, *, bold: bool, before: s
     return Paragraph(lead + unicode_markup(text, bold=bold), noto)
 
 
-__all__ = ["DEVANAGARI", "FACES", "FONT_DIR", "LATIN", "ensure_registered", "needs_unicode_font", "script_runs",
+# ----------------------------------------------------------------------------------------------- body text
+# Scan data (a finding title, a description, a file path, a fix) is not limited to what the user may type in the
+# report options: an Indian bank's findings carry Hindi, Marathi, Tamil, Bengali... and Chinese or Japanese text. Every
+# Paragraph a report builds goes through ``localize_paragraph``: each run of characters its own font cannot draw
+# (Helvetica and Courier draw Windows-1252 only, and printed the rest as ZapfDingbats boxes) is drawn in the Noto face
+# of its script, shaped with HarfBuzz, with the same ToUnicode and /ActualText handling as the masthead. Text the
+# paragraph's fonts draw keeps them: a Windows-1252 paragraph is not touched (same objects, same bytes).
+BENGALI, GUJARATI, GURMUKHI, KANNADA, MALAYALAM, ORIYA, TAMIL, TELUGU, CJK = (
+    "bengali", "gujarati", "gurmukhi", "kannada", "malayalam", "oriya", "tamil", "telugu", "cjk")
+#: script -> (Unicode blocks, Noto family, has a bold face). Indian scripts: the Eighth Schedule languages written in
+#: Brahmic scripts. CJK: Han (Chinese and Japanese kanji), kana, CJK punctuation and full-width forms, drawn with Noto
+#: Sans SC (one regular face: a bold CJK run is drawn regular); Hangul is not in that font.
+BODY_SCRIPTS: Dict[str, Tuple[Tuple[Tuple[int, int], ...], str, bool]] = {
+    DEVANAGARI: (_DEVANAGARI_BLOCKS, "NotoSansDevanagari", True),
+    BENGALI: (((0x0980, 0x09FF),), "NotoSansBengali", True),
+    GURMUKHI: (((0x0A00, 0x0A7F),), "NotoSansGurmukhi", True),
+    GUJARATI: (((0x0A80, 0x0AFF),), "NotoSansGujarati", True),
+    ORIYA: (((0x0B00, 0x0B7F),), "NotoSansOriya", True),
+    TAMIL: (((0x0B80, 0x0BFF),), "NotoSansTamil", True),
+    TELUGU: (((0x0C00, 0x0C7F),), "NotoSansTelugu", True),
+    KANNADA: (((0x0C80, 0x0CFF),), "NotoSansKannada", True),
+    MALAYALAM: (((0x0D00, 0x0D7F),), "NotoSansMalayalam", True),
+    CJK: (((0x2E80, 0x2FDF), (0x3000, 0x30FF), (0x31F0, 0x31FF), (0x3400, 0x4DBF), (0x4E00, 0x9FFF),
+           (0xF900, 0xFAFF), (0xFE30, 0xFE4F), (0xFF00, 0xFFEF), (0x20000, 0x2FA1F)), "NotoSansSC", False),
+}
+#: scripts whose vowel signs sit above and below the letters: their lines get ``DEVANAGARI_LEADING``
+_TALL_SCRIPTS = frozenset(s for s in BODY_SCRIPTS if s != CJK)
+#: the danda and double danda (U+0964/5) close sentences in most Indian scripts: they follow the run before them
+_SHARED_MARKS = frozenset("।॥")
+_body_lock = threading.Lock()
+_DERIVED = "+scripts"  # suffix of a style localize_paragraph derived
+_glyph_tables: Optional[Dict[str, Dict[str, str]]] = None
+
+
+def _body_script(ch: str) -> Optional[str]:
+    code = ord(ch)
+    if code < 0x0900 or ch in _SHARED_MARKS:
+        return None
+    for script, (blocks, _family, _bold) in BODY_SCRIPTS.items():
+        if any(low <= code <= high for low, high in blocks):
+            return script
+    return None
+
+
+def body_face(script: str, bold: bool) -> str:
+    """The registered font name for ``script`` (a ``BODY_SCRIPTS`` key or ``LATIN``), registering it on first use."""
+    if script == LATIN or script == DEVANAGARI:
+        ensure_registered()
+        return FACES[(script, bold)]
+    _blocks, family, has_bold = BODY_SCRIPTS[script]
+    name = f"{family}-Bold" if bold and has_bold else family
+    ensure_registered()
+    if name in _body_registered:
+        return name
+    global _glyph_tables
+    with _body_lock:
+        if name not in _body_registered:
+            if _glyph_tables is None:
+                _glyph_tables = json.loads((FONT_DIR / "glyph_text.json").read_text(encoding="utf-8"))
+            filename = f"{family}-Bold.ttf" if name.endswith("-Bold") else f"{family}-Regular.ttf"
+            if name in pdfmetrics.getRegisteredFontNames():
+                if not isinstance(pdfmetrics.getFont(name), _ReportFont):
+                    raise RuntimeError(f"PDF font name {name!r} is already registered to a font that is not report_fonts'")
+            else:
+                pdfmetrics.registerFont(_ReportFont(name, FONT_DIR / filename, _glyph_tables[family]))
+            _body_registered.add(name)
+    return name
+
+
+_body_registered: set[str] = set()
+_WINANSI = "WinAnsiEncoding"
+
+
+def _draws(font, ch: str) -> bool:
+    if isinstance(font, TTFont):
+        return ord(ch) in font.face.charToGlyph
+    return is_cp1252(ch)
+
+
+def _font_of(name: str):
+    """The frag's font when this module can tell what it draws (a TrueType font, or a standard font in WinAnsi, which
+    draws Windows-1252); None for a symbol font (ZapfDingbats, Symbol), whose text is left alone."""
+    try:
+        font = pdfmetrics.getFont(name)
+    except (KeyError, AttributeError):
+        return None
+    if isinstance(font, TTFont):
+        return font
+    encoding = getattr(getattr(font, "encoding", None), "name", "")
+    return font if encoding == _WINANSI else None
+
+
+def _clusters(text: str) -> List[str]:
+    """``text`` cut before each character that is not a combining mark, a joiner or a variation selector: a letter
+    and the marks on it are drawn in one font."""
+    out: List[str] = []
+    for ch in text:
+        if out and (unicodedata.category(ch)[0] == "M" or ch in _JOINERS or 0xFE00 <= ord(ch) <= 0xFE0F):
+            out[-1] += ch
+        else:
+            out.append(ch)
+    return out
+
+
+def _fallback(cluster: str, bold: bool, previous: Optional[str]) -> Optional[str]:
+    """The face that draws ``cluster``: its script's, or for a character of no script block (a symbol, an accented
+    Latin letter, a danda) the face before it, then Noto Sans; None if none of them has the glyphs."""
+    script = next((s for s in map(_body_script, cluster) if s is not None), None)
+    candidates = [body_face(script, bold)] if script is not None else []
+    if previous is not None:
+        candidates.append(previous)
+    candidates.append(body_face(LATIN, bold))
+    for name in candidates:
+        font = pdfmetrics.getFont(name)
+        if all(_draws(font, ch) for ch in cluster):
+            return name
+    return candidates[0] if script is not None else None
+
+
+_BOLD_HINTS = ("Bold", "Black", "Heavy")
+
+
+def localize_frags(frags: list) -> Optional[Tuple[list, set]]:
+    """``frags`` (a parsed Paragraph) with each run its font cannot draw in the Noto face of its script, and the faces
+    used; None when every frag's font draws all of its text (nothing to change)."""
+    if all(getattr(f, "text", "").isascii() for f in frags):
+        return None
+    out: list = []
+    used: set = set()
+    for frag in frags:
+        text = getattr(frag, "text", "")
+        font = None if not text or text.isascii() or hasattr(frag, "cbDefn") else _font_of(frag.fontName)
+        if font is None or all(_draws(font, ch) for ch in text):
+            out.append(frag)
+            continue
+        bold = any(hint in frag.fontName for hint in _BOLD_HINTS)
+        pieces: List[Tuple[Optional[str], str]] = []  # (face or None for the frag's own font, text)
+        previous: Optional[str] = None
+        for cluster in _clusters(text):
+            face = None if all(_draws(font, ch) for ch in cluster) else _fallback(cluster, bold, previous)
+            if face is not None:
+                previous = face
+            if pieces and pieces[-1][0] == face:
+                pieces[-1] = (face, pieces[-1][1] + cluster)
+            else:
+                pieces.append((face, cluster))
+        if all(face is None for face, _piece in pieces):
+            out.append(frag)
+            continue
+        for face, piece in pieces:
+            out.append(frag.clone(text=piece) if face is None else frag.clone(text=piece, fontName=face))
+            if face is not None:
+                used.add(face)
+    return (out, used) if used else None
+
+
+def _script_of_face(name: str) -> Optional[str]:
+    for script, (_blocks, family, _bold) in BODY_SCRIPTS.items():
+        if name == family or name == f"{family}-Bold":
+            return script
+    return None
+
+
+def localize_paragraph(para: Paragraph) -> None:
+    """Give ``para`` (just parsed) the Noto faces its text needs and a shaping style; no change for text its fonts
+    draw. Without HarfBuzz (``uharfbuzz`` missing) the paragraph is left as it was: the report still builds."""
+    frags = getattr(para, "frags", None)
+    if not frags or not _shaping_available():
+        return
+    done = localize_frags(frags)
+    if done is None:
+        return
+    new_frags, used = done
+    style = para.style
+    leading = style.leading
+    if any(_script_of_face(name) in _TALL_SCRIPTS for name in used):
+        size = max(getattr(f, "fontSize", style.fontSize) for f in new_frags)
+        leading = max(leading, size * DEVANAGARI_LEADING)
+    # ReportLab shapes a paragraph when its style asks for it and the style's own font can be shaped (its frags keep
+    # their fonts: the Windows-1252 runs stay Helvetica/Courier and are not shaped)
+    para.frags = new_frags
+    para.style = ParagraphStyle(f"{style.name}{_DERIVED}", parent=style, leading=leading, shaping=1,
+                                fontName=sorted(used)[0])
+
+
+def base_style(style: ParagraphStyle) -> ParagraphStyle:
+    """The report's own style of a paragraph ``localize_paragraph`` gave a derived shaping style (that style otherwise):
+    new text in it starts again from the report's fonts."""
+    while style.name.endswith(_DERIVED) and isinstance(getattr(style, "parent", None), ParagraphStyle):
+        style = style.parent
+    return style
+
+
+_shaping: Optional[bool] = None
+
+
+def _shaping_available() -> bool:
+    global _shaping
+    if _shaping is None:
+        import importlib.util  # noqa: PLC0415
+
+        _shaping = importlib.util.find_spec("uharfbuzz") is not None
+    return _shaping
+
+
+def install_body_fonts() -> None:
+    """Every Paragraph (and XPreformatted) parsed from markup goes through ``localize_paragraph``; once per process.
+    A Paragraph made from frags (the halves of a split paragraph) already has them."""
+    setup = Paragraph._setup
+    if getattr(setup, "_zs_body_fonts", False):
+        return
+
+    def _setup(self, text, style, bulletText, frags, cleaner):
+        setup(self, text, style, bulletText, frags, cleaner)
+        if frags is None:
+            localize_paragraph(self)
+
+    _setup._zs_body_fonts = True
+    Paragraph._setup = _setup
+
+
+__all__ = ["BODY_SCRIPTS", "CJK", "DEVANAGARI", "FACES", "FONT_DIR", "LATIN", "base_style", "body_face", "ensure_registered",
+           "install_body_fonts", "localize_frags", "localize_paragraph", "needs_unicode_font", "script_runs",
            "unicode_markup", "unicode_paragraph"]
