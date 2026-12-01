@@ -315,3 +315,40 @@ def test_height_bound_is_never_below_the_wrapped_height():
     big = build_finding_section(index=1, title="SQL injection", severity="High", detail_rows=[("File", "app.py:42")],
                                 description="word " * 4000)
     assert len(big._content) > 3  # the open layout (rule, spacer, blocks...), not one card
+
+
+def test_more_line_claims_only_what_the_ai_bom_json_names():
+    """Review 6131653658 n1: 30 calls named, 400 counted. The JSON names 30: the line must not send the reader there
+    for 375 of them."""
+    from backend.utilities.pdf.ai_bom_pdf import SCOPE_LIST_SHOWN, UNNAMED_CALLS_LABEL, _scope_table_rows
+
+    payload = aibom_payload(1)
+    props = payload["ai_bom_json"]["metadata"]["properties"]
+    for prop in props:
+        if prop["name"] == "aibom:model_unnamed_detail":
+            prop["value"] = "; ".join(f"ChatOpenAI() in svc_{i}/app.py" for i in range(30))
+        if prop["name"] == "aibom:model_unnamed_calls":
+            prop["value"] = "400"
+    rows = _scope_table_rows(payload, _bom_scope_rows(payload), get_report_styles())
+    notes = [r[0].text for r in rows if isinstance(r[0], Paragraph) and r[0].text.startswith("+")]
+    assert notes == [f"+{400 - SCOPE_LIST_SHOWN} more; the AI BOM names the first 30 "
+                     "(metadata property aibom:model_unnamed_detail)"]
+    assert any(isinstance(r[0], str) and r[0] == UNNAMED_CALLS_LABEL for r in rows)
+
+
+def test_a_notebook_path_with_a_comma_is_one_notebook():
+    """Review 6131653658 n4: "eval, v2.ipynb" was counted as two notebooks."""
+    from backend.utilities.pdf.ai_bom_pdf import notebook_paths
+
+    assert notebook_paths("a/eval, v2.ipynb, b/x.ipynb") == ["a/eval, v2.ipynb", "b/x.ipynb"]
+    assert notebook_paths("a.ipynb, b.IPYNB") == ["a.ipynb", "b.IPYNB"]
+    assert notebook_paths("x, y") == ["x", "y"]  # not notebook paths: split as before
+    payload = aibom_payload(1)
+    for prop in payload["ai_bom_json"]["metadata"]["properties"]:
+        if prop["name"] == "aibom:notebooks_unreadable":
+            prop["value"] = ", ".join([f"n/eval, run {i}.ipynb" for i in range(4)])
+    rows = dict((r[0], r[1]) for r in _bom_scope_rows(payload))
+    from backend.utilities.pdf.ai_bom_pdf import NOTEBOOKS_LABEL, _scope_lists
+
+    assert _scope_lists(payload)[NOTEBOOKS_LABEL][2] == "4, listed below"
+    assert NOTEBOOKS_LABEL in rows
