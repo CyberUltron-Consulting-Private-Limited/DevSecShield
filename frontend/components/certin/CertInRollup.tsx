@@ -11,6 +11,7 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  LabelList,
   XAxis,
   YAxis,
 } from "recharts";
@@ -23,6 +24,8 @@ import {
 } from "@/components/ui/card";
 import {
   ChartContainer,
+  ChartLegend,
+  ChartLegendContent,
   ChartTooltip,
   ChartTooltipContent,
   type ChartConfig,
@@ -37,6 +40,7 @@ import {
   type CertInRollupData,
 } from "@/components/certin/certinShared";
 import type { RelatedFindingFields } from "@/utils/relatedFindingMatch";
+import { segmentLabel } from "@/components/rbi/RbiCsfRollup";
 
 export type { CertInRollupData } from "@/components/certin/certinShared";
 
@@ -141,7 +145,7 @@ export function CertInRollup({
             No CERT-In verdicts yet — run an AI BOM, CBOM, or SBOM scan
           </p>
         ) : (
-          <ChartContainer config={cfg} className="aspect-auto h-[280px] w-full">
+          <ChartContainer config={cfg} className="aspect-auto h-[320px] w-full">
             <BarChart
               data={chartData}
               layout="vertical"
@@ -161,6 +165,8 @@ export function CertInRollup({
                 className="text-xs"
               />
               <ChartTooltip content={<ChartTooltipContent />} />
+              {/* what each colour means and how many: the bars alone said neither (pre-staging QA round 3, N18) */}
+              <ChartLegend content={<ChartLegendContent />} />
               {(
                 [
                   "pass",
@@ -185,7 +191,10 @@ export function CertInRollup({
                   }
                   cursor="pointer"
                   onClick={(_, idx) => setActive(chartData[idx]?.key ?? null)}
-                />
+                >
+                  <LabelList dataKey={k} position="center" className="fill-white text-[10px] font-medium"
+                             formatter={segmentLabel} />
+                </Bar>
               ))}
             </BarChart>
           </ChartContainer>

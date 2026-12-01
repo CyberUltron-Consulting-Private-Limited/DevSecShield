@@ -111,6 +111,7 @@ import {
   type AiBomApplicability,
   type AiBomCompleteness,
 } from "@/components/ai-bom/aibomDisplay";
+import { readinessHint, readinessText, readinessTone, remediationPercent, remediationText, unlicensedHint } from "@/components/ai-bom/aibomCards";
 import { RbiCsfRollup, type RbiCsfRollupData } from "@/components/rbi/RbiCsfRollup";
 import { CertInLanePosture } from "@/components/certin/CertInLanePosture";
 import { type CertInRollupData } from "@/components/certin/certinShared";
@@ -517,7 +518,6 @@ export default function AiBomResults({
   const cardData = dashboard?.card_data;
   const remediation = dashboard?.remediation_actions_required;
   const remediationKpis = dashboard?.remediation_metrics;
-  const totalFindings = remediation ? remediation.total_findings || 1 : 1;
 
   // Charts data
   const severityRadarData = useMemo(() => {
@@ -874,10 +874,14 @@ export default function AiBomResults({
                   { label: "External Providers", value: cardData.total_external_providers, icon: Cloud, color: "bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400" },
                   { label: "High Risk", value: cardData.total_high_risk_assets, icon: ShieldAlert, color: "bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400" },
                   { label: "Unlicensed", value: cardData.total_unlicensed_assets, icon: Scale, color: "bg-orange-100 dark:bg-orange-900/30 text-orange-600 dark:text-orange-400",
-                    // a licence the offline manifest did not resolve is unknown, not unlicensed: say how many (M7)
-                    hint: cardData.total_licence_unknown_assets ? `Licence unknown: ${cardData.total_licence_unknown_assets}` : undefined,
+                    // why each counts (a weight file with no licence declared, a model whose licence is unknown), and
+                    // the libraries whose licence the offline manifest did not resolve (unknown, not unlicensed: M7)
+                    hint: unlicensedHint(cardData) ?? undefined,
                     testId: "aibom-licence-unknown-hint" },
-                  { label: "Governance Ready", value: `${cardData.governance_readiness_score}%`, icon: Shield, color: "bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400" },
+                  // the PDF's regulatory checks, one basis (pre-staging QA round 3, N4): never green while a check fails
+                  { label: "Governance Ready", value: readinessText(cardData), icon: Shield,
+                    color: `${readinessTone(cardData).box} ${readinessTone(cardData).icon}`,
+                    hint: readinessHint(cardData) ?? undefined, testId: "aibom-governance-hint" },
                   // the one risk score (posture, 0-100) the PDF prints, not the 0-10 average (PR #500 takeover)
                   // nothing to judge (no AI component): "Not assessed" and why, as the list row and the tile (review 6114092591)
                   { label: "Risk score", value: cardRiskText(cardData), icon: Activity, color: "bg-pink-100 dark:bg-pink-900/30 text-pink-600 dark:text-pink-400",
@@ -915,8 +919,9 @@ export default function AiBomResults({
                       <span>Not Started: <span className="text-zinc-700 dark:text-zinc-300 font-medium">{remediation.total_not_started}</span></span>
                       <span>Ignored: <span className="text-zinc-500 dark:text-zinc-400 font-medium">{remediation.total_ignored}</span></span>
                     </div>
-                    <Progress value={(remediation.total_fixed / totalFindings) * 100} className="h-2" />
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400">{remediation.total_fixed}/{totalFindings} findings resolved</p>
+                    {/* flagged findings only: clean inventory is no finding to resolve (pre-staging QA round 3, N19) */}
+                    <Progress value={remediationPercent(remediation)} className="h-2" />
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400" data-testid="aibom-remediation-text">{remediationText(remediation)}</p>
                   </CardContent>
                 </Card>
               )}

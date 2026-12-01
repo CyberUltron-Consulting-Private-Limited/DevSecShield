@@ -6,6 +6,7 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  LabelList,
   XAxis,
   YAxis,
 } from "recharts";
@@ -18,6 +19,8 @@ import {
 } from "@/components/ui/card";
 import {
   ChartContainer,
+  ChartLegend,
+  ChartLegendContent,
   ChartTooltip,
   ChartTooltipContent,
   type ChartConfig,
@@ -38,6 +41,11 @@ const C = {
   not_bom_evidenceable: "#8b5cf6",
   na: "#a1a1aa",
 };
+
+/** A stacked segment's value label: the count, nothing for an empty segment. */
+export function segmentLabel(value: unknown): string {
+  return typeof value === "number" && value > 0 ? String(value) : "";
+}
 
 const PILLAR_LABELS: Record<string, string> = {
   governance: "RBI CSF — Governance",
@@ -147,12 +155,14 @@ export function RbiCsfRollup({
             No FREE-AI verdicts yet — run an AI BOM, CBOM, or SBOM scan
           </p>
         ) : (
-        <ChartContainer config={cfg} className="aspect-auto h-[220px] w-full">
+        <ChartContainer config={cfg} className="aspect-auto h-[260px] w-full">
           <BarChart data={chartData} layout="vertical" margin={{ top: 4, right: narrow ? 4 : 16, bottom: 4, left: narrow ? 0 : 8 }}>
             <CartesianGrid horizontal={false} className="stroke-zinc-200 dark:stroke-zinc-800" />
             <XAxis type="number" hide />
             <YAxis dataKey="name" type="category" width={narrow ? 104 : 200} tickLine={false} axisLine={false} className="text-xs" />
             <ChartTooltip content={<ChartTooltipContent />} />
+            {/* what each colour means and how many: the bars alone said neither (pre-staging QA round 3, N18) */}
+            <ChartLegend content={<ChartLegendContent />} />
             {(["pass", "pass_with_evidence", "fail", "out_of_scope", "not_bom_evidenceable", "na"] as const).map(
               (k, i, arr) => (
                 <Bar
@@ -163,7 +173,10 @@ export function RbiCsfRollup({
                   radius={i === 0 ? [3, 0, 0, 3] : i === arr.length - 1 ? [0, 3, 3, 0] : undefined}
                   cursor="pointer"
                   onClick={(_, idx) => setActive(chartData[idx]?.key ?? null)}
-                />
+                >
+                  <LabelList dataKey={k} position="center" className="fill-white text-[10px] font-medium"
+                             formatter={segmentLabel} />
+                </Bar>
               )
             )}
           </BarChart>
