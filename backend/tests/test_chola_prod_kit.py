@@ -3300,8 +3300,6 @@ def test_relay_load_refusals(relay_instance, case, words):
     elif case == "docker-other":
         extra = {"FAKE_LOAD_REV": "f" * 40}
     elif case == "old-docker":
-        if shutil.which("skopeo"):  # GitHub-hosted ubuntu-latest ships skopeo; the refusal needs it absent
-            pytest.skip("a skopeo on the system PATH would be used")
         extra = {"FAKE_DOCKER_VERSION": "24.0.7"}
     elif case == "archive-sum":
         spec = r.spec["infra"].rsplit(":", 1)[0] + ":" + "0" * 64
