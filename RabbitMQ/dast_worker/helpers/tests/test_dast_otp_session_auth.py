@@ -765,7 +765,11 @@ def test_bounding_box_actionable_rejects_flutter_offbox_geometry() -> None:
 def test_auth_login_cdn_hosts_cover_consent_and_gstatic() -> None:
     assert "sdk.consent.in" in AUTH_LOGIN_CDN_HOSTS
     assert "collector.consent.in" in AUTH_LOGIN_CDN_HOSTS
+    assert "api-gateway.consent.in" in AUTH_LOGIN_CDN_HOSTS
     assert "www.gstatic.com" in AUTH_LOGIN_CDN_HOSTS
+    assert "www.googletagmanager.com" in AUTH_LOGIN_CDN_HOSTS
+    assert "firebase.googleapis.com" in AUTH_LOGIN_CDN_HOSTS
+    assert "firebaseinstallations.googleapis.com" in AUTH_LOGIN_CDN_HOSTS
 
 
 def test_scan_egress_allow_hosts_pins_auth_cdn() -> None:
@@ -774,9 +778,15 @@ def test_scan_egress_allow_hosts_pins_auth_cdn() -> None:
         rules=parse_allowlist(""),
         resolve=lambda _h: ["93.184.216.34"],
     )
-    added = egress.allow_hosts(["sdk.consent.in", "www.gstatic.com"])
+    added = egress.allow_hosts(
+        ["sdk.consent.in", "api-gateway.consent.in", "firebase.googleapis.com", "www.gstatic.com"]
+    )
     assert "sdk.consent.in" in added
+    assert "api-gateway.consent.in" in added
+    assert "firebase.googleapis.com" in added
     assert egress.addresses_for("sdk.consent.in") == ("93.184.216.34",)
+    assert egress.addresses_for("api-gateway.consent.in") == ("93.184.216.34",)
+    assert egress.addresses_for("firebase.googleapis.com") == ("93.184.216.34",)
     assert egress.addresses_for("www.gstatic.com") == ("93.184.216.34",)
 
 

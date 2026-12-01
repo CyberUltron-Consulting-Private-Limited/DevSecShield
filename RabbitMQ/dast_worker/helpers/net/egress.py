@@ -46,11 +46,17 @@ _MAX_RECORDED_REFUSALS = 50
 # Public CMP/CDN hosts Flutter banking logins often need before OTP UI hydrates.
 # Pinned best-effort during otp_form auth only (see ScanEgress.allow_hosts); never
 # expands crawl/nuclei intent — Chromium just stops refusing these CONNECT targets.
+# Round 3 (cholaone Get OTP): api-gateway.consent.in is required after Allow All;
+# Firebase + GTM are used by the Flutter login shell to surface the OTP input.
 AUTH_LOGIN_CDN_HOSTS: frozenset[str] = frozenset({
     "sdk.consent.in",
     "collector.consent.in",
+    "api-gateway.consent.in",
     "www.gstatic.com",
     "fonts.gstatic.com",
+    "www.googletagmanager.com",
+    "firebase.googleapis.com",
+    "firebaseinstallations.googleapis.com",
 })
 
 
