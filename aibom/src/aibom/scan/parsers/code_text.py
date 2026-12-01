@@ -111,7 +111,10 @@ _SETTING_GETTER = re.compile(
     re.IGNORECASE,
 )
 #: the prefixes of well-known credential formats: never a name
-_TOKEN_SHAPE = re.compile(r"sk-|gh[pousr]_|github_pat_|xox[abprs]-|AIza|AKIA|ASIA|eyJ")
+_TOKEN_SHAPE = re.compile(
+    r"sk-|[spr]k_(?:live|test)_|gh[pousr]_|github_pat_|glpat-|hf_[A-Za-z0-9]{16}"
+    r"|xox[abprs]-|AIza|AKIA|ASIA[A-Z0-9]{8}|eyJ"
+)
 #: a replacement field that is a plain name: ``{v}``, ``${cfg.model}``
 _TEMPLATE_FIELD = re.compile(r"\$?\{\s*[A-Za-z_$][\w.$]*\s*\}")
 #: static text of a template short enough to be no credential (``gpt-``)
@@ -119,18 +122,63 @@ _TEMPLATE_TEXT = re.compile(r"[A-Za-z0-9._:/-]{1,6}")
 _FSTRING_PREFIX = re.compile(r"(?<![A-Za-z0-9_])(?:[fF][rR]?|[rR][fF])$")
 _SNIPPET_QUOTES = "'\"`"
 #: what may come right before a JavaScript regex literal ``/…/flags`` (anywhere
-#: else a ``/`` divides; Python has no ``/`` after these, review 6114092591 m3)
-_REGEX_AFTER = "(,=:?[!&|{};"
+#: else a ``/`` divides; Python has no ``/`` after these, review 6114092591 m3):
+#: an operator, ``=>`` included, or an opening bracket (review 6127363316 m1)
+_REGEX_AFTER = "(,=:?[!&|{};+-*%<>~^"
 _REGEX_FLAGS = re.compile(r"[a-z]*")
-_RETURN_END = re.compile(r"(?<![\w$])return$")
+#: a keyword an expression follows: a ``/`` after it opens a regex (``.in`` is a
+#: property, ``index`` a name)
+_RETURN_END = re.compile(
+    r"(?<![\w$.])(?:return|typeof|void|in|of|case|yield|await|delete|throw)$"
+)
 #: a run of token characters long enough to carry a credential (review 6114092591, m3)
 _LONG_RUN = re.compile(r"[A-Za-z0-9_-]{16,}")
-#: one ``_``-separated part of a plain identifier: a word or camelCase words
-#: (``Auto``, ``ModelForCausalLM``, ``OPENAI``, ``getOpenAICallback``), a short
-#: number (``3``) or a letter, a few digits at its end at most
+#: a run of token characters: one of 8 to 15 is checked for a key's marks only
+#: (a hex key, a credential prefix, a long number; review 6130024346 m1, n1, n2)
+_TOKEN_RUN = re.compile(r"[A-Za-z0-9_-]{8,}")
+_LONG_NUMBER = re.compile(r"\d{12,}")
+#: one ``_`` / ``-`` separated part of a plain identifier (review 6127363316 m3):
+#: camelCase words and acronyms (``ModelForCausalLM``, ``getHTTPResponse``), a word
+#: ending in a short number when a capitalised word follows (``Seq2SeqLM``,
+#: ``Qwen2For``, ``T5For``, ``Wav2Vec2For``, ``GPT2LMHead``), a few digits at the
+#: end (``LLAMA3``); an upper- or lower-case word with a few digits (``OPENAI``,
+#: ``v2``), a lower-case one with a digit and a letter (``gpt4o``); a number of 4
+#: digits at most (``2024``, ``07``); a short number with a unit (``4o``, ``70B``);
+#: a date (``20241022``). Digits that a lower-case letter follows inside a word are
+#: no name (random keys read so). Atomic and possessive: no backtracking blow-up.
 _PLAIN_PART = re.compile(
-    r"(?:[A-Z]{0,4}[a-z]{2,})*[A-Z]{0,4}\d{0,3}"
-    r"|[A-Z]+\d{0,3}|[a-z]+\d{0,3}|[A-Za-z]?\d{0,3}"
+    r"(?>(?:[A-Z]?[a-z]{2,}|[A-Z]{2,4}(?=[A-Z][a-z]|\d|\Z)|[A-Z](?=\d))"
+    r"(?:\d{1,3}(?=[A-Z][a-z]{2,}|[A-Z]{2,4}[A-Z][a-z])|\d[a-z](?=[A-Z][a-z]{2,}))?)*+"
+    r"[A-Z]{0,4}\d{0,3}"
+    r"|[A-Z]+\d{0,3}|[a-z]+(?:\d{0,3}|\d[a-z])|[A-Za-z]?\d{0,4}|\d{1,3}[A-Za-z]{1,2}|(?:19|20)\d{6}"
+)
+#: 8 or more hex digits in a row: with both a digit and a letter, a key or a
+#: digest, never a name
+_HEX_SPAN = re.compile(r"[0-9a-fA-F]{8,}")
+_PART_SEP = re.compile(r"[_-]")
+#: three or more ``-`` groups of 4+ characters (``nowa-cxph-gehy-cpzd``, a licence
+#: or product key) or a UUID: a key, never a name (review 6130024346 M1)
+_GROUPED_KEY = re.compile(r"[A-Za-z0-9]{4,}(?:-[A-Za-z0-9]{4,}){2,}")
+_UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+#: a single-case letter part this long without a ``_`` is a name only when it reads
+#: like words (``INTERNATIONALIZATION``, ``azureopenaideployment``); random letters
+#: have few vowels, long consonant runs or many rare letters (review 6130024346 m2)
+_LONG_LETTERS = re.compile(r"(?:[a-z]{16,}|[A-Z]{16,})\d{0,3}")
+_CONSONANT_RUN = re.compile(r"[^aeiouy\d]{5,}", re.IGNORECASE)
+_RARE_LETTERS = frozenset("jqxzvkwf")
+#: a version dot inside a model id (``Llama-3.1-8B``, ``Qwen2.5``): no name separator
+_VERSION_DOT = re.compile(r"(?<=\d)\.(?=\d)")
+#: a part of 8 or more characters of a dotted setting name (``llm.default_model``,
+#: ``models.chat-primary``, ``openai.apiKey``, ``LLM.MODEL_NAME``,
+#: ``models.AutoModelForCausalLM``, ``hf.Llama-3.1-8B-Instruct``): one case per
+#: ``_`` / ``-`` piece, or camelCase; a random piece of a key that a ``.``
+#: splits reads otherwise (review 6127363316 m2)
+_DOT_PIECE = r"(?:[A-Z][a-z]{2,}|[a-z]{2,}|[A-Z]{2,}|\d{1,4}[A-Za-z]?)"
+_DOTTED_PART = re.compile(
+    r"[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*|[A-Z][A-Z0-9]*(?:[_-][A-Z0-9]+)*"
+    r"|(?:[a-z]{2,}\d{0,3}[a-z]?|[A-Z][a-z]{2,}\d{0,3})(?:[A-Z][a-z]{2,}\d{0,3})*"
+    r"(?:[A-Z]{1,4}\d{0,3})?"
+    rf"|{_DOT_PIECE}(?:[_-]{_DOT_PIECE})+"
 )
 
 
@@ -170,6 +218,14 @@ def _keeps_literal(text: str, start: int, end: int, body: str) -> bool:
     a credential at worst (``pick(key="sk-…")``, ``getenv("MODEL", "<value>")``)."""
     if not _SNIPPET_KEY.fullmatch(body) or _TOKEN_SHAPE.match(body):
         return False
+    name = _VERSION_DOT.sub("_", body)  # ``Llama-3.1-8B`` is one part (6130024346 m3)
+    dotted = "." in name
+    if not all(
+        len(p) < 8
+        or (_plain_identifier(p) and (not dotted or _DOTTED_PART.fullmatch(p)))
+        for p in name.split(".")
+    ):
+        return False  # a key piece in a (dotted) name (review 6127363316 m2)
     before = text[:start].rstrip()
     after = text[end:].lstrip()
     if before.endswith("[") and after.startswith("]"):
@@ -233,16 +289,61 @@ def _starts_regex(text: str, i: int, out: list[str]) -> bool:
     before = "".join(out[-12:]).rstrip()
     if not before:
         return len(out) <= 12
+    if before.endswith(("++", "--")):
+        return False  # ``x++ / 2``: a postfix operator, then a division
     return before[-1] in _REGEX_AFTER or bool(_RETURN_END.search(before))
 
 
+def _hex_key(span: str) -> bool:
+    return any(c.isdigit() for c in span) and any(c.isalpha() for c in span)
+
+
 def _plain_identifier(run: str) -> bool:
-    """A run of token characters that is a NAME (``AutoModelForCausalLM``,
-    ``OPENAI_API_KEY_SECONDARY``, ``default_model_name``): no ``-``, no credential
-    prefix, every ``_`` part a word, camelCase words or a short number."""
-    if "-" in run or run[0].isdigit() or _TOKEN_SHAPE.match(run):
+    """A run of token characters that is a NAME (``AutoModelForSeq2SeqLM``,
+    ``OPENAI_API_KEY_SECONDARY``, ``deployment_name_gpt4o``,
+    ``gpt-4o-mini-2024-07-18``):
+    it starts with a letter or ``_``, no part of it starts a credential format, it
+    has no hex key run, and every ``_`` / ``-`` part is a plain part
+    (:data:`_PLAIN_PART`)."""
+    if not run or not (run[0].isalpha() or run[0] == "_"):
         return False
-    return all(_PLAIN_PART.fullmatch(part) for part in run.split("_"))
+    if any(_hex_key(m.group(0)) for m in _HEX_SPAN.finditer(run)):
+        return False
+    if _UUID.fullmatch(run) or (
+        _GROUPED_KEY.fullmatch(run) and len({len(p) for p in run.split("-")}) == 1
+    ):
+        return False  # xxxx-xxxx-xxxx: a grouped key, never a name (6130024346 M1)
+    starts = [0, *(m.end() for m in _PART_SEP.finditer(run))]
+    if any(_TOKEN_SHAPE.match(run, i) for i in starts):
+        return False
+    return all(
+        _PLAIN_PART.fullmatch(part) and not _random_letters(part)
+        for part in _PART_SEP.split(run)
+    )
+
+
+def _random_letters(part: str) -> bool:
+    """A single-case letter part of 16+ characters that does not read like words:
+    under a quarter vowels (``y`` counted), five consonants in a row, or four of the
+    letters words seldom use (``jqxzvkwf``). About 2% of random 20-letter runs still
+    pass (review 6130024346 m2; was 100%)."""
+    if not _LONG_LETTERS.fullmatch(part):
+        return False
+    letters = part.rstrip("0123456789").lower()
+    vowels = sum(c in "aeiouy" for c in letters)
+    rare = sum(c in _RARE_LETTERS for c in letters)
+    consonants = bool(_CONSONANT_RUN.search(letters))
+    return vowels * 4 < len(letters) or consonants or rare >= 4
+
+
+def _key_marks(run: str) -> bool:
+    """A run of 8 to 15 token characters that carries a key's marks: an 8+ hex run
+    mixing digits and letters, a credential prefix, or a number of 12+ digits."""
+    return (
+        any(_hex_key(m.group(0)) for m in _HEX_SPAN.finditer(run))
+        or bool(_TOKEN_SHAPE.match(run))
+        or bool(_LONG_NUMBER.fullmatch(run))
+    )
 
 
 def _mask_runs(text: str) -> str:
@@ -251,9 +352,12 @@ def _mask_runs(text: str) -> str:
     subscript key, a setting name, bare text), no 8-character fragment of it reaches
     a snippet (review 6114092591, m3)."""
     def one(m: re.Match[str]) -> str:
-        return m.group(0) if _plain_identifier(m.group(0)) else MASKED
+        run = m.group(0)
+        if len(run) < 16:
+            return MASKED if _key_marks(run) else run
+        return run if _plain_identifier(run) else MASKED
 
-    return _LONG_RUN.sub(one, text)
+    return _TOKEN_RUN.sub(one, text)
 
 
 def _mask_literals(text: str) -> str:
@@ -266,6 +370,12 @@ def _mask_quoted(text: str) -> str:
     n = len(text)
     while i < n:
         c = text[i]
+        if text.startswith("/*", i):
+            # a block comment: its text is no evidence, and its ``*/`` opens no regex
+            j = text.find("*/", i + 2)
+            out.append(f"/*{MASKED}" + ("" if j < 0 else "*/"))
+            i = n if j < 0 else j + 2
+            continue
         if c == "/" and _starts_regex(text, i, out):
             close, end = _regex_end(text, i)
             flags = "" if close is None else f"/{text[close + 1 : end]}"

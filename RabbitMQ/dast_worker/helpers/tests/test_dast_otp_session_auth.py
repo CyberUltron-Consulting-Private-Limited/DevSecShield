@@ -16,19 +16,24 @@ from helpers.agent.session_auth import (
     COOKIE_PLACEHOLDER,
     CapturedSession,
     DastAuthError,
+    _bounding_box_actionable,
+    _fill_otp_or_pin,
+    _wait_for_otp_field,
     build_session_nuclei_template,
     enable_assistive_login_surface,
     establish_session,
     generate_totp,
     login_with_otp_form,
     materialize_session_template,
+    page_has_logged_in_indicator,
     session_from_import,
 )
 from helpers.agent.utils import get_auth_login_template
 from helpers.checks.nuclei.yaml_validate import validate_nuclei_yaml
 from helpers.checks.security_headers import fetch_http_headers
 from helpers.crawler.crawler import Crawler
-from helpers.net.egress import EgressProxy, ScanEgress
+from helpers.net.address_rule import parse_allowlist
+from helpers.net.egress import AUTH_LOGIN_CDN_HOSTS, EgressProxy, ScanEgress
 
 
 def _make_otp_server():
@@ -98,6 +103,158 @@ def _make_otp_server():
                         window.location.href = '/dashboard';
                       }
                     });
+                };
+                </script>
+                </body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html)
+                return
+
+            if path == "/flutter-offbox":
+                # QA: Enable accessibility present with box {x:-1,y:-1,w:1,h:1};
+                # Playwright click times out; JS el.click() unlocks mobile.
+                html = b"""<!doctype html><html><body>
+                <flt-semantics-placeholder role="button" tabindex="0" id="enable-a11y"
+                  aria-label="Enable accessibility"
+                  style="position:fixed;left:-1px;top:-1px;width:1px;height:1px;opacity:0.01;overflow:hidden">
+                  Enable accessibility
+                </flt-semantics-placeholder>
+                <div id="a11y-form" style="display:none">
+                  <input aria-label="Please enter your Mobile Number" id="mobile" type="text" />
+                </div>
+                <script>
+                document.getElementById('enable-a11y').addEventListener('click', function () {
+                  this.remove();
+                  document.getElementById('a11y-form').style.display = 'block';
+                });
+                </script>
+                </body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html)
+                return
+
+            if path == "/flutter-otp-semantics":
+                # Chola One: after Get OTP, OTP aria is on flt-semantics role=group
+                # "Please enter OTP…", not on <input>. Configured //input[…] must fall back.
+                html = b"""<!doctype html><html><body>
+                <flt-semantics-placeholder role="button" tabindex="0" id="enable-a11y"
+                  aria-label="Enable accessibility">Enable accessibility</flt-semantics-placeholder>
+                <div id="a11y-form" style="display:none">
+                  <input aria-label="Please enter your Mobile Number" id="mobile" type="text" />
+                  <button id="send-otp" type="button">Get OTP</button>
+                </div>
+                <div id="step2" style="display:none">
+                  <flt-semantics role="group" tabindex="0" id="otp-group"
+                    aria-label="Please enter OTP">Please enter OTP</flt-semantics>
+                  <button id="verify-otp" type="button">Verify OTP</button>
+                </div>
+                <script>
+                window.__otpTyped = '';
+                document.getElementById('enable-a11y').onclick = function () {
+                  this.remove();
+                  document.getElementById('a11y-form').style.display = 'block';
+                };
+                document.getElementById('send-otp').onclick = function () {
+                  fetch('/api/send-otp', {method: 'POST'}).then(function () {
+                    document.getElementById('step2').style.display = 'block';
+                    var g = document.getElementById('otp-group');
+                    g.addEventListener('keydown', function (ev) {
+                      if (ev.key && ev.key.length === 1) window.__otpTyped += ev.key;
+                    });
+                    g.focus();
+                  });
+                };
+                document.getElementById('verify-otp').onclick = function () {
+                  fetch('/api/verify-otp', {
+                    method: 'POST',
+                    body: JSON.stringify({otp: window.__otpTyped || ''})
+                  }).then(function (r) { return r.json(); }).then(function (d) {
+                    if (d.ok) {
+                      localStorage.setItem('portal_token', 'jwt-from-flutter-sem');
+                      document.cookie = 'sid=valid-session-991; Path=/';
+                      window.location.href = '/dashboard';
+                    }
+                  });
+                };
+                </script>
+                </body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html)
+                return
+
+            if path == "/cmp-frame":
+                html = b"""<!doctype html><html><body>
+                <button type="button" id="allow-all">Allow All</button>
+                <script>
+                document.getElementById('allow-all').onclick = function () {
+                  parent.postMessage({type: 'cmp-allow-all'}, '*');
+                };
+                </script>
+                </body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html)
+                return
+
+            if path == "/flutter-iframe-consent":
+                # Consent CTA lives only inside an iframe (collector.consent.in shape).
+                # Main frame also has a trap "Accept all terms…" that must NOT be clicked.
+                html = b"""<!doctype html><html><body>
+                <button type="button" id="terms-trap">Accept all terms and conditions</button>
+                <div id="overlay" style="position:fixed;inset:0;background:#fff;z-index:9">
+                  <iframe id="cmp" src="/cmp-frame" title="consent" style="width:100%;height:120px;border:0"></iframe>
+                </div>
+                <flt-semantics-placeholder role="button" tabindex="0" id="enable-a11y"
+                  aria-label="Enable accessibility">Enable accessibility</flt-semantics-placeholder>
+                <div id="a11y-form" style="display:none">
+                  <input aria-label="Please enter your Mobile Number" id="mobile" type="text" />
+                </div>
+                <script>
+                window.__termsTrapClicks = 0;
+                document.getElementById('terms-trap').onclick = function () {
+                  window.__termsTrapClicks += 1;
+                };
+                window.addEventListener('message', function (ev) {
+                  if (ev.data && ev.data.type === 'cmp-allow-all') {
+                    document.getElementById('overlay').remove();
+                  }
+                });
+                document.getElementById('enable-a11y').onclick = function () {
+                  this.remove();
+                  document.getElementById('a11y-form').style.display = 'block';
+                };
+                </script>
+                </body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html)
+                return
+
+            if path == "/main-terms-only":
+                # Negative: main-frame "Accept all terms…" alone must not be treated as CMP.
+                html = b"""<!doctype html><html><body>
+                <button type="button" id="terms-trap">Accept all terms and conditions</button>
+                <flt-semantics-placeholder role="button" tabindex="0" id="enable-a11y"
+                  aria-label="Enable accessibility">Enable accessibility</flt-semantics-placeholder>
+                <div id="a11y-form" style="display:none">
+                  <input aria-label="Please enter your Mobile Number" id="mobile" type="text" />
+                </div>
+                <script>
+                window.__termsTrapClicks = 0;
+                document.getElementById('terms-trap').onclick = function () {
+                  window.__termsTrapClicks += 1;
+                };
+                document.getElementById('enable-a11y').onclick = function () {
+                  this.remove();
+                  document.getElementById('a11y-form').style.display = 'block';
                 };
                 </script>
                 </body></html>"""
@@ -636,16 +793,71 @@ def test_otp_login_enables_assistive_surface_before_username_fill() -> None:
 
 
 def test_consent_selectors_never_match_generic_agree_ctas() -> None:
-    """Consent prep must stay cookie/CMP-scoped — never page-wide I Agree / bare Accept."""
+    """Main-frame consent stays dialog/cookie/consent-scoped; bare Allow All is iframe-only."""
     from helpers.agent import session_auth as sa
 
-    joined = "\n".join(sa._CONSENT_SURFACE_SELECTORS).lower()
-    assert "i agree" not in joined
-    assert "i agree" not in joined.replace(" ", "")
-    # Unscoped CSS button:has-text Accept* would false-click login CTAs.
-    for sel in sa._CONSENT_SURFACE_SELECTORS:
+    scoped = "\n".join(sa._CONSENT_SCOPED_SELECTORS).lower()
+    bare = "\n".join(sa._CONSENT_FRAME_BARE_SELECTORS).lower()
+    assert "i agree" not in scoped
+    assert "i agree" not in bare
+    assert "allow all" in bare  # Chola One collector.consent.in CTA (iframe-only)
+    for sel in sa._CONSENT_SCOPED_SELECTORS:
         assert "button:has-text" not in sel
-        assert "cookie" in sel.lower() or "consent" in sel.lower() or "dialog" in sel.lower()
+        low = sel.lower()
+        assert "cookie" in low or "consent" in low or "dialog" in low
+    for sel in sa._CONSENT_FRAME_BARE_SELECTORS:
+        assert "button:has-text" not in sel
+        assert "allow all" in sel.lower() or "accept all" in sel.lower()
+
+
+def test_bounding_box_actionable_rejects_flutter_offbox_geometry() -> None:
+    assert _bounding_box_actionable({"x": 10, "y": 10, "width": 40, "height": 20}) is True
+    assert _bounding_box_actionable({"x": -1, "y": -1, "width": 1, "height": 1}) is False
+    assert _bounding_box_actionable(None) is False
+
+
+def test_auth_login_cdn_hosts_cover_consent_and_gstatic() -> None:
+    assert "sdk.consent.in" in AUTH_LOGIN_CDN_HOSTS
+    assert "collector.consent.in" in AUTH_LOGIN_CDN_HOSTS
+    assert "api-gateway.consent.in" in AUTH_LOGIN_CDN_HOSTS
+    assert "www.gstatic.com" in AUTH_LOGIN_CDN_HOSTS
+    assert "www.googletagmanager.com" in AUTH_LOGIN_CDN_HOSTS
+    assert "firebase.googleapis.com" in AUTH_LOGIN_CDN_HOSTS
+    assert "firebaseinstallations.googleapis.com" in AUTH_LOGIN_CDN_HOSTS
+
+
+def test_scan_egress_allow_hosts_pins_auth_cdn() -> None:
+    egress = ScanEgress(
+        ["https://app.example/"],
+        rules=parse_allowlist(""),
+        resolve=lambda _h: ["93.184.216.34"],
+    )
+    added = egress.allow_hosts(
+        ["sdk.consent.in", "api-gateway.consent.in", "firebase.googleapis.com", "www.gstatic.com"]
+    )
+    assert "sdk.consent.in" in added
+    assert "api-gateway.consent.in" in added
+    assert "firebase.googleapis.com" in added
+    assert egress.addresses_for("sdk.consent.in") == ("93.184.216.34",)
+    assert egress.addresses_for("api-gateway.consent.in") == ("93.184.216.34",)
+    assert egress.addresses_for("firebase.googleapis.com") == ("93.184.216.34",)
+    assert egress.addresses_for("www.gstatic.com") == ("93.184.216.34",)
+
+
+def test_scan_egress_allow_hosts_soft_skips_unresolvable() -> None:
+    def resolve(host: str) -> list[str]:
+        if host == "sdk.consent.in":
+            raise OSError("dns fail")
+        return ["93.184.216.34"]
+
+    egress = ScanEgress(
+        ["https://app.example/"],
+        rules=parse_allowlist(""),
+        resolve=resolve,
+    )
+    added = egress.allow_hosts(["sdk.consent.in", "fonts.gstatic.com"])
+    assert "sdk.consent.in" not in added
+    assert "fonts.gstatic.com" in added
 
 
 def _chromium_available(playwright, monkeypatch: pytest.MonkeyPatch) -> bool:
@@ -757,6 +969,282 @@ def test_enable_assistive_login_surface_clicks_flutter_control(monkeypatch: pyte
             finally:
                 browser.close()
     finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_enable_assistive_unlocks_invalid_bounding_box_a11y(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Off-viewport 1x1 Flutter placeholder must unlock via force/JS fallback (DOLH-5 round 2)."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    srv, port, _state, _cookie, _bearer = _make_otp_server()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.goto(f"{base}/flutter-offbox", wait_until="domcontentloaded")
+                assert page.locator("#mobile").count() == 1
+                assert page.locator("#mobile").is_visible() is False
+                box = page.locator("#enable-a11y").bounding_box()
+                assert box is not None
+                assert _bounding_box_actionable(box) is False
+                clicked = enable_assistive_login_surface(page, timeout_ms=4_000)
+                assert clicked is True
+                page.locator("#mobile").wait_for(state="visible", timeout=3_000)
+            finally:
+                browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_enable_assistive_clicks_allow_all_inside_iframe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Allow All in iframe dismisses overlay; main-frame Accept-all-terms trap must stay unclicked."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    srv, port, _state, _cookie, _bearer = _make_otp_server()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.goto(f"{base}/flutter-iframe-consent", wait_until="domcontentloaded")
+                page.wait_for_selector("iframe#cmp")
+                assert page.locator("#overlay").count() == 1
+                clicked = enable_assistive_login_surface(page, timeout_ms=5_000)
+                assert clicked is True
+                page.locator("#mobile").wait_for(state="visible", timeout=4_000)
+                assert page.locator("#overlay").count() == 0
+                assert page.evaluate("window.__termsTrapClicks") == 0
+            finally:
+                browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_main_frame_accept_all_terms_is_not_consent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bare Accept-all-terms on the main frame must not be clicked as CMP."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    srv, port, _state, _cookie, _bearer = _make_otp_server()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.goto(f"{base}/main-terms-only", wait_until="domcontentloaded")
+                clicked = enable_assistive_login_surface(page, timeout_ms=4_000)
+                assert clicked is True  # a11y still runs
+                page.locator("#mobile").wait_for(state="visible", timeout=3_000)
+                assert page.evaluate("window.__termsTrapClicks") == 0
+            finally:
+                browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_establish_session_pins_auth_cdn_before_otp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """otp_form establish_session must call egress.allow_hosts(AUTH_LOGIN_CDN_HOSTS)."""
+    calls: list[object] = []
+
+    class _FakeEgress:
+        def allow_hosts(self, hosts):
+            calls.append(set(hosts))
+            return list(hosts)
+
+    monkeypatch.setattr(
+        "helpers.agent.session_auth.login_with_otp_form",
+        lambda *a, **k: CapturedSession(origin="https://app.example", cookie_header="sid=x", verified=False),
+    )
+    monkeypatch.setattr("helpers.agent.session_auth.verify_session", lambda *a, **k: None)
+    auth = AuthRequirements(
+        auth_type="otp_form",
+        login_url="https://app.example/login",
+        username="7011554991",
+        xpath_of_username_field="//input",
+        xpath_of_send_otp_button="//button",
+        xpath_of_otp_field="//input",
+        xpath_of_submit_button="//button",
+        otp_source="static",
+        otp_code="123456",
+    )
+    establish_session(
+        "https://app.example/",
+        auth,
+        egress=_FakeEgress(),  # type: ignore[arg-type]
+        egress_proxy="socks5://127.0.0.1:9",
+        timeout_seconds=5,
+    )
+    assert calls and calls[0] == set(AUTH_LOGIN_CDN_HOSTS)
+
+
+def test_establish_session_pins_auth_cdn_for_session_import(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Session Import verify also pins AUTH_LOGIN_CDN_HOSTS (gstatic/consent during reload)."""
+    calls: list[object] = []
+
+    class _FakeEgress:
+        def allow_hosts(self, hosts):
+            calls.append(set(hosts))
+            return list(hosts)
+
+    monkeypatch.setattr(
+        "helpers.agent.session_auth.session_from_import",
+        lambda *a, **k: CapturedSession(
+            origin="https://app.example",
+            cookie_header="sid=x",
+            local_storage={"flutter.LoggedIn": "true"},
+            verified=False,
+        ),
+    )
+    monkeypatch.setattr("helpers.agent.session_auth.verify_session", lambda *a, **k: None)
+    auth = AuthRequirements(
+        auth_type="session",
+        session_cookie="sid=x",
+        session_check_url="https://app.example/",
+        logged_in_indicator="Welcome",
+    )
+    establish_session(
+        "https://app.example/",
+        auth,
+        egress=_FakeEgress(),  # type: ignore[arg-type]
+        egress_proxy="socks5://127.0.0.1:9",
+        timeout_seconds=5,
+    )
+    assert calls and calls[0] == set(AUTH_LOGIN_CDN_HOSTS)
+
+
+def test_page_has_logged_in_indicator_uses_inner_text_not_only_html() -> None:
+    """Flutter Welcome can be absent from page.content() HTML but present in inner_text/a11y."""
+
+    class _FakeLocator:
+        def __init__(self, n: int) -> None:
+            self._n = n
+
+        def count(self) -> int:
+            return self._n
+
+    class _FakeA11y:
+        def snapshot(self):
+            return {"role": "WebArea", "name": "", "children": [{"role": "text", "name": "Welcome !"}]}
+
+    class _FakePageHtmlOnlyMiss:
+        def content(self) -> str:
+            # Canvas shell — no Welcome string in HTML serialization.
+            return "<html><body><canvas id='app'></canvas></body></html>"
+
+        def inner_text(self, sel: str) -> str:
+            if sel == "body":
+                return "Chennai\nWelcome !\nEMI Calculator"
+            return ""
+
+        def get_by_text(self, text: str, exact: bool = False):
+            return _FakeLocator(1 if "Welcome" in text else 0)
+
+        @property
+        def accessibility(self):
+            return _FakeA11y()
+
+    class _FakePageMissing:
+        def content(self) -> str:
+            return "<html><body><canvas></canvas></body></html>"
+
+        def inner_text(self, sel: str) -> str:
+            return "Please sign in"
+
+        def get_by_text(self, text: str, exact: bool = False):
+            return _FakeLocator(0)
+
+        @property
+        def accessibility(self):
+            return type("A", (), {"snapshot": staticmethod(lambda: {"name": "Please sign in", "children": []})})()
+
+    assert page_has_logged_in_indicator(_FakePageHtmlOnlyMiss(), "Welcome") is True
+    assert page_has_logged_in_indicator(_FakePageMissing(), "Welcome") is False
+
+
+def test_wait_for_otp_field_finds_flutter_semantics_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Configured //input[OTP] xpath misses; Flutter role=group aria-label still resolves."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    srv, port, _state, _cookie, _bearer = _make_otp_server()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.goto(f"{base}/flutter-otp-semantics", wait_until="domcontentloaded")
+                enable_assistive_login_surface(page, timeout_ms=3_000)
+                page.locator("#mobile").fill("7011554991")
+                page.locator("#send-otp").click()
+                page.locator("#otp-group").wait_for(state="attached", timeout=5_000)
+                assert page.locator("xpath=//input[contains(@aria-label,'OTP')]").count() == 0
+                loc = _wait_for_otp_field(
+                    page,
+                    "//input[contains(@aria-label,'OTP') or contains(@placeholder,'OTP')]",
+                    timeout_ms=5_000,
+                )
+                assert loc.first.get_attribute("aria-label") == "Please enter OTP"
+                _fill_otp_or_pin(
+                    page,
+                    "//input[contains(@aria-label,'OTP')]",
+                    "123456",
+                    timeout_ms=5_000,
+                )
+                assert page.evaluate("window.__otpTyped") == "123456"
+            finally:
+                browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_flutter_semantics_otp_login_with_input_xpath(monkeypatch: pytest.MonkeyPatch) -> None:
+    """End-to-end: otp_form succeeds when OTP is a Flutter semantics group, not an <input>."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    srv, port, state, valid_cookie, _bearer = _make_otp_server()
+    base = f"http://127.0.0.1:{port}"
+    egress = ScanEgress([f"{base}/flutter-otp-semantics", f"{base}/dashboard"])
+    proxy = EgressProxy(egress)
+    try:
+        auth = AuthRequirements(
+            auth_type="otp_form",
+            login_url=f"{base}/flutter-otp-semantics",
+            username="7011554991",
+            xpath_of_username_field='//*[@aria-label="Please enter your Mobile Number"]',
+            xpath_of_send_otp_button="//button[@id='send-otp']",
+            # Same shape as staging QA config — requires <input>, which Flutter does not emit.
+            xpath_of_otp_field="//input[contains(@aria-label,'OTP') or contains(@placeholder,'OTP')]",
+            xpath_of_submit_button="//button[@id='verify-otp']",
+            otp_source="static",
+            otp_code="123456",
+            session_check_url=f"{base}/dashboard",
+            logged_in_indicator="Welcome Authenticated User",
+        )
+        sess = login_with_otp_form(f"{base}/dashboard", auth, egress_proxy=proxy.url, timeout_seconds=30)
+        assert state["otp_sent"] == 1
+        assert valid_cookie in sess.cookie_header
+        assert sess.local_storage.get("portal_token") == "jwt-from-flutter-sem"
+    finally:
+        proxy.close()
         srv.shutdown()
         srv.server_close()
 
