@@ -218,6 +218,9 @@ def test_cert_in_cbom_carried_in_run_object() -> None:
     expected = requirements_for("cert_in_cbom")
     assert len(reqs) == len(expected) == 43
     by_id = {r["id"]: r for r in reqs}
-    for rid in ("T9-Algorithms-OID", "T9-Protocols-OID"):
-        assert by_id[rid]["verdict"] == "not_bom_evidenceable", rid
+    # pre-staging QA 3, Q2-04: the algorithms carry OIDs where their identity pins one
+    # (counted); a protocol has none to carry
+    assert by_id["T9-Algorithms-OID"]["verdict"] == "pass"
+    assert "no single registered OID" in by_id["T9-Algorithms-OID"]["evidence"]
+    assert by_id["T9-Protocols-OID"]["verdict"] == "not_bom_evidenceable"
     assert "nist_800_57" in comp, "peer CBOM framework dropped when CERT-In present"
