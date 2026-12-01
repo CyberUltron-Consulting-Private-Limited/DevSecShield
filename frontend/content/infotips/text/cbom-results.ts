@@ -43,6 +43,12 @@ const TEXT = {
     example: "RSA-1024 · asymmetric · weak · not quantum safe · High · payments-api.",
   },
   // ────────────────────────────────────────────────────────────── CBOM code-scan results (components/CbomResults.tsx)
+  // src: frontend/components/cbom/results/views/SummaryKpis.tsx:107-120 — the seven KPI tiles at the top of a code scan (pre-staging QA 3, N16)
+  "cbom.res.summary": {
+    what: "The scan's headline figures, first on the page: crypto assets, weak, quantum vulnerable, certificates, keys, quantum ready and the risk score, the same tiles and values a Sources run's summary shows.",
+    why: "Says how exposed the scanned code is before you scroll to any chart or finding.",
+    example: "57 crypto assets · 16 weak · 9 quantum vulnerable · risk score 52 · D (of 100, high risk).",
+  },
   // src: backend/utilities/cbom_sources/cbom_metrics.py:166-174, backend/utilities/dashboard/scan.py:1207-1208 — every row of the inventory table: findings and clean inventory
   "cbom.res.kpi.assets": {
     what: "Every cryptographic asset this scan found: algorithms, keys, certificates, protocols and libraries in use, whether or not it is a finding.",
