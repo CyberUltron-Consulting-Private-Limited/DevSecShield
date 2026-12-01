@@ -323,7 +323,7 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         story.append(Spacer(1, 0.15 * inch))
         story.append(KeepTogether([
             Paragraph("What this AI BOM counts", styles["heading"]),
-            styled_data_table(["Measure", "Value"], [[label, value] for label, value in scope_rows],
+            styled_data_table(["Measure", "Value"], _scope_table_rows(scope_payload, scope_rows, styles),
                               styles=styles, col_widths=[4.0 * inch, 1.5 * inch]),
         ]))
     if ctx.has("compliance"):
@@ -397,6 +397,56 @@ def _bom_scope_rows(payload: Any) -> List[tuple]:
         if props.get(key):
             rows.append((label, props[key]))
     return rows
+
+
+UNNAMED_CALLS_LABEL = "Model calls whose model is not identified (library default or configuration)"
+NOTEBOOKS_LABEL = "Notebooks read as raw text (not valid notebooks)"
+#: a list in "What this AI BOM counts" with more items than this is printed one item per row under its measure (the
+#: 1.5 inch value column held the whole list: one cell about 780 pt high for 19 AI sub-projects, taller than a page)
+SCOPE_LIST_INLINE = 3
+#: items printed per list; the rest are counted, and the AI BOM JSON (its metadata property) keeps every one
+SCOPE_LIST_SHOWN = 25
+
+
+def _scope_lists(payload: Any) -> Dict[str, tuple]:
+    """{measure label: (items, BOM metadata property, value printed beside the measure, items the BOM counted)} for
+    the measures whose value is a list: the model calls whose model is not identified and the unreadable notebooks."""
+    props = _bom_props(payload)
+    out: Dict[str, tuple] = {}
+    calls = [p.strip() for p in props.get("aibom:model_unnamed_detail", "").split(";") if p.strip()]
+    unnamed = props.get("aibom:model_unnamed_calls")
+    if unnamed and calls:
+        library = props.get("aibom:model_unnamed_library", "")
+        counted = int(unnamed) if str(unnamed).isdigit() else len(calls)
+        out[UNNAMED_CALLS_LABEL] = (calls, "aibom:model_unnamed_detail",
+                                    f"{unnamed}" + (f" ({library})" if library else ""), counted)
+    notebooks = [p.strip() for p in props.get("aibom:notebooks_unreadable", "").split(",") if p.strip()]
+    if notebooks:
+        out[NOTEBOOKS_LABEL] = (notebooks, "aibom:notebooks_unreadable", f"{len(notebooks)}, listed below",
+                                len(notebooks))
+    return out
+
+
+def _scope_table_rows(payload: Any, rows: List[tuple], styles: Dict[str, Any]) -> List[List[Any]]:
+    """The "What this AI BOM counts" rows as table rows. A long list (one model call or notebook per AI sub-project)
+    is printed one item per row in the wide measure column, at most ``SCOPE_LIST_SHOWN`` of them and the rest counted,
+    so no cell grows taller than a page; a short list stays in its value cell as before."""
+    lists = _scope_lists(payload)
+    out: List[List[Any]] = []
+    for label, value in rows:
+        items, prop, head, counted = lists.get(label, ((), "", "", 0))
+        if len(items) <= SCOPE_LIST_INLINE:
+            out.append([label, value])
+            continue
+        out.append([label, head])
+        shown = items[:SCOPE_LIST_SHOWN]
+        out.extend([Paragraph("- " + escape_html(item), styles["table_cell"]), ""] for item in shown)
+        more = counted - len(shown)
+        if more > 0:
+            where = (f"see the AI BOM JSON, metadata property {prop}" if len(items) > len(shown)
+                     else f"the AI BOM names the first {len(items)}")
+            out.append([Paragraph(escape_html(f"+{more} more ({where})"), styles["muted"]), ""])
+    return out
 
 
 def _partial(payload: Any) -> bool:
