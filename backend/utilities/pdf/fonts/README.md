@@ -72,8 +72,9 @@ The OFL allows modified versions; this font's Reserved Font Name is "Source", wh
 is drawn in the regular weight. Hangul is not in this font (Korean text stays as before).
 
 Measured with poppler (`pdftotext`) on every consonant with every vowel sign and the virama conjuncts of the first
-twelve consonants with every consonant, in each of the eight scripts (9,500 forms): every form extracts exactly as
-typed. pypdf: exact up to the U+200D described above (`tests/test_pdf_body_scripts.py`).
+twelve consonants with every consonant, in each of the eight scripts (10,486 forms) and Devanagari (2,808): every form
+extracts exactly as typed (`tests/test_pdf_body_scripts.py`). Sample sentences in all nine scripts and Chinese/Japanese
+also copy exactly in pypdf once the U+200D described below is dropped (measured, not asserted).
 
 ## How shaped text copies, by PDF reader (known limits)
 
