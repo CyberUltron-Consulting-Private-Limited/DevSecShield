@@ -25,7 +25,7 @@ import yaml
 from rich.console import Console
 
 from helpers.agent.context import AuthRequirements
-from helpers.net.egress import ScanEgress
+from helpers.net.egress import AUTH_LOGIN_CDN_HOSTS, ScanEgress
 
 console = Console(markup=False)
 
@@ -293,50 +293,162 @@ _ASSISTIVE_SURFACE_SELECTORS: tuple[str, ...] = (
     'xpath=//*[@aria-label="Enable accessibility"]',
     'xpath=//*[@role="button" and contains(normalize-space(.), "Enable accessibility")]',
 )
-# Cookie/CMP banners only — scoped to dialog/cookie/consent containers so we never
-# click page-wide "I Agree" / bare "Accept" login or T&C CTAs (banking OTP false step).
-_CONSENT_SURFACE_SELECTORS: tuple[str, ...] = (
+# Cookie/CMP banners — container-scoped on every frame; bare "Allow All" ONLY in
+# child iframes (collector.consent.in often has no dialog wrapper). Never run the
+# bare CTA xpath on the main frame (would hit "Accept all terms…").
+_CONSENT_CTA_TEXT = (
+    'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"accept all") or '
+    'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"accept cookies") or '
+    'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"allow all cookies") or '
+    'translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz")="allow all"'
+)
+_CONSENT_SCOPED_SELECTORS: tuple[str, ...] = (
     'xpath=//*[@role="dialog" or @id="consent" or contains(translate(@class,'
     '"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"cookie") or '
     'contains(translate(@class,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"consent") or '
     'contains(translate(@id,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"cookie") or '
     'contains(translate(@id,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"consent")]'
-    '//*[@role="button" or self::button]['
-    'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"accept all") or '
-    'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"accept cookies") or '
-    'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"allow all cookies")'
-    ']',
+    f'//*[@role="button" or self::button][{_CONSENT_CTA_TEXT}]',
 )
+# Bare CMP text — iframe-only (see _try_click_consent).
+_CONSENT_FRAME_BARE_SELECTORS: tuple[str, ...] = (
+    f'xpath=//*[@role="button" or self::button][{_CONSENT_CTA_TEXT}]',
+)
+# Back-compat alias for tests / callers that inspect the scoped list.
+_CONSENT_SURFACE_SELECTORS: tuple[str, ...] = _CONSENT_SCOPED_SELECTORS
 
 
-def _try_click_first_visible(page: Any, selectors: tuple[str, ...], *, timeout_ms: int) -> bool:
-    """Click the first visible matching control. Best-effort; never raises.
+def _bounding_box_actionable(box: dict[str, Any] | None) -> bool:
+    """False for off-viewport Flutter placeholders (QA: x/y=-1, w/h=1) that defeat Playwright click."""
+    if not isinstance(box, dict):
+        return False
+    try:
+        x = float(box.get("x", 0))
+        y = float(box.get("y", 0))
+        w = float(box.get("width", 0))
+        h = float(box.get("height", 0))
+    except (TypeError, ValueError):
+        return False
+    return x >= 0 and y >= 0 and w > 1 and h > 1
 
-    Uses a shared deadline so missing Flutter/consent UI on ordinary pages does not
-    multiply into multi-second waits per selector.
-    """
-    total_ms = max(400, min(int(timeout_ms), 4_000))
-    deadline = time.monotonic() + (total_ms / 1000.0)
-    per = max(150, min(total_ms // max(1, len(selectors)), 600))
-    for sel in selectors:
-        remaining_ms = int((deadline - time.monotonic()) * 1000)
-        if remaining_ms < 100:
-            break
-        budget = min(per, remaining_ms)
+
+def _click_locator_resilient(loc: Any, *, budget_ms: int) -> bool:
+    """Normal click → force → JS el.click(). Handles Flutter flt-semantics off-box geometry."""
+    budget = max(100, int(budget_ms))
+    box = None
+    try:
+        box = loc.bounding_box()
+    except Exception:
+        box = None
+
+    if _bounding_box_actionable(box):
         try:
-            loc = page.locator(sel).first
-            # Fast miss: skip wait when the node is absent from the DOM.
-            try:
-                if loc.count() == 0:
-                    continue
-            except Exception:
-                pass
-            loc.wait_for(state="visible", timeout=budget)
             loc.click(timeout=budget)
             return True
         except Exception:
-            continue
+            pass
+
+    try:
+        loc.click(force=True, timeout=budget)
+        return True
+    except Exception:
+        pass
+
+    try:
+        loc.evaluate("el => { el.click(); }")
+        return True
+    except Exception:
+        return False
+
+
+def _click_roots(page: Any) -> list[Any]:
+    """Main page plus child frames (CMP iframes like collector.consent.in)."""
+    roots: list[Any] = [page]
+    try:
+        frames = list(getattr(page, "frames", []) or [])
+    except Exception:
+        frames = []
+    for frame in frames:
+        try:
+            if frame is None or frame == getattr(page, "main_frame", None):
+                continue
+        except Exception:
+            pass
+        roots.append(frame)
+    return roots
+
+
+def _try_click_selectors_on_roots(
+    roots: list[Any],
+    selectors: tuple[str, ...],
+    *,
+    deadline: float,
+    per_ms: int,
+) -> bool:
+    """Shared click loop over roots × selectors. Best-effort; never raises."""
+    for root in roots:
+        for sel in selectors:
+            remaining_ms = int((deadline - time.monotonic()) * 1000)
+            if remaining_ms < 100:
+                return False
+            budget = min(per_ms, remaining_ms)
+            try:
+                loc = root.locator(sel).first
+                try:
+                    if loc.count() == 0:
+                        continue
+                except Exception:
+                    pass
+                # Prefer attached over visible — Flutter placeholder can be "present"
+                # with an off-viewport 1x1 box that fails Playwright visibility/click.
+                try:
+                    loc.wait_for(state="attached", timeout=budget)
+                except Exception:
+                    try:
+                        loc.wait_for(state="visible", timeout=budget)
+                    except Exception:
+                        continue
+                if _click_locator_resilient(loc, budget_ms=budget):
+                    return True
+            except Exception:
+                continue
     return False
+
+
+def _try_click_first_visible(page: Any, selectors: tuple[str, ...], *, timeout_ms: int) -> bool:
+    """Click the first matching control across page + iframes. Best-effort; never raises.
+
+    Uses a shared deadline so missing Flutter/consent UI on ordinary pages does not
+    multiply into multi-second waits per selector. Falls back to force/JS when the
+    bounding box is invalid (Flutter Enable accessibility).
+    """
+    total_ms = max(400, min(int(timeout_ms), 4_000))
+    deadline = time.monotonic() + (total_ms / 1000.0)
+    roots = _click_roots(page)
+    per = max(150, min(total_ms // max(1, len(selectors) * max(1, len(roots))), 600))
+    return _try_click_selectors_on_roots(roots, selectors, deadline=deadline, per_ms=per)
+
+
+def _child_frames(page: Any) -> list[Any]:
+    """Child frames only (excludes main page / main_frame)."""
+    roots = _click_roots(page)
+    return [r for r in roots[1:]] if roots else []
+
+
+def _try_click_consent(page: Any, *, timeout_ms: int) -> bool:
+    """Dismiss CMP: scoped selectors on all roots, then bare Allow All on iframes only."""
+    total_ms = max(400, min(int(timeout_ms), 2_000))
+    deadline = time.monotonic() + (total_ms / 1000.0)
+    all_roots = _click_roots(page)
+    per = max(150, min(total_ms // max(1, len(_CONSENT_SCOPED_SELECTORS) * max(1, len(all_roots))), 600))
+    if _try_click_selectors_on_roots(all_roots, _CONSENT_SCOPED_SELECTORS, deadline=deadline, per_ms=per):
+        return True
+    frames = _child_frames(page)
+    if not frames:
+        return False
+    remaining = max(100, int((deadline - time.monotonic()) * 1000))
+    per_f = max(150, min(remaining // max(1, len(_CONSENT_FRAME_BARE_SELECTORS) * len(frames)), 600))
+    return _try_click_selectors_on_roots(frames, _CONSENT_FRAME_BARE_SELECTORS, deadline=deadline, per_ms=per_f)
 
 
 def enable_assistive_login_surface(page: Any, *, timeout_ms: int = 3_000) -> bool:
@@ -348,10 +460,11 @@ def enable_assistive_login_surface(page: Any, *, timeout_ms: int = 3_000) -> boo
 
     Order: dismiss consent overlays first (they cover Flutter's Enable accessibility),
     then click the assistive-semantics control so aria-label form nodes materialize.
+    Bare Allow All is iframe-only; Flutter a11y uses force/JS when geometry is bad.
     """
     clicked = False
     # Consent overlays often sit above the Flutter a11y placeholder.
-    if _try_click_first_visible(page, _CONSENT_SURFACE_SELECTORS, timeout_ms=min(timeout_ms, 2_000)):
+    if _try_click_consent(page, timeout_ms=min(timeout_ms, 2_000)):
         clicked = True
         try:
             page.wait_for_timeout(250)
@@ -762,6 +875,12 @@ def establish_session(
     if auth.auth_type == "otp_form":
         if not egress_proxy:
             raise DastAuthError("OTP login requires the scan's egress proxy")
+        # Flutter + CMP shells often load consent.in / gstatic before OTP UI appears.
+        # Pin them best-effort for Chromium CONNECT; crawl/nuclei scope stays scan URLs.
+        try:
+            egress.allow_hosts(AUTH_LOGIN_CDN_HOSTS)
+        except Exception:
+            pass
         session = login_with_otp_form(target_url, auth, egress_proxy=egress_proxy, timeout_seconds=timeout_seconds)
         verify_session(session, auth, target_url, egress=egress, egress_proxy=egress_proxy, timeout_seconds=min(timeout_seconds, 25))
         return session
