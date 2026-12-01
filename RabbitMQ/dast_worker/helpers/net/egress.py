@@ -43,6 +43,16 @@ console = Console(markup=False)
 
 _MAX_RECORDED_REFUSALS = 50
 
+# Public CMP/CDN hosts Flutter banking logins often need before OTP UI hydrates.
+# Pinned best-effort during otp_form auth only (see ScanEgress.allow_hosts); never
+# expands crawl/nuclei intent — Chromium just stops refusing these CONNECT targets.
+AUTH_LOGIN_CDN_HOSTS: frozenset[str] = frozenset({
+    "sdk.consent.in",
+    "collector.consent.in",
+    "www.gstatic.com",
+    "fonts.gstatic.com",
+})
+
 
 class EgressRefused(ConnectionRefusedError):
     """A scan connection to a host or address outside the scan's checked scope."""
@@ -63,6 +73,7 @@ class ScanEgress:
         resolve: Callable[[str], list[str]] = system_resolve,
     ):
         self.rules = rules if rules is not None else operator_allowlist()
+        self._resolve = resolve
         self.pinned: dict[str, tuple[str, ...]] = {}
         for url in urls:
             if not url or not str(url).strip():
@@ -77,6 +88,27 @@ class ScanEgress:
         self._lock = threading.Lock()
         self.refusals: list[dict] = []
         self.refusal_count = 0
+
+    def allow_hosts(self, hosts: list[str] | tuple[str, ...] | frozenset[str] | set[str]) -> list[str]:
+        """Best-effort pin extra public hosts (auth-phase CMP/CDN). Soft-skips resolve/SSRF failures."""
+        added: list[str] = []
+        for raw in hosts:
+            key = _host_key(str(raw or ""))
+            if not key or key in self.pinned:
+                continue
+            try:
+                addrs = tuple(checked_addresses(key, self.rules, self._resolve))
+            except Exception as exc:
+                console.print(
+                    f"DAST auth CDN pin skipped: {key} ({exc})",
+                    style="yellow",
+                )
+                continue
+            with self._lock:
+                self.pinned[key] = addrs
+                self._addresses = frozenset(self._addresses | {str(normalise(ipaddress.ip_address(a))) for a in addrs})
+            added.append(key)
+        return added
 
     # ------------------------------------------------------------------ policy
     def addresses_for(self, host: str) -> tuple[str, ...]:

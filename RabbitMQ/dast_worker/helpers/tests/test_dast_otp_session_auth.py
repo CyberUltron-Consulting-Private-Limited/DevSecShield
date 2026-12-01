@@ -16,6 +16,7 @@ from helpers.agent.session_auth import (
     COOKIE_PLACEHOLDER,
     CapturedSession,
     DastAuthError,
+    _bounding_box_actionable,
     build_session_nuclei_template,
     enable_assistive_login_surface,
     establish_session,
@@ -28,7 +29,8 @@ from helpers.agent.utils import get_auth_login_template
 from helpers.checks.nuclei.yaml_validate import validate_nuclei_yaml
 from helpers.checks.security_headers import fetch_http_headers
 from helpers.crawler.crawler import Crawler
-from helpers.net.egress import EgressProxy, ScanEgress
+from helpers.net.address_rule import parse_allowlist
+from helpers.net.egress import AUTH_LOGIN_CDN_HOSTS, EgressProxy, ScanEgress
 
 
 def _make_otp_server():
@@ -98,6 +100,107 @@ def _make_otp_server():
                         window.location.href = '/dashboard';
                       }
                     });
+                };
+                </script>
+                </body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html)
+                return
+
+            if path == "/flutter-offbox":
+                # QA: Enable accessibility present with box {x:-1,y:-1,w:1,h:1};
+                # Playwright click times out; JS el.click() unlocks mobile.
+                html = b"""<!doctype html><html><body>
+                <flt-semantics-placeholder role="button" tabindex="0" id="enable-a11y"
+                  aria-label="Enable accessibility"
+                  style="position:fixed;left:-1px;top:-1px;width:1px;height:1px;opacity:0.01;overflow:hidden">
+                  Enable accessibility
+                </flt-semantics-placeholder>
+                <div id="a11y-form" style="display:none">
+                  <input aria-label="Please enter your Mobile Number" id="mobile" type="text" />
+                </div>
+                <script>
+                document.getElementById('enable-a11y').addEventListener('click', function () {
+                  this.remove();
+                  document.getElementById('a11y-form').style.display = 'block';
+                });
+                </script>
+                </body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html)
+                return
+
+            if path == "/cmp-frame":
+                html = b"""<!doctype html><html><body>
+                <button type="button" id="allow-all">Allow All</button>
+                <script>
+                document.getElementById('allow-all').onclick = function () {
+                  parent.postMessage({type: 'cmp-allow-all'}, '*');
+                };
+                </script>
+                </body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html)
+                return
+
+            if path == "/flutter-iframe-consent":
+                # Consent CTA lives only inside an iframe (collector.consent.in shape).
+                # Main frame also has a trap "Accept all terms…" that must NOT be clicked.
+                html = b"""<!doctype html><html><body>
+                <button type="button" id="terms-trap">Accept all terms and conditions</button>
+                <div id="overlay" style="position:fixed;inset:0;background:#fff;z-index:9">
+                  <iframe id="cmp" src="/cmp-frame" title="consent" style="width:100%;height:120px;border:0"></iframe>
+                </div>
+                <flt-semantics-placeholder role="button" tabindex="0" id="enable-a11y"
+                  aria-label="Enable accessibility">Enable accessibility</flt-semantics-placeholder>
+                <div id="a11y-form" style="display:none">
+                  <input aria-label="Please enter your Mobile Number" id="mobile" type="text" />
+                </div>
+                <script>
+                window.__termsTrapClicks = 0;
+                document.getElementById('terms-trap').onclick = function () {
+                  window.__termsTrapClicks += 1;
+                };
+                window.addEventListener('message', function (ev) {
+                  if (ev.data && ev.data.type === 'cmp-allow-all') {
+                    document.getElementById('overlay').remove();
+                  }
+                });
+                document.getElementById('enable-a11y').onclick = function () {
+                  this.remove();
+                  document.getElementById('a11y-form').style.display = 'block';
+                };
+                </script>
+                </body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html)
+                return
+
+            if path == "/main-terms-only":
+                # Negative: main-frame "Accept all terms…" alone must not be treated as CMP.
+                html = b"""<!doctype html><html><body>
+                <button type="button" id="terms-trap">Accept all terms and conditions</button>
+                <flt-semantics-placeholder role="button" tabindex="0" id="enable-a11y"
+                  aria-label="Enable accessibility">Enable accessibility</flt-semantics-placeholder>
+                <div id="a11y-form" style="display:none">
+                  <input aria-label="Please enter your Mobile Number" id="mobile" type="text" />
+                </div>
+                <script>
+                window.__termsTrapClicks = 0;
+                document.getElementById('terms-trap').onclick = function () {
+                  window.__termsTrapClicks += 1;
+                };
+                document.getElementById('enable-a11y').onclick = function () {
+                  this.remove();
+                  document.getElementById('a11y-form').style.display = 'block';
                 };
                 </script>
                 </body></html>"""
@@ -636,16 +739,61 @@ def test_otp_login_enables_assistive_surface_before_username_fill() -> None:
 
 
 def test_consent_selectors_never_match_generic_agree_ctas() -> None:
-    """Consent prep must stay cookie/CMP-scoped — never page-wide I Agree / bare Accept."""
+    """Main-frame consent stays dialog/cookie/consent-scoped; bare Allow All is iframe-only."""
     from helpers.agent import session_auth as sa
 
-    joined = "\n".join(sa._CONSENT_SURFACE_SELECTORS).lower()
-    assert "i agree" not in joined
-    assert "i agree" not in joined.replace(" ", "")
-    # Unscoped CSS button:has-text Accept* would false-click login CTAs.
-    for sel in sa._CONSENT_SURFACE_SELECTORS:
+    scoped = "\n".join(sa._CONSENT_SCOPED_SELECTORS).lower()
+    bare = "\n".join(sa._CONSENT_FRAME_BARE_SELECTORS).lower()
+    assert "i agree" not in scoped
+    assert "i agree" not in bare
+    assert "allow all" in bare  # Chola One collector.consent.in CTA (iframe-only)
+    for sel in sa._CONSENT_SCOPED_SELECTORS:
         assert "button:has-text" not in sel
-        assert "cookie" in sel.lower() or "consent" in sel.lower() or "dialog" in sel.lower()
+        low = sel.lower()
+        assert "cookie" in low or "consent" in low or "dialog" in low
+    for sel in sa._CONSENT_FRAME_BARE_SELECTORS:
+        assert "button:has-text" not in sel
+        assert "allow all" in sel.lower() or "accept all" in sel.lower()
+
+
+def test_bounding_box_actionable_rejects_flutter_offbox_geometry() -> None:
+    assert _bounding_box_actionable({"x": 10, "y": 10, "width": 40, "height": 20}) is True
+    assert _bounding_box_actionable({"x": -1, "y": -1, "width": 1, "height": 1}) is False
+    assert _bounding_box_actionable(None) is False
+
+
+def test_auth_login_cdn_hosts_cover_consent_and_gstatic() -> None:
+    assert "sdk.consent.in" in AUTH_LOGIN_CDN_HOSTS
+    assert "collector.consent.in" in AUTH_LOGIN_CDN_HOSTS
+    assert "www.gstatic.com" in AUTH_LOGIN_CDN_HOSTS
+
+
+def test_scan_egress_allow_hosts_pins_auth_cdn() -> None:
+    egress = ScanEgress(
+        ["https://app.example/"],
+        rules=parse_allowlist(""),
+        resolve=lambda _h: ["93.184.216.34"],
+    )
+    added = egress.allow_hosts(["sdk.consent.in", "www.gstatic.com"])
+    assert "sdk.consent.in" in added
+    assert egress.addresses_for("sdk.consent.in") == ("93.184.216.34",)
+    assert egress.addresses_for("www.gstatic.com") == ("93.184.216.34",)
+
+
+def test_scan_egress_allow_hosts_soft_skips_unresolvable() -> None:
+    def resolve(host: str) -> list[str]:
+        if host == "sdk.consent.in":
+            raise OSError("dns fail")
+        return ["93.184.216.34"]
+
+    egress = ScanEgress(
+        ["https://app.example/"],
+        rules=parse_allowlist(""),
+        resolve=resolve,
+    )
+    added = egress.allow_hosts(["sdk.consent.in", "fonts.gstatic.com"])
+    assert "sdk.consent.in" not in added
+    assert "fonts.gstatic.com" in added
 
 
 def _chromium_available(playwright, monkeypatch: pytest.MonkeyPatch) -> bool:
@@ -759,6 +907,123 @@ def test_enable_assistive_login_surface_clicks_flutter_control(monkeypatch: pyte
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_enable_assistive_unlocks_invalid_bounding_box_a11y(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Off-viewport 1x1 Flutter placeholder must unlock via force/JS fallback (DOLH-5 round 2)."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    srv, port, _state, _cookie, _bearer = _make_otp_server()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.goto(f"{base}/flutter-offbox", wait_until="domcontentloaded")
+                assert page.locator("#mobile").count() == 1
+                assert page.locator("#mobile").is_visible() is False
+                box = page.locator("#enable-a11y").bounding_box()
+                assert box is not None
+                assert _bounding_box_actionable(box) is False
+                clicked = enable_assistive_login_surface(page, timeout_ms=4_000)
+                assert clicked is True
+                page.locator("#mobile").wait_for(state="visible", timeout=3_000)
+            finally:
+                browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_enable_assistive_clicks_allow_all_inside_iframe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Allow All in iframe dismisses overlay; main-frame Accept-all-terms trap must stay unclicked."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    srv, port, _state, _cookie, _bearer = _make_otp_server()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.goto(f"{base}/flutter-iframe-consent", wait_until="domcontentloaded")
+                page.wait_for_selector("iframe#cmp")
+                assert page.locator("#overlay").count() == 1
+                clicked = enable_assistive_login_surface(page, timeout_ms=5_000)
+                assert clicked is True
+                page.locator("#mobile").wait_for(state="visible", timeout=4_000)
+                assert page.locator("#overlay").count() == 0
+                assert page.evaluate("window.__termsTrapClicks") == 0
+            finally:
+                browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_main_frame_accept_all_terms_is_not_consent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bare Accept-all-terms on the main frame must not be clicked as CMP."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    srv, port, _state, _cookie, _bearer = _make_otp_server()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.goto(f"{base}/main-terms-only", wait_until="domcontentloaded")
+                clicked = enable_assistive_login_surface(page, timeout_ms=4_000)
+                assert clicked is True  # a11y still runs
+                page.locator("#mobile").wait_for(state="visible", timeout=3_000)
+                assert page.evaluate("window.__termsTrapClicks") == 0
+            finally:
+                browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_establish_session_pins_auth_cdn_before_otp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """otp_form establish_session must call egress.allow_hosts(AUTH_LOGIN_CDN_HOSTS)."""
+    calls: list[object] = []
+
+    class _FakeEgress:
+        def allow_hosts(self, hosts):
+            calls.append(set(hosts))
+            return list(hosts)
+
+    monkeypatch.setattr(
+        "helpers.agent.session_auth.login_with_otp_form",
+        lambda *a, **k: CapturedSession(origin="https://app.example", cookie_header="sid=x", verified=False),
+    )
+    monkeypatch.setattr("helpers.agent.session_auth.verify_session", lambda *a, **k: None)
+    auth = AuthRequirements(
+        auth_type="otp_form",
+        login_url="https://app.example/login",
+        username="7011554991",
+        xpath_of_username_field="//input",
+        xpath_of_send_otp_button="//button",
+        xpath_of_otp_field="//input",
+        xpath_of_submit_button="//button",
+        otp_source="static",
+        otp_code="123456",
+    )
+    establish_session(
+        "https://app.example/",
+        auth,
+        egress=_FakeEgress(),  # type: ignore[arg-type]
+        egress_proxy="socks5://127.0.0.1:9",
+        timeout_seconds=5,
+    )
+    assert calls and calls[0] == set(AUTH_LOGIN_CDN_HOSTS)
 
 
 def test_estimate_credits_establishes_otp_session_like_run() -> None:
