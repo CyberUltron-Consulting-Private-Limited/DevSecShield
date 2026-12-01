@@ -524,15 +524,16 @@ class TimelineRow:
 # RSA/ECC/DH without the 112-bit distinction) so it is NOT printed (decision D-06) and is kept
 # only so a contract test notices if the engine's wording ever changes.
 CNSA_2_0_SENTENCE = (
-    "CNSA 2.0 NSS milestones: software/firmware signing 2025, "
-    "networking 2030, all NSS by 2033-2035"
+    "CNSA 2.0 NSS milestones (prefer by / exclusively by): software/firmware signing "
+    "2025/2030, networking equipment 2026/2030, operating systems 2027/2033, "
+    "all NSS by 2035"
 )
 PINNED_ENGINE_NIST_TIMELINE = (
     "NIST deprecates RSA/ECC/DH after 2030 and disallows them from 2035 "
     "(NIST SP 1800-38 / IR 8547)"
 )
-# The engine's compressed CNSA sentence gives one date per category, but CNSA 2.0 gives two (support and prefer by,
-# then exclusively use by), so it is NOT printed either (review 6057476173 m3): it stays pinned for the contract test.
+# The engine's CNSA sentence names four categories (both dates since pre-staging QA 3, N15); this fuller timetable is
+# what is printed (review 6057476173 m3): the engine sentence stays pinned for the contract test.
 # Source: NSA CNSA 2.0 FAQ (Sept 2022, updated Dec 2024) transition timetable, and NSM-10 for the 2035 goal.
 CNSA_2_0_TIMETABLE = (  # one table cell: pdf_text keeps 300 characters, the verify note included
     "CNSA 2.0, prefer by / exclusively by: software/firmware signing 2025/2030; browsers, servers, cloud 2025/2033; "

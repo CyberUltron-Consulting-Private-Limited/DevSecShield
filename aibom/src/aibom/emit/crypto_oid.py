@@ -173,6 +173,13 @@ def algorithm_oid(
     # primitive; never claim a pure-primitive OID for it.
     hybrid = "HYBRID" in up
 
+    # An algorithm that is its own curve (Ed25519 / Ed448 / X25519 / X448) is named by
+    # its own OID, whatever curve its source line also named (pre-staging QA 3, N1);
+    # a hybrid group is a construction, not the curve.
+    if not hybrid:
+        for tok, oid in _NAMED_KEY_OID:
+            if up == tok or up.startswith(tok + "-"):
+                return oid
     # Curve-bearing keys: the named-curve OID is the most specific identifier.
     if curve:
         cu = _CURVE_OID.get(curve.upper())

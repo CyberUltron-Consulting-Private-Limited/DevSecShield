@@ -117,6 +117,20 @@ def _has_mode(comp: AIComponent) -> bool:
     )
 
 
+# Requirements where a partly carried fact is evidence (Q2-04): an algorithm has an OID
+# only when its identity pins one (AES needs its key size and mode, a bare HMAC or
+# Argon2 has none), and a block cipher states its mode only where the call site names
+# it. What the assets without the fact are, for the evidence text.
+_COUNTED = {
+    "T9-Algorithms-OID": (
+        "name no single registered OID (for example AES without key size and mode, "
+        "a bare HMAC or a KDF without one); none is invented"
+    ),
+    "T9-Algorithms-Mode": (
+        "block-cipher asset(s) whose call site does not name the mode; none is invented"
+    ),
+}
+
 # Requirements that apply only to some assets of their class, and what those are.
 _APPLIES: dict[str, Callable[[AIComponent], bool]] = {"T9-Algorithms-Mode": _has_mode}
 _APPLIES_TEXT = {
@@ -163,6 +177,14 @@ def _make_auto_check(
 
         # OID / nbe-missing policy: known → pass; unknown → NBE (never invent).
         if missing == "nbe" or field == "crypto:oid" or rid.endswith("-OID"):
+            if present and absent and rid in _COUNTED:
+                # The inventory states the fact wherever the asset pins it; the rest
+                # have none to state (pre-staging QA 3, Q2-04): pass, with the counts.
+                carried = f"{len(present)}/{len(assets)} {asset_type} asset(s)"
+                return PASS(
+                    f"{carried} carry {field}; {len(absent)} {_COUNTED[rid]}",
+                    _refs(present),
+                )
             if not absent:
                 return PASS(
                     f"all {len(assets)} {asset_type} asset(s) carry {field}",
