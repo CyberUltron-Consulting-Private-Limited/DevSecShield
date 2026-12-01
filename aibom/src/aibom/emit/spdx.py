@@ -360,15 +360,18 @@ def emit_spdx(result: ScanResult) -> dict[str, Any]:
             graph.append(_new("Organization", supplier_id, name=name))
         return suppliers[name]
 
-    models = [c for c in result.components if isinstance(c, ModelComponent)]
-    datasets = [c for c in result.components if isinstance(c, DatasetComponent)]
-    libs = [c for c in result.components if isinstance(c, FrameworkComponent)]
+    # a model only named in a catalog / doc / test is not a package (QA3 N3): the
+    # document's one Annotation lists those names
+    listed = result.bom_components()
+    models = [c for c in listed if isinstance(c, ModelComponent)]
+    datasets = [c for c in listed if isinstance(c, DatasetComponent)]
+    libs = [c for c in listed if isinstance(c, FrameworkComponent)]
     # Every other kind (services, infra/sites, and the full shadow-AI taxonomy:
     # agents, tools, MCP servers, vector stores, …) is emitted as a generic
     # software_Package so its edges resolve — no per-kind special-casing.
     _core = (ModelComponent, DatasetComponent, FrameworkComponent)
-    others = [c for c in result.components if not isinstance(c, _core)]
-    present = {c.bom_ref for c in result.components}
+    others = [c for c in listed if not isinstance(c, _core)]
+    present = {c.bom_ref for c in listed}
 
     root_ids: list[str] = []
     relationships: list[dict[str, Any]] = []
@@ -436,9 +439,37 @@ def emit_spdx(result: ScanResult) -> dict[str, Any]:
             rootElement=root_ids or None,
         )
     )
+    mentions = result.model_mentions()
+    if mentions:
+        graph.append(
+            _new(
+                "Annotation",
+                sid("annotation/model-mentions"),
+                annotationType="other",
+                subject=sid("document"),
+                statement=_mentions_statement(mentions),
+            )
+        )
     graph.extend(relationships)
 
     return {"@context": SPDX_CONTEXT, "@graph": graph}
+
+
+def _mentions_statement(mentions: list[dict[str, str]]) -> str:
+    """The declared-model list as one sentence per kind (QA3 N3): names and files only."""
+    parts = []
+    for rtype, head in (
+        ("catalog", "Model names listed in a catalog, document or example file"),
+        ("test", "Model names only in test code"),
+    ):
+        names = [f"{m['name']} ({m['location']})" for m in mentions
+                 if m["reference_type"] == rtype]
+        if names:
+            parts.append(f"{head} ({len(names)}): " + "; ".join(names) + ".")
+    return (
+        "Not models of this application (not used by the scanned code; not counted). "
+        + " ".join(parts)
+    )
 
 
 def emit_and_validate_spdx(result: ScanResult) -> dict[str, Any]:

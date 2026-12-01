@@ -50,4 +50,41 @@ class ModelFileScanner(Scanner):
             )
 
 
-__all__ = ["ModelFileScanner"]
+@register
+class WeightFileLicence(Scanner):
+    """Finalize: a weight file no licensed model card in the repository covers has no
+    licence anyone declared (QA round 3, N4: four such files scored 14 / A "Low risk"
+    with "Unlicensed 0"). Flags ``MODEL_FILE_NO_LICENSE`` (weighted as a library that
+    declares no licence: medium), so it counts in the posture and as unlicensed. A
+    weight file of a carded model takes the card's licence (or the model's own
+    ``MODEL_NO_LICENSE``), never a second flag."""
+
+    name = "weight-file-licence"
+    order = 95  # after the model-repo scanner linked carded models to their weights
+    level = 1
+
+    def matches(self, root: Path) -> bool:
+        return True
+
+    def scan(self, ctx: ScanContext) -> None:
+        files = [c for c in ctx.components if c.kind == "model_file" and not c.licenses]
+        if not files:
+            return
+        models = {c.bom_ref for c in ctx.components if c.kind == "model"}
+        covered = {e.dst for e in ctx.edges if e.src in models}
+        for comp in files:
+            if comp.bom_ref in covered:
+                continue
+            ctx.add_flag(
+                "MODEL_FILE_NO_LICENSE",
+                comp.bom_ref,
+                severity="warning",
+                message=(
+                    f"Weight file {comp.name!r} has no licence: no model card or "
+                    "licence in the repository covers it, so its terms of use are "
+                    "unknown."
+                ),
+            )
+
+
+__all__ = ["ModelFileScanner", "WeightFileLicence"]

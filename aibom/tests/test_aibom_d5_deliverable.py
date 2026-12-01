@@ -141,13 +141,22 @@ def test_only_models_the_application_uses_are_inventoried(run: dict) -> None:
     # gpt-4o: the judge model's default; Qwen2.5-1.5B-Instruct: loaded with
     # from_pretrained. The supported-models table (Qwen2-0.5B …), the pricing doc
     # (gpt-4-turbo) and the test (claude-3-opus) stay in the BOM as tagged
-    # references (review of #487 M1), never as models in use.
+    # references (review of #487 M1), never as models in use: since QA round 3 (N3)
+    # as the declared-model list in the metadata, not as model components.
     in_use = sorted(
         n for n, p in models.items() if p["model:reference_type"] == "usage"
     )
-    assert in_use == ["Qwen2.5-1.5B-Instruct", "gpt-4o"]
-    assert models["claude-3-opus"]["model:reference_type"] == "test"
-    assert models["gpt-4-turbo"]["model:reference_type"] == "catalog"
+    assert in_use == ["Qwen2.5-1.5B-Instruct", "gpt-4o"] == sorted(models)
+    mentions = {
+        m["name"]: m
+        for m in (
+            json.loads(p["value"])
+            for p in bom["metadata"]["properties"]
+            if p["name"] == "aibom:modelMention"
+        )
+    }
+    assert mentions["claude-3-opus"]["reference_type"] == "test"
+    assert mentions["gpt-4-turbo"]["reference_type"] == "catalog"
     props = {p["name"]: p["value"] for p in bom["metadata"]["properties"]}
     assert int(props["aibom:model_mentions_catalog"]) >= 6
     assert props["aibom:model_mentions_test"] == "1"

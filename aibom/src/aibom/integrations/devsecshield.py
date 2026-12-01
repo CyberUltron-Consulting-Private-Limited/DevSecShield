@@ -99,6 +99,7 @@ _CODE_RISK = {
     "FRAMEWORK_NO_LICENSE": "license_compliance_gap",  # library declaring no licence
     "FRAMEWORK_LICENSE_UNKNOWN": "license_compliance_gap",  # not resolved offline
     "MODEL_LICENSE_UNKNOWN": "license_compliance_gap",  # model with no known license
+    "MODEL_FILE_NO_LICENSE": "license_compliance_gap",  # weight file, no licence (QA3 N4)
     "HARDCODED_SECRET": "model_theft_exposure",  # leaked credential -> model access
     "DATASET_NO_DEIDENT": "data_privacy_training_config",
     "MODEL_PHI_AT_INFERENCE": "data_privacy_training_config",
@@ -120,6 +121,8 @@ _CODE_FIX = {
     "minimize PHI sent at inference.",
     "MODEL_EU_AI_ACT_HIGH_RISK": "Complete the EU AI Act Annex IV technical "
     "documentation for this high-risk model.",
+    "MODEL_FILE_NO_LICENSE": "Record the licence of these weights (a model card with a "
+    "licence, or a LICENSE file next to them), or remove weights whose terms are unknown.",
     "UNSANCTIONED_COMPONENT": "Review this component against the AI allowlist; "
     "sanction it or remove it from the deployment.",
 }
@@ -150,6 +153,7 @@ _SUPPLY_FLAG_CODES = frozenset(
         "FRAMEWORK_LICENSE_UNKNOWN",
         "MODEL_NO_LICENSE",
         "MODEL_LICENSE_UNKNOWN",
+        "MODEL_FILE_NO_LICENSE",
         "UNSANCTIONED_COMPONENT",
         "DATASET_DECLARED_NOT_FOUND",
         "MODEL_EU_AI_ACT_HIGH_RISK",
@@ -358,7 +362,7 @@ def _is_catalog_model(comp: AIComponent) -> bool:
 def _inventory(result: ScanResult) -> list[AIComponent]:
     """The components surfaced as risk-assets / graph nodes: every component EXCEPT
     catalog-only model references (which remain in the complete BOM)."""
-    return [c for c in result.components if not _is_catalog_model(c)]
+    return result.bom_components()
 
 
 def _card_summary(comp: AIComponent) -> dict[str, Any] | None:
@@ -423,8 +427,11 @@ def _finding_license(comp: AIComponent, result: ScanResult | None = None) -> str
     if "credential" in name_l or "secret" in name_l or kind in ("secret", "credential"):
         return "LicenseRef-not-applicable"
 
-    if any(name_l.endswith(sfx) for sfx in _ARTIFACT_SUFFIXES):
-        return "LicenseRef-not-declared"
+    if kind == "model_file" or any(name_l.endswith(sfx) for sfx in _ARTIFACT_SUFFIXES):
+        # a weight file is under its model card's licence when a carded model in the
+        # repository depends on it (QA3 N4); else no licence is declared for it
+        parent = _weight_file_licence(comp, result)
+        return parent or "LicenseRef-not-declared"
 
     if kind == "framework":
         spdx = resolve_license(name)
@@ -465,6 +472,20 @@ def _finding_license(comp: AIComponent, result: ScanResult | None = None) -> str
         # that could declare one; #498 round 3, pyannote/speaker-diarization-3.1)
         return LICENSE_UNKNOWN
     return "LicenseRef-not-declared"
+
+
+def _weight_file_licence(comp: AIComponent, result: ScanResult | None) -> str | None:
+    """The licence of the models that depend on this weight file, when they share one."""
+    if result is None:
+        return None
+    licences = {
+        _license_str(getattr(c, "licenses", None)) or ""
+        for c in result.components
+        if c.kind == "model"
+        and any(e.dst == comp.bom_ref for e in result.out_edges(c.bom_ref))
+    }
+    licences.discard("")
+    return next(iter(licences)) if len(licences) == 1 else None
 
 
 def _impact(flag: Flag) -> str:
@@ -552,6 +573,9 @@ def _finding_from_component(comp: AIComponent, result: ScanResult) -> dict[str, 
         # Dict (never list) so dashboard .items() aggregation works. Flagged rows
         # get deterministic ISO 42001 / NIST maps; clean inventory stays {}.
         "compliance_controls": _legacy_compliance(flags),
+        # the codes of the flags raised on this row (sorted, unique): a row with none is
+        # inventory, not a finding to resolve (QA3 N19: "0/17 findings resolved")
+        "flag_codes": sorted({f.code for f in flags}),
         "suggested_fix": suggested_fix,
         "component_name": comp.name,
         "component_type": _component_type(comp.kind, comp, result),
@@ -625,9 +649,9 @@ def _graph(result: ScanResult) -> dict[str, list[dict[str, str]]]:
             "kind": c.kind,
             "type": _component_type(c.kind, c, result),
         }
-        for c in result.components
+        for c in result.bom_components()  # no model mention is a node (QA3 N3)
     ]
-    edges = [{"source": e.src, "target": e.dst, "rel": e.rel} for e in result.edges]
+    edges = [{"source": e.src, "target": e.dst, "rel": e.rel} for e in result.bom_edges()]
     nodes.sort(key=lambda n: n["id"])
     edges.sort(key=lambda e: (e["source"], e["rel"], e["target"]))
     return {"nodes": nodes, "edges": edges}
