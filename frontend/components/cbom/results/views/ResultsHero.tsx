@@ -17,18 +17,46 @@ import type { CbomPostureWithExposure } from "@/utils/api/cbom_outputs";
 import { LabModeBanner } from "@/components/cbom/sources/LabModeBanner";
 import { ExplanationsButton } from "@/components/ui/info-tip-drawer";
 
+import { riskTone } from "@/utils/riskPosture";
+
 import { pqcGaugeCopy } from "../readinessExplain";
 import { RunHeaderActions, RunHeaderMeta } from "../RunSections";
 
+/** No figure (n/a, "—", an incomplete run): neutral grey, never a "good" colour (pre-staging QA 3 N9). */
+export const NO_FIGURE_TONE = "text-zinc-500 dark:text-zinc-400";
+
+/** The PQC-ready figure's tone: the risk band of what is NOT ready (riskTone over 100 - readiness: 0% ready is red,
+ * 100% green), grey when there is no percentage. Teal read "good" on "n/a" and "0%" (pre-staging QA 3 N9). */
+export function readinessTone(pct: number | null | undefined): string {
+  return typeof pct === "number" && Number.isFinite(pct) ? riskTone(100 - pct).icon : NO_FIGURE_TONE;
+}
+
+/** The run's asset count: its asset rows, coverage aside (``asset_rows``), the number the CBOM Scans table row shows
+ * (pre-staging QA 3 N10: the row said 4 where this header said 3). */
+export function runAssetCount(p: Pick<CbomPostureWithExposure, "assets" | "asset_rows">): number {
+  return typeof p.asset_rows === "number" ? p.asset_rows : p.assets;
+}
+
 export function heroFigures(posture: CbomPostureWithExposure | null): { key: string; label: string; value: string; tip: InfoTipId; tone: string }[] {
   const p = posture;
+  const critHigh = p ? (p.impacts.Critical ?? 0) + (p.impacts.High ?? 0) : 0;
+  const ready = p ? pqcGaugeCopy("run", p.pqc_readiness_pct, p.readiness_basis) : null;
   return [
-    { key: "ready", label: "PQC ready", value: p ? pqcGaugeCopy("run", p.pqc_readiness_pct, p.readiness_basis).value : "—", tip: "cbom.run.readiness",
-      tone: "text-teal-700 dark:text-teal-300" },
+    { key: "ready", label: "PQC ready", value: ready ? ready.value : "—", tip: "cbom.run.readiness",
+      tone: p ? readinessTone(p.pqc_readiness_pct) : NO_FIGURE_TONE },
     { key: "crit-high", label: "Critical / High", value: p ? `${p.impacts.Critical ?? 0} / ${p.impacts.High ?? 0}` : "—", tip: "cbom.res.severity",
-      tone: "text-red-700 dark:text-red-300" },
-    { key: "assets", label: "Assets", value: p ? p.assets.toLocaleString() : "—", tip: "cbom.res.kpi.assets", tone: "text-zinc-900 dark:text-white" },
+      tone: critHigh > 0 ? "text-red-700 dark:text-red-300" : NO_FIGURE_TONE },
+    { key: "assets", label: "Assets", value: p ? runAssetCount(p).toLocaleString() : "—", tip: "cbom.res.kpi.assets", tone: "text-zinc-900 dark:text-white" },
   ];
+}
+
+/** Pre-staging QA 3 Q1-01: what since-deleted sources read in this run is listed but counted in no figure. */
+export function deletedSourcesNote(posture: Pick<CbomPostureWithExposure, "deleted_sources"> | null): string | null {
+  const gone = (posture?.deleted_sources ?? []).filter((d) => d.assets > 0);
+  if (!gone.length) return null;
+  const n = gone.reduce((sum, d) => sum + d.assets, 0);
+  return `${n} asset${n === 1 ? "" : "s"} read by ${gone.length === 1 ? "a source" : "sources"} deleted since `
+    + `(${gone.map((d) => d.name).join(", ")}) ${n === 1 ? "is" : "are"} listed with a "Deleted source" badge and counted in no figure of this run.`;
 }
 
 export function ResultsHero({ teamId, run, sources, posture, assetTotal, canCompare, onCompare, onBack, targets, showLabBanner }: {
@@ -75,6 +103,14 @@ export function ResultsHero({ teamId, run, sources, posture, assetTotal, canComp
           ))}
         </dl>
       </div>
+      {deletedSourcesNote(posture) && (
+        <p className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400" data-testid="results-hero-deleted-sources">
+          <span className="rounded-full border border-zinc-300 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:border-zinc-700 dark:text-zinc-300">
+            Deleted source
+          </span>
+          {deletedSourcesNote(posture)}
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <RunHeaderActions teamId={teamId} run={run} assetTotal={assetTotal} canCompare={canCompare} onCompare={onCompare} />
         {/* the page's Explanations drawer (every tip of this view); nothing without its provider */}

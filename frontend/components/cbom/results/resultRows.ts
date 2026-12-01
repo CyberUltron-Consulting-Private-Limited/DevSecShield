@@ -62,7 +62,7 @@ export interface RunResultRow extends ResultRowBase {
   kind: "run";
   /** the backend row; null when the row was built from `sources_runs` (older backend) */
   run: RunListRow | null;
-  sources: { name: string; kind: string }[];
+  sources: { name: string; kind: string; deleted?: boolean }[];
   jobs_total: number | null;
   jobs_done: number | null;
   /** credits charged and refunded; `estimated_credits` is the net (charged - refunded), shown and sorted on */
@@ -135,7 +135,7 @@ function netCredits(charged: number | null, refunded: number | null): number | n
 export function runRow(run: RunListRow): RunResultRow {
   // the backend sends the mapped status; map the raw run status only if it did not
   const status = isUnifiedStatus(run.scan_status) ? run.scan_status : runToUnified(run.run_status);
-  const sources = (run.sources ?? []).map((s) => ({ name: s.name, kind: s.kind }));
+  const sources = (run.sources ?? []).map((s) => ({ name: s.name, kind: s.kind, ...(s.deleted ? { deleted: true } : {}) }));
   const charged = num(run.estimated_credits);
   const refunded = num(run.credits_refunded);
   return {
@@ -450,4 +450,9 @@ export function refundedHint(row: Pick<RunResultRow, "credits_refunded">): strin
 export function runsLoadedNote(loaded: number, total: number | null | undefined): string | null {
   if (total == null || total <= loaded) return null;
   return `${loaded} newest runs loaded · ${total} runs in total`;
+}
+
+/** Pre-staging QA 3 Q1-01: the run's sources deleted since (their rows count in no figure of the run). */
+export function deletedSourceNames(row: Pick<RunResultRow, "sources">): string[] {
+  return row.sources.filter((s) => s.deleted).map((s) => s.name);
 }

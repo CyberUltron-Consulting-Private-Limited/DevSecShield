@@ -13,6 +13,8 @@ export interface RegisterRow {
   q_grade: string | null;
   q_label: string | null;
   q_reason: string;
+  /** the reason in the words the PDF prints (pre-staging QA 3 N13); the raw code is never shown */
+  q_reason_text?: string | null;
   label: string | null;
   asset_type: string | null;
   family: string | null;
@@ -41,6 +43,8 @@ export interface RegisterSummary {
   total: number;
   q_grades: Record<string, number>;
   q0_reasons: Record<string, number>;
+  /** each reason in the words the PDF prints (``qgrade.REASONS``; pre-staging QA 3 N13) */
+  reason_text?: Record<string, string>;
   q0_gaps_open: Record<string, number>;
   families: Record<string, Record<string, number>>;
   /** Q0 gap lifecycle per week (total = Q0 gaps closed); not drift's weekly_drift() events */
@@ -183,4 +187,13 @@ export function registerRows(pages: RegisterPage[] | undefined): RegisterRow[] {
 /** Closures of the last weeks as "week: n" lines, newest last (the trend line next to the distribution). */
 export function closureTrend(s: RegisterSummary | undefined): { week: string; total: number }[] {
   return (s?.closures_by_week ?? []).map((w) => ({ week: w.week, total: Number(w.total) || 0 }));
+}
+
+/** A grade reason as the register shows it: the PDF's words (``q_reason_text`` / the summary's ``reason_text``), else
+ * the code made readable. Pre-staging QA 3 N13: the UI showed "Qv exceeds internet". */
+export function reasonWords(code: string | null | undefined, text?: string | null, table?: Record<string, string>): string {
+  if (text) return text;
+  if (code && table?.[code]) return table[code];
+  const words = code ? code.replace(/_/g, " ") : "";
+  return words ? words[0].toUpperCase() + words.slice(1) : "";
 }

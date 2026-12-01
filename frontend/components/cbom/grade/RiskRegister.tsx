@@ -14,6 +14,7 @@ import {
   closureTrend,
   downloadRegisterCsv,
   heatmapCell,
+  reasonWords,
   registerRows,
   useRegister,
   useRegisterHeatmap,
@@ -39,7 +40,7 @@ export function RegisterSummaryCard({ summary }: { summary: RegisterSummary }) {
       <QDistributionBar posture={{ q_grades: summary.q_grades, assets: summary.total }} />
       {reasons.length > 0 && (
         <p className="text-xs text-zinc-500 dark:text-zinc-400">
-          Q0 Unknown assets: {reasons.map(([code, n]) => `${humanize(code)} ${n}`).join(" · ")}
+          Q0 Unknown assets: {reasons.map(([code, n]) => `${reasonWords(code, null, summary.reason_text)} ${n}`).join(" · ")}
         </p>
       )}
       {summary.pending_regrade > 0 && (
@@ -84,7 +85,7 @@ export function RegisterTable({ rows }: { rows: RegisterRow[] }) {
               <td className="py-1.5 pr-3">
                 <div className="font-medium text-zinc-900 dark:text-zinc-100">{r.label || r.item_key}</div>
                 <div className="text-xs text-zinc-500 dark:text-zinc-400">
-                  {humanize(r.asset_type ?? "asset")} · {humanize(r.q_reason)}
+                  {humanize(r.asset_type ?? "asset")} · {reasonWords(r.q_reason, r.q_reason_text)}
                   {r.presence !== "present" ? " · not read in the latest collection" : ""}
                 </div>
               </td>

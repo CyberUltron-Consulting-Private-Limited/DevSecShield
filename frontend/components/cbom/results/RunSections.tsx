@@ -105,9 +105,17 @@ export function RunHeaderMeta({ teamId, run, sources }: { teamId: number; run: C
       {sources.length > 0 && (
         <span className="flex flex-wrap gap-1.5 basis-full" data-testid="run-results-sources">
           {sources.map((s) => (
-            <Badge key={`${s.id ?? "x"}-${s.name}`} variant="outline" className="border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-400 max-w-[260px] truncate">
+            <span key={`${s.id ?? "x"}-${s.name}`} className="inline-flex items-center gap-1 max-w-full">
+            <Badge variant="outline" className="border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-400 max-w-[260px] truncate">
               <Network className="h-3 w-3 mr-1" /> {s.name}
             </Badge>
+            {/* pre-staging QA 3 Q1-01: a source deleted since (its jobs have no source any more), outside the badge's
+                truncation so it is always read */}
+            {s.id == null && (
+              <span className="rounded-full border border-zinc-300 px-1.5 text-[11px] font-medium text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
+                    data-testid="run-results-source-deleted">Deleted source</span>
+            )}
+            </span>
           ))}
         </span>
       )}
