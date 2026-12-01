@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import { InfoTip } from "@/components/ui/info-tip";
 import type { InfoTipId } from "@/content/infotips";
 import type { CbomPostureWithExposure } from "@/utils/api/cbom_outputs";
+import type { CbomScanDashboardData } from "@/utils/backend_api";
 import { KPI_TILES } from "../CbomDashboardCharts";
 
 import { pqcGaugeCopy } from "../readinessExplain";
@@ -95,6 +96,24 @@ export function SummaryKpis({ posture, model, view, meta }: {
       </div>
       {!model.dashboard && view.note && <SectionNote testId="run-kpis-note">{view.note}</SectionNote>}
       {meta}
+    </section>
+  );
+}
+
+
+/** A code scan's headline (pre-staging QA 3, N16): the same seven tiles as a run's summary (KpiTile over KPI_TILES,
+ * the API's card_data, Rule P), at the top of the page. The risk score sat about 2,700 lines down, inside the
+ * dashboard charts, which now leave their tiles out. Nothing while the scan has no dashboard. */
+export function ScanSummaryKpis({ dashboard }: { dashboard: CbomScanDashboardData | null | undefined }) {
+  if (!dashboard?.card_data) return null;
+  return (
+    <section className="space-y-3 min-w-0" data-testid="code-summary-kpis">
+      <h2 className="text-base font-semibold text-zinc-900 dark:text-white">Scan summary</h2>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-7 gap-3 content-start" data-testid="code-kpi-tiles">
+        {kpiTiles({ dashboard, metricsAvailable: true }).map((t) => (
+          <KpiTile key={t.key} label={t.label} value={t.value} hint={t.hint} icon={t.icon} box={t.box} infoId={t.tip} testId={`code-kpi-${t.key}`} />
+        ))}
+      </div>
     </section>
   );
 }

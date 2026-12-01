@@ -292,9 +292,9 @@ const TEXT = {
   },
   // src: frontend/components/cbom/CbomCryptoCharts.tsx:273-278,719, frontend/components/cbom/CbomCryptoCharts.tsx:716-725 — 2025 signing, 2030 networking, 2033 OS, 2035 all NSS
   "cbom.chart.cnsa": {
-    what: "The NSA CNSA 2.0 dates by which systems should use quantum-resistant algorithms: software and firmware signing 2025, networking and traditional protocols 2030, operating systems 2033, all national security systems 2035.",
+    what: "The NSA CNSA 2.0 dates for quantum-resistant algorithms. Each category has two: the year to support and prefer them, and the year to use them exclusively. Software and firmware signing 2025 and 2030, networking equipment 2026 and 2030, operating systems 2027 and 2033; all national security systems by 2035.",
     why: "Many regulators and vendors plan against these dates.",
-    example: "A VPN gateway falls under networking: 2030.",
+    example: "A VPN gateway is networking equipment: prefer quantum-resistant algorithms by 2026, use them exclusively by 2030.",
   },
   // src: frontend/components/cbom/CbomCryptoCharts.tsx:743-750 — replacement per algorithm
   "cbom.chart.replacements": {

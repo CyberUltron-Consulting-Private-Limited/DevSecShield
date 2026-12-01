@@ -305,14 +305,17 @@ const labelWeakness = (k: string) =>
   WEAKNESS_LABELS[k] ?? k.replace(/_/g, " ").toLowerCase();
 
 // ── PQC readiness (F2) ───────────────────────────────────────────────────────
-// CNSA 2.0 National Security System transition milestones (NSA public advisory,
-// 2022 — a clean-room encoding of the published timeline, not tool output). The
-// C7 grader cites the same milestones in each QUANTUM_VULNERABLE finding message.
-const CNSA_MILESTONES: Array<{ year: string; label: string }> = [
-  { year: "2025", label: "Software / firmware signing" },
-  { year: "2030", label: "Networking & traditional protocols" },
-  { year: "2033", label: "Operating systems" },
-  { year: "2035", label: "All National Security Systems" },
+// CNSA 2.0 National Security System transition timetable (NSA CNSA 2.0 FAQ, as in the
+// D13 roadmap): each category has a "support and prefer by" year and an "exclusively
+// use by" year; NSM-10 sets 2035 for all NSS. Both years are labelled (pre-staging QA 3,
+// N15: the card mixed one year of each kind without saying which). The C7 grader cites
+// the same pairs in each QUANTUM_VULNERABLE finding message.
+export const CNSA_MILESTONES: Array<{ label: string; prefer: string | null; exclusive: string }> = [
+  { label: "Software / firmware signing", prefer: "2025", exclusive: "2030" },
+  { label: "Web browsers, servers & cloud services", prefer: "2025", exclusive: "2033" },
+  { label: "Networking equipment (VPNs, routers)", prefer: "2026", exclusive: "2030" },
+  { label: "Operating systems", prefer: "2027", exclusive: "2033" },
+  { label: "All National Security Systems", prefer: null, exclusive: "2035" },
 ];
 
 const countConfig = {
@@ -815,18 +818,25 @@ function MigrationRoadmap({
             CNSA 2.0 transition milestones
             <InfoTip id="cbom.chart.cnsa" />
           </p>
-          <ol className="flex flex-wrap gap-2">
+          <ol className="flex flex-wrap gap-2" data-testid="cnsa-milestones">
             {CNSA_MILESTONES.map((m) => (
               <li
-                key={m.year}
-                className="flex-1 min-w-[120px] rounded-md border border-zinc-200 bg-zinc-50/60 p-2 dark:border-zinc-800 dark:bg-zinc-900/40"
+                key={m.label}
+                className="flex-1 min-w-[140px] rounded-md border border-zinc-200 bg-zinc-50/60 p-2 dark:border-zinc-800 dark:bg-zinc-900/40"
               >
-                <p className="text-sm font-semibold tabular-nums text-blue-600 dark:text-blue-400">
-                  {m.year}
-                </p>
-                <p className="text-[11px] leading-tight text-zinc-600 dark:text-zinc-400">
+                <p className="text-[11px] font-medium leading-tight text-zinc-700 dark:text-zinc-300">
                   {m.label}
                 </p>
+                <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-2 text-[11px] leading-tight">
+                  {m.prefer && (
+                    <>
+                      <dt className="text-zinc-500 dark:text-zinc-400">Prefer by</dt>
+                      <dd className="font-semibold tabular-nums text-blue-600 dark:text-blue-400">{m.prefer}</dd>
+                    </>
+                  )}
+                  <dt className="text-zinc-500 dark:text-zinc-400">{m.prefer ? "Exclusively by" : "Quantum-resistant by"}</dt>
+                  <dd className="font-semibold tabular-nums text-blue-600 dark:text-blue-400">{m.exclusive}</dd>
+                </dl>
               </li>
             ))}
           </ol>
