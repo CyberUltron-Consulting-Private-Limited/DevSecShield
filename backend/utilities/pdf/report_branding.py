@@ -2028,6 +2028,8 @@ def append_executive_summary(
     posture_method: Optional[bool] = None,
     method_note: Optional[str] = None,
     not_assessed: Optional[str] = None,
+    not_assessed_method: Optional[str] = None,
+    risk_note: Optional[str] = None,
 ) -> None:
     """``unverified``: findings listed in the catalogue but left out of the counts and the grade (an SBOM match on
     a version read from a manifest range); the headline says how many, so it agrees with the catalogue.
@@ -2037,7 +2039,10 @@ def append_executive_summary(
     ``not_assessed``: the reason a CBOM scan or run has no risk score (the roll-up's ``scan_not_assessed``: no
     cryptographic asset inventoried, or only legacy rows without finding data). The headline card then prints "Not
     assessed" and the reason, with no grade letter, number or band word, as the Board Report's card does (review
-    6108374811 of #505); it wins over ``risk_score_fn`` and ``risk_override``."""
+    6108374811 of #505); it wins over ``risk_score_fn`` and ``risk_override``. ``not_assessed_method``: the method
+    line printed under it (``{reason}`` filled in), when the CBOM's ``NOT_ASSESSED_METHOD`` does not fit the product
+    (the AI BOM: no AI component; review 6114092591). ``risk_note``: the "Risk score:" line printed instead of the
+    method when the headline has no number (a run that is incomplete or did not finish; review of #512, nit)."""
     styles = styles or get_report_styles()
     meta = REPORT_META.get(report_key, REPORT_META["sast"])
     shaped = ctx is not None and ctx.options.shapes_content
@@ -2141,12 +2146,14 @@ def append_executive_summary(
         Paragraph(intro, styles["body"]),
         Paragraph(f"<b>How to read:</b> {escape_html(how_to_read)}", styles["muted"]),
         # the one 0-100 score's method, where the headline is it (every product's PDF but the CBOM board report)
-        *([Paragraph(f"<b>Risk score:</b> {escape_html(NOT_ASSESSED_METHOD.format(reason=not_assessed))}",
+        *([Paragraph(f"<b>Risk score:</b> "
+                     f"{escape_html((not_assessed_method or NOT_ASSESSED_METHOD).format(reason=not_assessed))}",
                      styles["muted"])]
           if not_assessed is not None else
           [Paragraph(f"<b>Risk score:</b> {escape_html(POSTURE_METHOD)}"
                      + (f" {escape_html(method_note)}" if method_note else ""), styles["muted"])]
-          if _prints_method(posture_method, risk_score_fn) else []),
+          if _prints_method(posture_method, risk_score_fn) else
+          [Paragraph(f"<b>Risk score:</b> {escape_html(risk_note)}", styles["muted"])] if risk_note else []),
         Paragraph(
             f"<b>Platform:</b> {BRAND_NAME} · <font color='#0F766E'><b>{BRAND_URL}</b></font>",
             styles["muted"],

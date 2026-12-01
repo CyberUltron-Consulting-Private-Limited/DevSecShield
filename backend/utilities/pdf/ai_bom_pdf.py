@@ -167,9 +167,13 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
     # A scan a scanner did not finish has its grade withheld here as in the headline (review 6063080163 of #498).
     scope_payload = raw if raw else (scan_results if isinstance(scan_results, dict) else {})
     sev = {k.strip().lower(): n for k, n in by_impact.items()}
+    # nothing to judge (no AI component, complete scan): "Not assessed" with the reason, as the list row, the card and
+    # the tile, never "0 / 100 · grade A" (review 6114092591)
+    not_assessed = _not_assessed(sev, scope_payload)
     risk_score, risk_grade, risk_label = _withheld(compute_posture_risk_score, scope_payload)(
         sev.get("critical", 0), sev.get("high", 0), sev.get("medium", 0), sev.get("low", 0))
-    risk_text = f"{risk_score} / 100 · grade {risk_grade} · {risk_label}"
+    risk_text = (f"{AIBOM_POSTURE.NOT_ASSESSED_LABEL} · {not_assessed}" if not_assessed
+                 else f"{risk_score} / 100 · grade {risk_grade} · {risk_label}")
 
     styles = get_report_styles()
     doc = SimpleDocTemplate(
@@ -235,6 +239,8 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         scan_time=format_scan_duration(duration),
         # the grade never claims a worse posture than the worst severity found (same formula as the engine's score)
         risk_score_fn=_withheld(compute_posture_risk_score, scope_payload),
+        not_assessed=not_assessed,
+        not_assessed_method=AIBOM_NOT_ASSESSED_METHOD,
         meta_chips=[
             ("Scan type", "AI BOM"),
             ("Total assets", str(total)),
@@ -393,10 +399,18 @@ def _bom_scope_rows(payload: Any) -> List[tuple]:
     return rows
 
 
+def _partial(payload: Any) -> bool:
+    """The page's rule (``aibom_posture.is_partial``): the stored scores say ``completeness: partial`` or the BOM's
+    metadata carries ``aibom:scan_completeness=partial`` / ``aibom:scanner_errors`` (review 6114092591, m1)."""
+    data = payload if isinstance(payload, dict) else {}
+    return AIBOM_POSTURE.is_partial(data.get("ai_bom_scores"), data.get("ai_bom_json"))
+
+
 def _withheld(score_fn: Any, payload: Any) -> Any:
     """The headline grade function, withholding the grade when a scanner did not finish (review 6063080163 of #498,
-    R4-M2): the score is printed as provisional and the grade cell reads "—", never a clean A."""
-    if not (_bom_props(payload).get("aibom:scanner_errors")):
+    R4-M2) by the rule the list row, the card and "Risk by Component" use (``_partial``; review 6114092591, m1): the
+    score is printed as provisional and the grade cell reads "—", never a clean A."""
+    if not _partial(payload):
         return score_fn
 
     def fn(critical: int, high: int, medium: int, low: int) -> tuple:
@@ -404,6 +418,22 @@ def _withheld(score_fn: Any, payload: Any) -> Any:
         return score, AIBOM_POSTURE.GRADE_WITHHELD, AIBOM_POSTURE.WITHHELD_LABEL
 
     return fn
+
+
+#: the headline's method line for an AI BOM with nothing to judge (the CBOM's speaks of cryptographic assets)
+AIBOM_NOT_ASSESSED_METHOD = (
+    "Not assessed. {reason} A risk score and grade are given only when the scan found AI components to judge: with "
+    "nothing to judge, a 0 / A would be an assurance this report cannot give."
+)
+
+
+def _not_assessed(severity_counts: Dict[str, int], payload: Any) -> str | None:
+    """The reason this report prints "Not assessed" (a complete scan that found no AI component), or None: the rule
+    of the list row, the card and the tile (``aibom_posture.nothing_to_judge``; review 6114092591). A partial scan
+    keeps "grade withheld"."""
+    if _partial(payload) or not AIBOM_POSTURE.nothing_to_judge(severity_counts):
+        return None
+    return AIBOM_POSTURE.NOTHING_TO_JUDGE_REASON
 
 
 def _model_props(comp: dict) -> Dict[str, str]:

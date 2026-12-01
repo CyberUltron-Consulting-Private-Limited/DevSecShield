@@ -51,7 +51,7 @@ def posture_risk(critical: int, high: int, medium: int, low: int) -> Tuple[int, 
     return int(score), str(grade), str(label)
 
 
-def current_scores(scores: Any, bom: Any = None, rows: Any = None) -> Any:
+def current_scores(scores: Any, bom: Any = None, rows: Any = None, *, succeeded: bool = True) -> Any:
     """A stored AI BOM ``ai_bom_scores`` with its headline (``risk_normalized``, ``risk_grade``, ``risk_band``,
     ``risk_label``) recomputed by the engine's posture function: a scan stored before a posture change shows on the
     page what the PDF and the API compute now (Rule P; review 6037909737 of #498, M5). The ONE read-time recompute:
@@ -62,7 +62,11 @@ def current_scores(scores: Any, bom: Any = None, rows: Any = None) -> Any:
     back as ``severity_counts``. Neither: the stored headline stands. ``by_component`` stays as stored.
 
     A partial scan (the scores say so, or the stored BOM's metadata does) has its grade AND band withheld, so no
-    surface reads "LOW" for a scan that did not finish (review 6063929550 of #498, R5-M2)."""
+    surface reads "LOW" for a scan that did not finish (review 6063929550 of #498, R5-M2). A complete scan with
+    nothing to judge (:func:`nothing_to_judge`: no AI component) reads "Not assessed" with no number, grade "—" and
+    band ``not_assessed``, never "0 · A" (the CBOM rule; review 6114092591). A scan that did not succeed
+    (``succeeded=False``) has no headline at all: the four fields are null, as ``risk_scale.gate_dashboard`` nulls its
+    card (review 6114092591, m2)."""
     if not isinstance(scores, dict):
         return scores
     out = dict(scores)
@@ -83,7 +87,50 @@ def current_scores(scores: Any, bom: Any = None, rows: Any = None) -> Any:
     if is_partial(scores, bom):
         out.update(completeness="partial", risk_grade=GRADE_WITHHELD, risk_label=WITHHELD_LABEL,
                    risk_band=BAND_WITHHELD)
+    elif counts is not None and nothing_to_judge(counts):
+        out.update(risk_normalized=None, risk_grade=GRADE_WITHHELD, risk_label=NOT_ASSESSED_LABEL,
+                   risk_band=BAND_NOT_ASSESSED, risk_not_assessed_reason=NOTHING_TO_JUDGE_REASON)
+    if not succeeded:
+        out.update(dict.fromkeys(HEADLINE_KEYS))
     return out
+
+
+#: the "Risk by Component" headline fields a scan that did not succeed leaves null (review 6114092591, m2)
+HEADLINE_KEYS = ("risk_normalized", "risk_grade", "risk_band", "risk_label")
+#: a complete AI BOM scan that found no AI component: nothing to judge, so "Not assessed", never "0 · A" (the CBOM
+#: rule of review 6108374811 of #505, applied to the AI BOM by review 6114092591)
+NOTHING_TO_JUDGE_CODE = "ai_bom_no_ai_components"
+NOTHING_TO_JUDGE_REASON = "The scan found no AI component to judge."
+TEAM_NOTHING_TO_JUDGE_REASON = "The latest scans found no AI component to judge."
+NOT_ASSESSED_LABEL = "Not assessed"  # risk_scale.NOT_ASSESSED_LABEL
+BAND_NOT_ASSESSED = "not_assessed"  # risk_scale.NOT_ASSESSED
+
+
+def nothing_to_judge(counts: Any) -> bool:
+    """True when the four impact counts (critical / high / medium / low, any key case) sum to 0. Every AI component
+    the engine inventories is rated at least Low (``integrations/devsecshield._finding``), so this is "the scan found
+    no AI component". Callers ask it only of a complete, successful scan: a partial one keeps "grade withheld"."""
+    if not isinstance(counts, dict):
+        return True
+    return sum(max(0, int(n or 0)) for k, n in counts.items()
+               if str(k).strip().lower() in ("critical", "high", "medium", "low")
+               and isinstance(n, (int, float))) == 0
+
+
+def scan_has_nothing_to_judge(scan: Any) -> bool:
+    """A successful, complete AI BOM scan row whose rows by impact are all zero: its list row, its results card and
+    the team tile read "Not assessed"."""
+    if not scan_succeeded(scan) or partial_ai_bom_scan(scan):
+        return False
+    data = getattr(scan, "scan_data", None)
+    return nothing_to_judge(impact_counts(data.get("results") if isinstance(data, dict) else None))
+
+
+def not_assessed(reason: str = NOTHING_TO_JUDGE_REASON, *, flat: bool = False) -> dict:
+    """``risk_scale.not_assessed_field`` for an AI BOM with nothing to judge."""
+    from backend.utilities.dashboard import risk_scale
+
+    return risk_scale.not_assessed_field(NOTHING_TO_JUDGE_CODE, reason, flat=flat)
 
 
 def is_partial(scores: Any = None, bom: Any = None) -> bool:
@@ -198,10 +245,14 @@ def ai_bom_posture_field(scan: Any) -> dict:
     "Risk by Component" headline and the PDF read the same number)."""
     from backend.utilities.dashboard import risk_scale
 
+    if scan_has_nothing_to_judge(scan):  # no AI component: "Not assessed", never "0 · A" (review 6114092591)
+        return not_assessed()
     data = getattr(scan, "scan_data", None)
     rows = data.get("results") if isinstance(data, dict) else None
     field = risk_scale.posture_field(impact_counts(rows), judged=scan_succeeded(scan))
     return withhold_posture(field, partial_ai_bom_scan(scan))
 
-__all__ = ["ai_bom_posture_field", "current_scores", "impact_counts", "withhold_posture", "engine_posture", "is_partial", "partial_ai_bom_scan", "posture_risk",
+__all__ = ["BAND_NOT_ASSESSED", "HEADLINE_KEYS", "NOTHING_TO_JUDGE_CODE", "NOTHING_TO_JUDGE_REASON", "NOT_ASSESSED_LABEL",
+           "TEAM_NOTHING_TO_JUDGE_REASON", "not_assessed", "nothing_to_judge", "scan_has_nothing_to_judge",
+           "ai_bom_posture_field", "current_scores", "impact_counts", "withhold_posture", "engine_posture", "is_partial", "partial_ai_bom_scan", "posture_risk",
            "scan_completeness", "scan_data_partial", "scan_succeeded", "scanners_not_finished"]
