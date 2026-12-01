@@ -160,7 +160,30 @@ export function bandChip(scores: { risk_band?: string; completeness?: string } |
   if (scores?.completeness === "partial" || scores?.risk_band === "withheld") {
     return { label: "GRADE WITHHELD", withheld: true };
   }
+  // nothing to judge (no AI component): "NOT ASSESSED", never a band (review 6114092591)
+  if (scores?.risk_band === "not_assessed") return { label: "NOT ASSESSED", withheld: false };
   return { label: scores?.risk_band ? scores.risk_band.toUpperCase() : "—", withheld: false };
+}
+
+/** "Risk by Component"'s number: "42/100"; "—" when the backend sends none (a scan that did not succeed, m2 of
+ * review 6114092591) or there is nothing to judge, never a "0/100" read from a missing value. */
+export function headlineScoreText(
+  scores: { risk_normalized?: number | null; risk_band?: string | null } | null | undefined,
+): string {
+  const n = scores?.risk_normalized;
+  if (scores?.risk_band === "not_assessed" || typeof n !== "number" || !Number.isFinite(n)) return "—";
+  return `${n}/100`;
+}
+
+/** The results card's "Risk score" value: "70 · F"; "Not assessed" for a scan with nothing to judge (review
+ * 6114092591, as the list row and the tile); "N/A" with no score. */
+export function cardRiskText(
+  card: { risk_posture_status?: string | null; risk_score?: number | null; risk_grade?: string | null } | null | undefined,
+): string {
+  if (card?.risk_posture_status === "not_assessed") return "Not assessed";
+  const score = card?.risk_score;
+  if (typeof score !== "number") return "N/A";
+  return card?.risk_grade ? `${score} · ${card.risk_grade}` : `${score}`;
 }
 
 const MAX_LABEL = 24;
