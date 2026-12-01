@@ -323,12 +323,19 @@ def _older_than_16(version: str) -> bool:
     return (major, minor) < (1, 6)
 
 
+# what a ZeroShield run export's part describes (``zs:part_of``): a certificate's
+# signature algorithm, public key and key algorithm; a key's algorithm; a TLS cipher
+# suite's algorithms (pre-staging QA 3, N6)
+_PART_OF = frozenset({"certificate", "key", "cipher_suite"})
+
+
 def _is_certificate_part(comp: dict[str, Any]) -> bool:
-    """A ZeroShield run export's certificate part (``zs:part_of`` = ``certificate``)."""
+    """A ZeroShield run export's part (``zs:part_of`` = ``certificate``, ``key`` or
+    ``cipher_suite``): read through the component that references it."""
     return any(
         isinstance(p, dict)
         and p.get("name") == "zs:part_of"
-        and p.get("value") == "certificate"
+        and p.get("value") in _PART_OF
         for p in _l(comp.get("properties"))
     )
 
@@ -407,9 +414,10 @@ def components_from_cyclonedx(doc: Any) -> tuple[list[CryptoAssetComponent], Ing
         stats.notes.append(f"Only the first {MAX_COMPONENTS} cryptographic assets were analysed.")
     if stats.certificate_parts:
         stats.notes.append(
-            f"{stats.certificate_parts} component(s) describe parts of certificates "
-            "(signature algorithm, public key, key algorithm); they were read into the "
-            "certificates that reference them, not judged as assets of their own."
+            f"{stats.certificate_parts} component(s) describe parts of certificates, "
+            "keys or cipher suites (signature algorithm, public key, key algorithm, "
+            "suite algorithm); they were read into the assets that reference them, "
+            "not judged as assets of their own."
         )
     return out, stats
 

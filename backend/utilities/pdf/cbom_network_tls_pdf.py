@@ -337,7 +337,7 @@ def _endpoint_register(view: object, styles: Styles, width: float) -> list[Flowa
             rows,
             # Location holds an ARN and the sources that read it: the widest column (pre-staging QA 3, Q3-10: at 54 it
             # wrapped an ARN a few characters per line)
-            (96, 52, 46, 34, 36, 30, 52, 48, 38, 42, 50, 56, 132),
+            (130, 60, 40, 30, 34, 30, 46, 42, 46, 38, 46, 52, 120),
             width,
             styles,
             view=view,

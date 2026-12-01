@@ -241,7 +241,9 @@ def test_m4_a_kerberos_account_is_a_secret_key_with_every_key_type():
     refs = props["zs:kerberos_enc_type_refs"].split(",")
     assert sorted(algs[r]["name"] for r in refs) == ["AES128-CTS-HMAC-SHA1-96", "AES256-CTS-HMAC-SHA1-96", "RC4-HMAC"]
     rc4 = next(c for c in algs.values() if c["name"] == "RC4-HMAC")["cryptoProperties"]["algorithmProperties"]
-    assert rc4["primitive"] == "stream-cipher" and "nistQuantumSecurityLevel" not in rc4
+    # pre-staging QA 3, N6: broken today, so no NIST category is met (level 0), as the code-scan CBOM states RC4
+    assert rc4["primitive"] == "stream-cipher" and rc4["nistQuantumSecurityLevel"] == 0
+    assert rc4["classicalSecurityLevel"] == 128
     assert {p["value"] for c in algs.values() for p in c["properties"]} == {"kerberos_key"}
     # a second account with the same types shares the parts
     INV._component(_row("DC2$", facts, row_id=2), "corp AD", parts=parts)
@@ -281,7 +283,8 @@ def test_m4_the_kerberos_components_validate_against_cyclonedx_1_6():
     doc = {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "components": components}
     assert json_errors(doc) == []
     des = next(c for c in parts.components() if c["name"] == "DES-CBC-MD5")["cryptoProperties"]["algorithmProperties"]
-    assert des == {"primitive": "block-cipher", "parameterSetIdentifier": "56", "mode": "cbc"}
+    assert des == {"primitive": "block-cipher", "parameterSetIdentifier": "56", "mode": "cbc",
+                   "classicalSecurityLevel": 56, "nistQuantumSecurityLevel": 0}  # QA3 N6: SP 800-57, broken today
 
 
 # ----------------------------------------------------------------------------- #488 review m3: node capability
