@@ -45,6 +45,22 @@ class Runners(unittest.TestCase):
                 continue
             self.assertIn(value, ALLOWED, f"{name}:{n} runs-on: {value}")
 
+    def test_deploy_staging_runs_on_github_hosted_while_dss_vm_is_offline(self):
+        # Temporary (dss-vm offline, 2026-12-01): a promotion to staging must not wait for a runner that never comes.
+        # GitHub's runner has no persistent BuildKit cache, 4 CPUs and about 15 GB free, so the build frees disk,
+        # sets up buildx on the runner's Docker and builds one image at a time (as runs up to 43871384514 did).
+        # Revert this test with the workflow change when dss-vm is back.
+        text = (WORKFLOWS / "deploy-staging.yml").read_text(encoding="utf-8")
+        runs = [line.strip() for line in text.splitlines() if line.startswith("    runs-on:")]
+        self.assertEqual(runs, ["runs-on: ubuntu-latest"] * 2)
+        build = text.split("\n  build:\n", 1)[1].split("\n  deploy:\n", 1)[0]
+        self.assertIn("- name: Free disk space\n", build)
+        self.assertIn("uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1", build)
+        self.assertIn("driver: docker", build)
+        self.assertIn('DSS_BUILD_JOBS: "1"', build)
+        self.assertLess(build.index("- name: Free disk space"), build.index("- name: Build images"))
+        self.assertLess(build.index("setup-buildx-action"), build.index("- name: Build images"))
+
     def test_ct_live_stays_off_the_shared_runner_address(self):
         # Cert Spotter counts queries per source address. dss-vm is one address for every job, and the quota job
         # spends it, so a same-repo pull request on dss-vm cannot compare collector rows with the provider.
