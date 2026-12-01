@@ -2613,7 +2613,9 @@ def build_finding_section(
         # (paragraphs by line, tables by row), under a severity rule so the finding still reads as one.
         rule = Table([[""]], colWidths=[CONTENT_WIDTH], rowHeights=[3])
         rule.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), severity_color(severity))]))
-        return KeepTogether([rule, Spacer(1, 6), *blocks, Spacer(1, 0.12 * inch)])
+        # maxHeight: a group taller than a page is not pushed to a new page (that left the section heading alone on an
+        # almost blank page, review 6131653658 m1); it starts under the heading and splits block by block
+        return KeepTogether([rule, Spacer(1, 6), *blocks, Spacer(1, 0.12 * inch)], maxHeight=_TALL)
     return KeepTogether([card, Spacer(1, 0.12 * inch)])
 
 
