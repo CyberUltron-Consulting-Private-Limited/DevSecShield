@@ -18,6 +18,7 @@ from sqlmodel import Session, select
 from backend.new_models import CbomCollectedAsset, CbomCollectionJob, CbomCollectionRun, CbomCollectionSource
 from backend.utilities.build_info import build_sha, build_version
 from backend.utilities.cbom_sources import agility as AGILITY
+from backend.utilities.cbom_sources import cdx_algorithm as CDX_ALG
 from backend.utilities.cbom_sources import crypto_kb
 from backend.utilities.cbom_sources import policy_scope as PS
 from backend.utilities.cbom_sources import qgrade as QG
@@ -568,7 +569,13 @@ def _cipher_suites(facts: dict[str, Any], tls: bool) -> list[dict[str, Any]]:
     if not names:
         weak = facts.get("weak_ciphers_accepted")
         extra = [v for v in weak.values() if isinstance(v, (list, tuple))] if isinstance(weak, dict) else []
-        names = _names(facts.get("cipher") or facts.get("negotiated_cipher"), *extra, _database_suites(facts))
+        # the probe's per-version enumeration (``cipher_suites``: version -> [{name} | name]) is the list of suites the
+        # server accepts (pre-staging QA 3, N6: the run CBOM listed only the negotiated one)
+        listed = facts.get("cipher_suites") if isinstance(facts.get("cipher_suites"), dict) else {}
+        enumerated = [item.get("name") if isinstance(item, dict) else item
+                      for items in listed.values() if isinstance(items, (list, tuple)) for item in items]
+        names = _names(facts.get("cipher") or facts.get("negotiated_cipher"), enumerated, *extra,
+                       _database_suites(facts))
     if not tls:
         return [{"name": name} for name in names]
     out: dict[str, dict[str, Any]] = {}
@@ -621,11 +628,70 @@ def _algorithm(ref: str, name: str, primitive: str, *, oid: str | None = None, c
                                "nistQuantumSecurityLevel": 0 if quantum_vulnerable(name) is True else
                                known.get("nistQuantumSecurityLevel"),
                                }.items() if v is not None}
-    crypto: dict[str, Any] = {"assetType": "algorithm", "algorithmProperties": props}
-    oid = oid or (name if _OID.match(name) else None) or known.get("oid")
+    # pre-staging QA 3, N6: the classical strength, quantum level, OID, mode and padding the code-scan CBOM states
+    described = CDX_ALG.describe(name, key_size=int(parameter) if parameter and parameter.isdigit() else None,
+                                 curve=curve)
+    if props.get("primitive") in (None, "other", "unknown") and described.get("primitive") in _CDX_PRIMITIVES:
+        props["primitive"] = described["primitive"]
+    for key in ("parameterSetIdentifier", "curve", "mode", "padding", "classicalSecurityLevel",
+                "nistQuantumSecurityLevel"):
+        if key in described and key not in props:
+            props[key] = described[key]
+    crypto: dict[str, Any] = {"assetType": "algorithm", "algorithmProperties": _ordered(props)}
+    oid = oid or (name if _OID.match(name) else None) or known.get("oid") or described.get("oid")
     if oid and _OID.match(oid):
         crypto["oid"] = oid
     return {"type": "cryptographic-asset", "bom-ref": ref, "name": name[:255], "cryptoProperties": crypto}
+
+
+# CycloneDX 1.6 algorithmProperties in schema order (the XML writer follows its own spec order)
+_ALGORITHM_ORDER = ("primitive", "parameterSetIdentifier", "curve", "executionEnvironment", "implementationPlatform",
+                    "certificationLevel", "mode", "padding", "cryptoFunctions", "classicalSecurityLevel",
+                    "nistQuantumSecurityLevel")
+
+
+def _ordered(props: dict[str, Any]) -> dict[str, Any]:
+    return {k: props[k] for k in (*_ALGORITHM_ORDER, *[k for k in props if k not in _ALGORITHM_ORDER]) if k in props}
+
+
+# A storage or database encryption setting names its cipher in a provider field: S3 SSE-S3 ("AES256") and SSE-KMS
+# ("aws:kms", "aws:kms:dsse") both encrypt objects with AES-256 (AWS S3 user guide, server-side encryption)
+_SSE_ALGORITHM = {"AES256": "AES-256", "aws:kms": "AES-256", "aws:kms:dsse": "AES-256"}
+
+
+def _stated_algorithm(row: CbomCollectedAsset, facts: dict[str, Any]) -> str | None:
+    """The algorithm an algorithm-type asset states: its own, else the provider's encryption setting."""
+    own = _text(row.algorithm)
+    if own:
+        return own
+    return _SSE_ALGORITHM.get(str(facts.get("sse_algorithm") or ""))
+
+
+def _key_algorithm_name(row: CbomCollectedAsset) -> tuple[str, str | None] | None:
+    """(algorithm name, curve) of a key's algorithm, for its ``algorithmRef`` (pre-staging QA 3, N6): a KMS key spec
+    through algid (SYMMETRIC_DEFAULT -> AES-256-GCM, RSA_2048 -> RSA-2048), else the stored algorithm with its size
+    (RSA 3072 -> RSA-3072, AES 256 -> AES-256)."""
+    from backend.utilities.cbom_sources import algid
+
+    raw = _text(row.algorithm)
+    if not raw or raw.lower() == "unknown":
+        return None
+    facts = row.facts if isinstance(row.facts, dict) else {}
+    curve = _first(facts, "curve", "crv")
+    if row.asset_type == "kms_key":
+        ident = algid.aws("kms", "KeySpec", raw)
+        if ident is not None and ident.name:
+            return ident.name, (ident.name if ident.family_label == "EC" else curve)
+    ident = algid.resolve(raw)
+    size = row.key_size if isinstance(row.key_size, int) and not isinstance(row.key_size, bool) else None
+    family = (ident.family_label if ident is not None else None) or raw.upper()
+    if ident is not None and ident.name and (re.search(r"\d", ident.name) or family not in ("RSA", "DH", "DSA")):
+        return ident.name, curve
+    if family in ("RSA", "DH", "DSA") and size:
+        return f"{family}-{size}", None
+    if raw.upper() in ("AES", "AES-GCM") and size in (128, 192, 256):
+        return f"AES-{size}", None
+    return raw[:64], curve
 
 
 class CertificateParts:
@@ -932,11 +998,31 @@ def _component(row: CbomCollectedAsset, source_name: str | None, view: dict[str,
             "cipherSuites": _cipher_suites(facts, tls=not proto.startswith("ssh")),
         }
         crypto["protocolProperties"] = {k: v for k, v in crypto["protocolProperties"].items() if v}
+        # pre-staging QA 3, N6: each TLS suite -> the algorithms it is made of (CycloneDX 1.6 cipherSuites[].algorithms,
+        # a "uses" dependency of the protocol), as the code-scan CBOM links a protocol to its suites' algorithms
+        if not proto.startswith("ssh"):
+            shared_parts = parts if parts is not None else CertificateParts()
+            for suite in crypto["protocolProperties"].get("cipherSuites") or []:
+                refs = [shared_parts.ref("suite-algorithm", (alg, primitive), lambda ref, alg=alg, primitive=primitive:
+                                         _algorithm(ref, alg, primitive), part_of="cipher_suite")
+                        for alg, primitive in CDX_ALG.suite_algorithms(suite.get("name"))]
+                if refs:
+                    suite["algorithms"] = list(dict.fromkeys(refs))
     elif crypto["assetType"] == "related-crypto-material":
         crypto["relatedCryptoMaterialProperties"] = {k: v for k, v in {
             "type": _REL_TYPE.get(row.asset_type, "other"), "size": row.key_size,
             "format": facts.get("format"), "state": _KEY_STATE.get(str(facts.get("key_state") or "")),
         }.items() if v}
+        key_alg = _key_algorithm_name(row) if row.asset_type != "kerberos_account" else None
+        if key_alg is not None:
+            # the key -> its algorithm (CycloneDX 1.6 algorithmRef, a "uses" dependency), as the code scan links them
+            alg_name, alg_curve = key_alg
+            size = row.key_size if isinstance(row.key_size, int) and not isinstance(row.key_size, bool) else None
+            crypto["relatedCryptoMaterialProperties"]["algorithmRef"] = (parts if parts is not None else
+                                                                         CertificateParts()).ref(
+                "key-algorithm", (alg_name, size, alg_curve), lambda ref: _algorithm(
+                    ref, alg_name, CDX_ALG.describe(alg_name, key_size=size).get("primitive") or "unknown",
+                    curve=alg_curve, parameter=str(size) if size and not alg_curve else None), part_of="key")
         if row.asset_type == "kerberos_account":
             alg_ref, kerberos = _kerberos_parts(facts, parts if parts is not None else CertificateParts())
             if alg_ref:
@@ -965,7 +1051,23 @@ def _component(row: CbomCollectedAsset, source_name: str | None, view: dict[str,
             crypto["algorithmProperties"].setdefault("nistQuantumSecurityLevel", level)
         if "parameterSetIdentifier" in known:
             crypto["algorithmProperties"].setdefault("parameterSetIdentifier", known["parameterSetIdentifier"])
-        crypto["algorithmProperties"] = {k: v for k, v in crypto["algorithmProperties"].items() if v is not None}
+        # pre-staging QA 3, N6: the algorithm the asset states (its own, or a storage setting's cipher) described as
+        # the code-scan CBOM describes it: primitive, strength, quantum level, OID, mode
+        stated = _stated_algorithm(row, facts)
+        described = CDX_ALG.describe(stated, key_size=row.key_size, curve=curve,
+                                     mode=mode.upper() if mode else None) if stated else {}
+        algo = crypto["algorithmProperties"]
+        if algo.get("primitive") in ("other", "unknown") and described.get("primitive") in _CDX_PRIMITIVES:
+            algo["primitive"] = described["primitive"]
+        for key in ("parameterSetIdentifier", "curve", "mode", "padding", "classicalSecurityLevel"):
+            if key in described and key not in algo:
+                algo[key] = described[key]
+        level = described.get("nistQuantumSecurityLevel")
+        if level is not None and not (level == 0 and verdict is False):
+            algo.setdefault("nistQuantumSecurityLevel", level)
+        if "oid" in described and "oid" not in crypto:
+            crypto["oid"] = described["oid"]
+        crypto["algorithmProperties"] = _ordered({k: v for k, v in algo.items() if v is not None})
     if algorithm:
         props.append({"name": "zs:algorithm", "value": algorithm})
     if row.protocol:  # the asset table's protocol column as stored (protocolProperties.type is CycloneDX's enum)
