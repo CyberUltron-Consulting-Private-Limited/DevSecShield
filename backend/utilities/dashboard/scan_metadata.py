@@ -112,7 +112,7 @@ def _cbom_input(raw) -> dict | None:
     out["notes"] = [str(n)[:300] for n in (raw.get("notes") or []) if isinstance(n, str) and n.strip()][:20]
     return out
 
-def get_scan_metadata(scan_type: scan_types, scan: Scan):
+def get_scan_metadata(scan_type: scan_types, scan: Scan, regulatory_profile: dict | None = None):
     """
     for SAST scans : 
     - repo_url
@@ -469,12 +469,26 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan):
                 except Exception:
                     pass
             if "ai_bom_scores" in scan.scan_data:
-                # the headline recomputed by the shared posture at read time, so a scan stored before the floor
-                # reads on "Risk by Component" what its card and PDF say (review 6065663183 of #505, 3)
-                from backend.utilities.dashboard.risk_scale import ai_bom_scores_now
+                # the ONE read-time recompute of the headline (Rule P): the stored severity counts (else, on a scan
+                # stored before they were kept, its rows by impact) through the engine's posture function, so a scan
+                # stored before a posture change reads on the page what its card, list row and PDF say (review
+                # 6037909737 of #498, M5; review 6065663183 of #505, 3). ``risk_scale.ai_bom_scores_now`` is this
+                # same function.
+                from backend.utilities.pdf.aibom_posture import current_scores
 
-                ai_bom_scores = ai_bom_scores_now(scan.scan_data["ai_bom_scores"], scan.scan_data.get("results"))
+                # a partial scan, by its scores or its BOM's metadata, has grade and band withheld (review 6063929550 of
+                # #498, R5-M2)
+                ai_bom_scores = current_scores(scan.scan_data["ai_bom_scores"], ai_bom_json,
+                                               scan.scan_data.get("results"))
 
+        # the frameworks that bind the team (the PDF and the evidence pack show the same; review 6037909737 of #498, M3)
+        from backend.utilities.compliance.aibom_applicability import page_view
+
+        ai_bom_applicability = page_view(ai_bom_compliance, regulatory_profile)
+        # scanners that did not finish / notebooks read as raw text (review 6063080163 of #498, R4-M2)
+        from backend.utilities.pdf.aibom_posture import scan_completeness
+
+        ai_bom_completeness = scan_completeness(ai_bom_json)
         rbi_csf_rollup = None
         certin_posture = None
         if ai_bom_compliance:
@@ -505,6 +519,8 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan):
             "ai_bom_graph_compact": ai_bom_graph_compact,
             "ai_bom_graph_expanded": ai_bom_graph_expanded,
             "ai_bom_scores": ai_bom_scores,
+            "ai_bom_applicability": ai_bom_applicability,
+            "ai_bom_completeness": ai_bom_completeness,
             "ai_bom_spdx": ai_bom_spdx,
             "ai_bom_sarif": ai_bom_sarif,
             "rbi_csf_rollup": rbi_csf_rollup,

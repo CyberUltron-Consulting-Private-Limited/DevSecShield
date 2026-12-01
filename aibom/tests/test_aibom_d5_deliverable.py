@@ -238,19 +238,20 @@ def test_risk_score_is_bounded_by_the_findings(run: dict) -> None:
         ((0, 0, 0, 500), 14),
         ((0, 0, 1, 0), 49),  # one Medium: 15 / B by the floor, was 8 / A
         ((0, 3, 50, 0), 69),
-        ((1, 0, 0, 0), 100),  # floor: 70, not 40 (review 6064315680 of #505)
+        # one critical scores 40 raw; the critical band starts at 70 (F), the high
+        # band at 50 (D): Critical >= 70, High >= 50 (review 6064315680 of #505)
+        ((1, 0, 0, 0), 100),
+        ((0, 1, 0, 0), 69),
         ((0, 0, 0, 0), 0),
     ],
 )
 def test_posture_score_never_exceeds_the_worst_severity(
     counts: tuple, cap: int
 ) -> None:
-    assert posture_score(*counts) <= cap
     floor = 70 if counts[0] else 50 if counts[1] else 15 if counts[2] else 0
-    assert posture_score(*counts) == max(floor, min(
-        cap if counts[0] == 0 else 100,
-        min(100, 4 * (10 * counts[0] + 5 * counts[1] + 2 * counts[2] + counts[3])),
-    ))
+    raw = min(100, 4 * (10 * counts[0] + 5 * counts[1] + 2 * counts[2] + counts[3]))
+    assert floor <= posture_score(*counts) <= cap
+    assert posture_score(*counts) == max(floor, min(cap, raw))
 
 
 @pytest.mark.parametrize(

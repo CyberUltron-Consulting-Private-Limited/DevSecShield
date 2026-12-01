@@ -69,11 +69,11 @@ const TEXT = {
     why: "Regulations such as the EU AI Act expect licenses and model documentation.",
     example: "10 assets, 4 with license and model card: 40%.",
   },
-  // src: backend/utilities/dashboard/scan_list.py:1965-1971 — 0-10, weights 4/3/2/1
+  // src: backend/utilities/dashboard/scan_list.py:1956, backend/utilities/pdf/aibom_posture.py:195 — posture over the latest scan per target
   "aibom.kpi.avg_risk": {
-    what: "Severity-weighted average of all AI asset findings, 0 to 10: Critical 4, High 3, Medium 2, Low 1, the average weight divided by 4 and multiplied by 10.",
-    why: "One number to compare AI risk over time.",
-    example: "2 High and 2 Low: (3+3+1+1)/4 = 2, so 5.0.",
+    what: "The current AI risk: the AI assets of the latest successful scan of each repository and branch or upload, scored as one: 0-100: 4 × (10 per Critical, 5 per High, 2 per Medium, 1 per Low), set by the worst severity: any Critical 70+, any High 50–69, any Medium 15–49, Low only 0–14. Grades: A <15, B 15–29, C 30–49, D 50–69, F 70+. The grade reads \"—\" when one of those scans did not finish.",
+    why: "One number and grade to compare AI risk over time: the same one each scan's row, results page and PDF show.",
+    example: "Two repositories, the latest scan of each with one High: 4 × 10 = 40, raised to 50 by the High, grade D (High risk).",
   },
   // src: backend/utilities/dashboard/scan_list.py:1979-2018, backend/utilities/dashboard/finding_metrics.py:18-40 — stored findings of successful scans by status
   "aibom.chart.remediation": {

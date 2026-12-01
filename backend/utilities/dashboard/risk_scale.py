@@ -163,26 +163,14 @@ def posture_field(impact_counts: Mapping[str, int], *, judged: bool = True, inco
 
 
 def ai_bom_scores_now(scores: Any, rows: Any = None) -> Any:
-    """A stored AI BOM ``ai_bom_scores`` with its headline (``risk_normalized``, ``risk_band``, ``risk_grade``,
-    ``risk_label``: the page's "Risk by Component · Normalized risk N/100 · BAND") recomputed by the engine's posture
-    function at read time, like the results card and the PDF: a scan stored before the floor reads 70 · F for one
-    Critical, not the 40 / ELEVATED it was saved with (review 6065663183 of #505, 3). The counts are the stored
-    ``severity_counts`` (what the engine scored), else the scan's rows by impact (what the headline and PDF count).
-    The per-component weights (``by_component``) are not a 0-100 score and stay as stored. Not a dict: unchanged."""
-    if not isinstance(scores, Mapping):
-        return scores
-    stored = scores.get("severity_counts")
-    if isinstance(stored, Mapping) and all(isinstance(stored.get(k), (int, float)) for k in SEVERITIES):
-        counts = {k: int(stored[k]) for k in SEVERITIES}
-    else:
-        counts = dict.fromkeys(SEVERITIES, 0)
-        for row in rows if isinstance(rows, list) else []:
-            key = str((row or {}).get("impact") or "").strip().lower() if isinstance(row, Mapping) else ""
-            if key in counts:
-                counts[key] += 1
-    p = posture(counts)
-    return {**scores, "risk_normalized": float(p["score"]), "risk_band": p["band"], "risk_grade": p["grade"],
-            "risk_label": p["label"], "severity_counts": counts}
+    """A stored AI BOM ``ai_bom_scores`` with its headline recomputed at read time (review 6065663183 of #505, 3): a
+    scan stored before the floor reads 70 · F for one Critical, not the 40 / ELEVATED it was saved with. Kept as a
+    name for callers; the one read-time recompute is ``aibom_posture.current_scores`` (Rule P: one function, so the
+    results page, its card and the PDF cannot drift apart). The counts are the stored ``severity_counts``, else the
+    scan's rows by impact. Not a dict: unchanged."""
+    from backend.utilities.pdf.aibom_posture import current_scores
+
+    return current_scores(scores, None, rows if rows is not None else [])
 
 
 KIND_UNCONFIRMED = "unconfirmed_setting"
@@ -204,7 +192,7 @@ def unverified_note(unverified: Mapping[str, Any] | None) -> str | None:
 def gate_dashboard(scan_type: str, dashboard: Any, scan_status: Any) -> Any:
     """A results page's dashboard for a scan that did not succeed carries no score (review 6064315680 of #505, 4):
     ``risk_posture`` null and ``not_scored`` on its card (and at the top, where SAST and IaC keep it), and the CBOM
-    card's flat ``risk_score`` / ``risk_grade`` / ``risk_label`` (#500) nulled. A successful scan's is unchanged."""
+    and AI BOM cards' flat ``risk_score`` / ``risk_grade`` / ``risk_label`` (#500) nulled. A successful scan's is unchanged."""
     if str(scan_status or "").lower() == "success" or not isinstance(dashboard, Mapping):
         return dashboard
     nothing = {POSTURE_KEY: None, STATUS_KEY: "not_scored"}
@@ -214,7 +202,7 @@ def gate_dashboard(scan_type: str, dashboard: Any, scan_status: Any) -> Any:
     card = out.get("card_data")
     if isinstance(card, Mapping):
         card = {**card, **nothing}
-        if scan_type == "cbom":
+        if scan_type in ("cbom", "ai_bom"):  # the cards that carry #500's flat fields
             card.update({"risk_score": None, "risk_grade": None, "risk_label": None})
         out["card_data"] = card
     return out

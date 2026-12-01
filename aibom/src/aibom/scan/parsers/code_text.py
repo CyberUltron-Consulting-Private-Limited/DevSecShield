@@ -1,0 +1,221 @@
+"""Source text with comments and string literals masked, offsets preserved.
+
+The SDK-client detection (``net_env_scan``) must match code, never prose:
+``# client = OpenAI()`` in a comment, or ``"OpenAI("`` inside a string, is not a
+call (review 6037909737 of #498, M1). :func:`mask` returns two copies of the text
+in which every masked character is a space (newlines kept), so a match offset in
+either copy is the same offset in the original:
+
+* ``code``: comments blanked, string literals kept (an import such as
+  ``from 'openai'`` is a string in JavaScript);
+* ``bare``: comments and the contents of string literals blanked (the quotes are
+  kept), for matching calls and reading their arguments.
+
+A small hand-written scanner, not a parser: Python (``#``, single, double and
+triple quotes), JavaScript / TypeScript (``//``, ``/* */``, quotes and template
+literals) and ``#`` comments for configuration files. Deterministic, stdlib only.
+"""
+
+from __future__ import annotations
+
+import re
+
+_JS = frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"})
+
+
+def language_of(source: str) -> str:
+    """``js`` for a JavaScript / TypeScript file, else ``py`` (``#`` comments)."""
+    dot = source.rfind(".")
+    return "js" if dot >= 0 and source[dot:].lower() in _JS else "py"
+
+
+def _blank(chars: list[str], start: int, end: int) -> None:
+    for k in range(start, end):
+        if chars[k] != "\n":
+            chars[k] = " "
+
+
+def mask(text: str, lang: str = "py") -> tuple[str, str]:
+    """``(code, bare)``: comments blanked; comments and string contents blanked."""
+    n = len(text)
+    code = list(text)
+    bare = list(text)
+    i = 0
+    while i < n:
+        c = text[i]
+        if (lang == "py" and c == "#") or (lang == "js" and text.startswith("//", i)):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            _blank(code, i, j)
+            _blank(bare, i, j)
+            i = j
+            continue
+        if lang == "js" and text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            _blank(code, i, j)
+            _blank(bare, i, j)
+            i = j
+            continue
+        if c in "'\"" or (lang == "js" and c == "`"):
+            quote = c * 3 if lang == "py" and text.startswith(c * 3, i) else c
+            j = i + len(quote)
+            closed = False
+            while j < n:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text.startswith(quote, j):
+                    closed = True
+                    break
+                if len(quote) == 1 and quote != "`" and text[j] == "\n":
+                    break  # an unterminated one-line string ends at the line
+                j += 1
+            j = min(j, n)
+            _blank(bare, i + len(quote), j)
+            i = j + (len(quote) if closed else 0)
+            continue
+        i += 1
+    return "".join(code), "".join(bare)
+
+
+def call_arguments(bare: str, open_paren: int, limit: int = 20000) -> str | None:
+    """The text between the parenthesis at ``open_paren`` and its balanced closing
+    parenthesis in ``bare`` text, or None when it does not close within ``limit``
+    characters (the arguments cannot be read)."""
+    if open_paren >= len(bare) or bare[open_paren] != "(":
+        return None
+    depth = 0
+    end = min(len(bare), open_paren + limit)
+    for k in range(open_paren, end):
+        ch = bare[k]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                return bare[open_paren + 1 : k] if ch == ")" else None
+    return None
+
+
+__all__ = ["call_arguments", "language_of", "mask"]
+
+
+# ---- call-site snippets (review 6108008689 of #498, B1b) ---------------------------
+#: what a masked string literal reads as in a snippet
+MASKED = "…"
+_SNIPPET_KEY = re.compile(r"[A-Za-z_][\w.-]{0,31}")
+#: a call whose first argument is a setting's NAME (``os.getenv("MODEL")``)
+_SETTING_GETTER = re.compile(
+    r"(?:\bgetenv|\benviron\.get|\.get|\bconfig|\benv|\bsettings?)\s*\($",
+    re.IGNORECASE,
+)
+#: the prefixes of well-known credential formats: never a name
+_TOKEN_SHAPE = re.compile(r"sk-|gh[pousr]_|github_pat_|xox[abprs]-|AIza|AKIA|ASIA|eyJ")
+#: a replacement field that is a plain name: ``{v}``, ``${cfg.model}``
+_TEMPLATE_FIELD = re.compile(r"\$?\{\s*[A-Za-z_$][\w.$]*\s*\}")
+#: static text of a template short enough to be no credential (``gpt-``)
+_TEMPLATE_TEXT = re.compile(r"[A-Za-z0-9._:/-]{1,6}")
+_FSTRING_PREFIX = re.compile(r"(?<![A-Za-z0-9_])(?:[fF][rR]?|[rR][fF])$")
+_SNIPPET_QUOTES = "'\"`"
+
+
+def _literal_end(text: str, start: int, template: bool = False) -> tuple[int, int, int]:
+    """``(body start, body end, literal end)`` of the string literal whose opening
+    quote is at ``start``; an unterminated literal runs to the end of the text. In
+    a ``template`` (an f-string, a JavaScript template literal) a quote inside a
+    replacement field does not end it (``f"{pick("x")}"`` is one literal)."""
+    q = text[start]
+    quote = q * 3 if q != "`" and text.startswith(q * 3, start) else q
+    j = start + len(quote)
+    n = len(text)
+    depth = 0
+    while j < n:
+        ch = text[j]
+        if ch == "\\":
+            j += 2
+            continue
+        if template and ch == "{":
+            if q != "`" and depth == 0 and text.startswith("{{", j):
+                j += 2
+                continue
+            if q != "`" or depth or text[j - 1] == "$":
+                depth += 1
+        elif template and ch == "}" and depth:
+            depth -= 1
+        elif depth == 0 and text.startswith(quote, j):
+            return start + len(quote), j, j + len(quote)
+        j += 1
+    return start + len(quote), n, n
+
+
+def _keeps_literal(text: str, start: int, end: int, body: str) -> bool:
+    """Whether a literal is a NAME the snippet may show: a subscript key
+    (``self.config["model"]``, ``OPTIONS["fast"]``) or the setting a getter reads
+    (``os.getenv("MODEL")``). Any other literal is a value: a model default at best,
+    a credential at worst (``pick(key="sk-…")``, ``getenv("MODEL", "<value>")``)."""
+    if not _SNIPPET_KEY.fullmatch(body) or _TOKEN_SHAPE.match(body):
+        return False
+    before = text[:start].rstrip()
+    after = text[end:].lstrip()
+    if before.endswith("[") and after.startswith("]"):
+        return True
+    return bool(_SETTING_GETTER.search(before)) and after[:1] in (",", ")", "")
+
+
+def _template(body: str, dollar: bool) -> str:
+    """A template's body with its static text masked: the replacement fields that
+    are plain names stay (``gpt-{v}``, ``${cfg.model}``), and so does static text
+    too short to be a credential; the rest reads as :data:`MASKED`."""
+    out: list[str] = []
+    pos = 0
+    for m in _TEMPLATE_FIELD.finditer(body):
+        if m.group(0).startswith("$") != dollar:
+            continue
+        out.append(body[pos : m.start()])
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(body[pos:])
+    shown = [
+        part if i % 2 or not part or (
+            _TEMPLATE_TEXT.fullmatch(part) and not _TOKEN_SHAPE.match(part)
+        ) else MASKED
+        for i, part in enumerate(out)
+    ]
+    return "".join(shown)
+
+
+def _mask_literals(text: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c not in _SNIPPET_QUOTES:
+            out.append(c)
+            i += 1
+            continue
+        template = c == "`" or bool(_FSTRING_PREFIX.search(text[:i]))
+        body_start, body_end, end = _literal_end(text, i, template)
+        body = text[body_start:body_end]
+        closed = end > body_end
+        if closed and template and len(text[i:body_start]) == 1:
+            out.append(f"{c}{_template(body, c == '`')}{c}")
+        elif closed and not template and _keeps_literal(text, i, end, body):
+            out.append(text[i:end])
+        else:
+            out.append(f"{c}{MASKED}{c}")
+        i = end
+    return "".join(out)
+
+
+def snippet_text(expr: str, limit: int = 60) -> str:
+    """``expr`` as evidence text: its string literals masked, THEN cut at ``limit``
+    characters. The only literals kept are names (see :func:`_keeps_literal`); a
+    literal the cut leaves without its closing quote is masked too, so no part of a
+    string value in the scanned code reaches a BOM, the compliance evidence or the
+    PDF. Applying it again changes nothing."""
+    text = _mask_literals(" ".join(expr.split()))
+    if len(text) <= limit:
+        return text
+    return _mask_literals(text[:limit])

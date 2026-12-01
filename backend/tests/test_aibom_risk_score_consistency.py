@@ -23,7 +23,11 @@ import pytest
 
 from backend.utilities.dashboard.risk_scale import average_risk_of
 from backend.utilities.pdf.ai_bom_pdf import generate_pdf
-from backend.utilities.pdf.report_branding import compute_posture_risk_score
+from backend.utilities.pdf.report_branding import (
+    compute_posture_risk_score,
+    compute_risk_score,
+    compute_risk_score_band,
+)
 
 _AIBOM_SRC = pathlib.Path(__file__).resolve().parents[2] / "aibom" / "src"
 
@@ -55,11 +59,15 @@ def test_pdf_grade_and_engine_score_are_one_function(engine_posture_score):
         if not critical and not high:
             assert grade not in ("F", "D"), counts
         if not critical and not high and not medium:
-            assert grade in ("A", "B"), counts
-        if critical:  # with a critical finding nothing is capped; the floor makes it at least 70 / F (#505 round 2)
+            assert grade == "A", counts  # grade A = the worst finding is Low
+        if medium and not critical and not high:
+            assert grade in ("B", "C"), counts
+        if critical:  # the critical band (70-100, F): nothing is capped, the floor lifts it to 70 at least
             uncapped = min(100, 4 * (10 * critical + 5 * high + 2 * medium + low))  # the bare weighted formula
+            assert compute_risk_score(*counts) == (score, grade, band), counts  # one score (#505)
+            assert (score, grade, band) == compute_risk_score_band(max(70, uncapped))
             assert score == max(70, uncapped) and grade == "F", counts
-        elif high:  # a High and no Critical: within 50-69, D (the floor and the cap)
+        elif high:  # a High and no Critical: the high band (50-69, D), the floor and the cap
             assert 50 <= score <= 69 and grade == "D", counts
 
 
