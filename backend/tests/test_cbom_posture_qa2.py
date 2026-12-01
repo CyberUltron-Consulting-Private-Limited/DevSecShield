@@ -463,5 +463,7 @@ def test_a_deleted_aws_private_ca_is_never_listed_as_valid():
     from backend.utilities.cbom_sources.cert_estate import unique_certificates
 
     folded = _with_estate()
-    pca = next(c for c in unique_certificates(folded).certificates if "AWS-PCA-Test" in c.subject)
-    assert pca.lifecycle == "deleted" and pca.status == "deleted" and pca.band.band == "VALID"
+    # pre-staging QA 3, Q3-08: a CA the provider reports deleted is no longer in the estate: not a row, counted
+    estate = unique_certificates(folded)
+    assert not [c for c in estate.certificates if "AWS-PCA-Test" in c.subject]
+    assert estate.provider_deleted == 1

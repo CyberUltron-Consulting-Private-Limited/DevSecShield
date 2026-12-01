@@ -236,6 +236,9 @@ class EstateResult:
     certificates: tuple[EstateCert, ...]
     deleted_only: int = 0  # certificates seen only by deleted sources (left out)
     bundles_skipped: int = 0  # trust-store bundle rows (not certificates)
+    # certificates or CAs the cloud provider reports deleted (AWS Private CA Status DELETED): no longer in the estate,
+    # so left out of the set and counted (pre-staging QA 3, Q3-08: D8 kept a deleted CA as a row)
+    provider_deleted: int = 0
 
     def __len__(self) -> int:
         return len(self.certificates)
@@ -568,9 +571,11 @@ def unique_certificates(view: TeamCbomView) -> EstateResult:
         if cert.key.startswith("src:") and inputs.rows:
             continue  # a Sources certificate: built from its rows above (or seen only by a deleted source)
         certs.append(_estate_from_code(view, cert))
-    certs = _link_issuers(certs)
+    gone = [c for c in certs if c.lifecycle == "deleted"]
+    certs = _link_issuers([c for c in certs if c.lifecycle != "deleted"])
     certs.sort(key=lambda c: c.key)
-    return EstateResult(certificates=tuple(certs), deleted_only=deleted_only, bundles_skipped=bundles)
+    return EstateResult(certificates=tuple(certs), deleted_only=deleted_only, bundles_skipped=bundles,
+                        provider_deleted=len(gone))
 
 
 def count_phrase(count: int) -> str:

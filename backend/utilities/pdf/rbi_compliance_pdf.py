@@ -73,7 +73,7 @@ def _append_cbom_frameworks(story: list, compliance: dict[str, Any], team: dict[
     only the frameworks that bind the team (``regulated_entity.framework_binds``, the KB's applicability, as D14);
     the others are named below the table, never silently dropped."""
     from backend.utilities.cbom_sources.regulated_entity import DEFAULT_PROFILE, framework_binds
-    from backend.utilities.pdf.cbom_deliverable_text import RBI_MAPPING_NOTE, framework_label
+    from backend.utilities.pdf.cbom_deliverable_text import framework_label, rbi_mapping_note
 
     profile = team if isinstance(team, dict) else DEFAULT_PROFILE
     pools = [(k, v) for k, v in compliance.items() if k != "disclaimer" and isinstance(v, dict)]
@@ -100,7 +100,10 @@ def _append_cbom_frameworks(story: list, compliance: dict[str, Any], team: dict[
                   len(rows))
     notes = []
     if any(k == "rbi_free_ai_protection" for k, _v in binding):
-        notes.append(RBI_MAPPING_NOTE)
+        # the RBI instrument that binds the team's entity type (2026 Directions: para 140 for a commercial bank, 118
+        # for an NBFC ...), worded as D2 and D14 word it (pre-staging QA 3, N14: D3 cited FREE-AI and the 2016
+        # Cyber Security Framework to every entity)
+        notes.append(rbi_mapping_note(profile.get("entity")))
     if other:
         notes.append("Not applicable to this team's regulatory profile, so not listed: " + ", ".join(other) + ".")
     for note in notes:
