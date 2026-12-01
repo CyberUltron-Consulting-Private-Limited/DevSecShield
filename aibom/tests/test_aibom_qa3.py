@@ -1,20 +1,20 @@
-"""Pre-staging QA round 3 (local stack 3) on D5, the AI BOM: N3, N4 (engine part), N19.
+"""Pre-staging QA round 3 (local stack 3) on D5, the AI BOM: N3, N4 (engine), N19.
 
-N3: the CycloneDX file listed 108 models and the SPDX file 104 for peva3/SmarterRouter while
-the results page showed 5: every model NAME found in a catalog, a document or a test was
-emitted as a model component. One rule now: a model component is a model the code uses
-(a call site, a served_by link) or a weight file; a name only listed in a catalog / doc /
+N3: CycloneDX listed 108 models and SPDX 104 for peva3/SmarterRouter, the results
+page 5: every model NAME found in a catalog, a document or a test was emitted as a
+model component. One rule now: a model component is a model the code uses (a call
+site, a served_by link) or a weight file; a name only listed in a catalog / doc /
 test is evidence, kept as a "declared model" list in the BOM metadata (CycloneDX
-``aibom:modelMention`` properties, an SPDX Annotation), never a component. So the results
-page, the PDF, CycloneDX and SPDX count the same models.
+``aibom:modelMention`` properties, an SPDX Annotation), never a component. So the
+results page, the PDF, CycloneDX and SPDX count the same models.
 
 N4: four weight files with no declared licence scored 14 / A "Low risk" with nothing
 flagged. A weight file no model card in the repository covers now raises
-``MODEL_FILE_NO_LICENSE`` (medium, as a library that declares no licence), so it counts in
-the posture per the band table and as unlicensed, with the reason.
+``MODEL_FILE_NO_LICENSE`` (medium, as a library that declares no licence), so it
+counts in the posture per the band table and as unlicensed, with the reason.
 
-N19: "0/17 findings resolved" with no flag: each row now carries its ``flag_codes`` so the
-remediation progress counts flagged rows only.
+N19: "0/17 findings resolved" with no flag: each row now carries its ``flag_codes``,
+so the remediation progress counts flagged rows only.
 """
 
 from __future__ import annotations
@@ -39,7 +39,9 @@ _ROUTER = {
         "models:\n  - claude-3-5-sonnet\n  - gemini-2.0-flash\n  - mistral-large\n"
     ),
     "CHANGELOG.md": "Added claude-3-opus and command-r-plus to the routing table.\n",
-    "tests/test_router.py": "def test_x():\n    assert route('llama3:8b') == 'llama3:8b'\n",
+    "tests/test_router.py": (
+        "def test_x():\n    assert route('llama3:8b') == 'llama3:8b'\n"
+    ),
 }
 
 
@@ -67,12 +69,13 @@ def _props(comp: dict) -> dict[str, str]:
 
 
 def _page_models(out: dict) -> int:
-    """The results page's count (backend is_model_asset: a model row or a weight file)."""
+    """The results page's count (backend is_model_asset: a model row, a weight file)."""
     return sum(
         1
         for r in out["results"]
         if r["component_kind"] == "model"
-        or r["component_type"] in {"local_model_file", "self_hosted_model", "embedding_model"}
+        or r["component_type"]
+        in {"local_model_file", "self_hosted_model", "embedding_model"}
     )
 
 
@@ -91,7 +94,9 @@ def test_n3_cyclonedx_lists_only_models_in_use_and_weight_files(router: dict) ->
     ]
     listed = {m["name"] for m in mentions}
     assert {"claude-3-5-sonnet", "claude-3-opus", "gemini-2.0-flash"} <= listed
-    assert all(m["reference_type"] in ("catalog", "test") and m["location"] for m in mentions)
+    assert all(
+        m["reference_type"] in ("catalog", "test") and m["location"] for m in mentions
+    )
     # no dependency entry names a model that is not a component
     refs = {c["bom-ref"] for c in bom["components"]} | {
         s["bom-ref"] for s in bom.get("services") or []
@@ -145,12 +150,16 @@ def test_n4_unlicensed_weight_files_are_flagged_and_scored(router: dict) -> None
     assert scores["risk_grade"] in ("B", "C")
 
 
-def test_n4_weight_file_of_a_licensed_model_card_is_not_unlicensed(tmp_path: pathlib.Path) -> None:
+def test_n4_weight_file_of_a_licensed_model_card_is_not_unlicensed(
+    tmp_path: pathlib.Path,
+) -> None:
     repo = _write(
         tmp_path / "hf",
         {
-            "MODEL_CARD.md": "---\nname: tiny-vit\nversion: \"1.0\"\nlicense: Apache-2.0\n---\n# tiny-vit\n",
-            "config.json": '{"architectures": ["ViTForImageClassification"]}',
+            "MODEL_CARD.md": (
+                "---\nname: tiny-vit\nversion: \"1.0\"\nlicense: Apache-2.0\n---\n"
+            ),
+            "config.json": '{"architectures": ["ViTClassifier"]}',
             "model.safetensors": b"\x00" * 64,
         },
     )
@@ -165,3 +174,43 @@ def test_n19_rows_carry_their_flag_codes(router: dict) -> None:
     clean = [r for r in router["results"] if not r["flag_codes"]]
     assert len(flagged) == 2 and clean
     assert all(r["flag_codes"] == [] for r in clean)
+
+
+def _sbom(deps: list[dict]) -> dict:
+    comps = [
+        {"bom-ref": f"pkg:pypi/p{i}@1.0", "type": "library", "name": f"p{i}",
+         "version": "1.0", "purl": f"pkg:pypi/p{i}@1.0"}
+        for i in range(3)
+    ]
+    return {
+        "bomFormat": "CycloneDX", "specVersion": "1.6",
+        "metadata": {"component": {"bom-ref": "root", "name": "app"}},
+        "components": comps, "dependencies": deps,
+    }
+
+
+def test_n20_a_flat_sbom_graph_is_partial_not_a_pass() -> None:
+    """QA3 N20: every component hangs off the subject, none has relationships of its
+    own: NTIA-5 / CERT-In T5 dependencies are partial (attestable), never a pass."""
+    from aibom.sbom.compliance import run_sbom_compliance
+
+    refs = [f"pkg:pypi/p{i}@1.0" for i in range(3)]
+    flat = run_sbom_compliance(
+        [], sbom_json=_sbom([{"ref": "root", "dependsOn": refs}])
+    )
+
+    def verdict(result: dict, fw: str, rid: str) -> dict:
+        return next(r for r in result[fw]["requirements"] if r["id"] == rid)
+
+    ntia = verdict(flat, "ntia_minimum_elements", "NTIA-5")
+    assert ntia["verdict"] == "not_bom_evidenceable" and "flat" in ntia["evidence"]
+    cert = verdict(flat, "cert_in_sbom", "T5-Component-Dependencies")
+    assert cert["verdict"] == "not_bom_evidenceable" and "flat" in cert["evidence"]
+    # a real graph (p0 -> p1 -> p2) still passes
+    real = run_sbom_compliance([], sbom_json=_sbom([
+        {"ref": "root", "dependsOn": [refs[0]]},
+        {"ref": refs[0], "dependsOn": [refs[1]]},
+        {"ref": refs[1], "dependsOn": [refs[2]]},
+        {"ref": refs[2]},
+    ]))
+    assert verdict(real, "ntia_minimum_elements", "NTIA-5")["verdict"] == "pass"

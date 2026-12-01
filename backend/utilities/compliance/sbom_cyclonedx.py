@@ -14,6 +14,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from backend.utilities.compliance.sbom_identity import parse_pkg
+from backend.utilities.compliance.sbom_minimum_elements import flat_graph
 from backend.utilities.compliance import sbom_advisory, sbom_registry
 from backend.utilities.compliance.spdx_license import licence_choice, sanitize_licenses
 
@@ -692,6 +693,11 @@ def _graph_completeness(root_ref: str, refs: list[str], deps: list[dict[str, Any
     if not refs:
         return "none", []
     reached = sum(1 for r in refs if r in seen)
+    if reached == len(refs) and flat_graph(root_ref, refs, deps):
+        # every component hangs off the subject and none has relationships of its own: the transitive graph was
+        # never resolved, so the components' own dependencies are unknown (QA round 3, N20)
+        return "flat", [{"aggregate": "unknown",
+                         "dependencies": [r for r in refs if r not in {str(d.get("ref")) for d in deps}]}]
     if reached == len(refs):
         return "declared", []
     comps: list[dict[str, Any]] = [{"aggregate": "incomplete", "dependencies": [root_ref]}]
@@ -993,6 +999,10 @@ def sanitize_industry_sbom(
             out["compositions"] = compositions
         if _meta_prop(meta, "dss:dependency_graph") is None:
             meta["properties"].append({"name": "dss:dependency_graph", "value": state})
+        elif state == "flat":  # the worker's "declared" read reachability only (QA3 N20): flat is what the file holds
+            for prop in meta["properties"]:
+                if isinstance(prop, dict) and prop.get("name") == "dss:dependency_graph":
+                    prop["value"] = "flat"
     grype_rows = [r for r in findings or [] if isinstance(r, dict) and r.get("detected_by") == "grype"]
     if grype_rows or _matched_by_grype(meta_in):
         # the scan's own Grype result is the vulnerability list (also when empty): no lookup at download time, so

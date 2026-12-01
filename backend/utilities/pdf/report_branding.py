@@ -1527,6 +1527,21 @@ NOT_ASSESSED_METHOD = (
 )
 
 
+def grade_colors(grade: str, *, unverified: bool = False) -> Tuple[Any, Any]:
+    """``(background, text)`` of the headline's grade letter: green A/B, amber C, red D/F, grey without a grade ("—":
+    an incomplete or unscored scan or run, never the green of a good grade; review 6112258694 of #505). A grade that
+    is only the worst case of unverified findings is amber, never the red of a confirmed Critical (QA round 3, N5)."""
+    if unverified and grade not in ("A", "—"):
+        return PILL_MEDIUM_BG, PILL_MEDIUM_FG
+    if grade in ("D", "F"):
+        return PILL_CRITICAL_BG, PILL_CRITICAL_FG
+    if grade == "C":
+        return PILL_MEDIUM_BG, PILL_MEDIUM_FG
+    if grade not in ("A", "B"):
+        return colors.HexColor("#F4F4F5"), colors.HexColor("#71717A")
+    return colors.HexColor("#ECFDF5"), colors.HexColor("#047857")
+
+
 def build_kpi_grid(
     *,
     total_issues: int,
@@ -1540,9 +1555,12 @@ def build_kpi_grid(
     risk_band: Optional[str] = None,
     time_hint: str = "Completed successfully",
     risk_not_assessed: Optional[str] = None,
+    risk_unverified: bool = False,
 ) -> Table:
     """``risk_not_assessed``: the reason a CBOM has no risk score (nothing was inventoried to judge): the card prints
-    "Not assessed" and the reason, with no grade letter and no band word (review 6108374811 of #505)."""
+    "Not assessed" and the reason, with no grade letter and no band word (review 6108374811 of #505).
+    ``risk_unverified``: the score is the worst case of unverified findings only (an SBOM's guessed-version matches):
+    the grade letter is amber, never the red of a confirmed Critical (QA round 3, N5)."""
     gap = 6
     # Risk + 4 metrics — compress slightly when risk present
     if risk_score is not None or risk_not_assessed is not None:
@@ -1551,16 +1569,7 @@ def build_kpi_grid(
         card_widths = [(CONTENT_WIDTH - 4 * gap) * (r / total_ratio) for r in widths_ratio]
         risk_inner_bits: List[Any] = []
         grade = risk_grade or "—"
-        grade_bg = colors.HexColor("#ECFDF5")
-        grade_fg = colors.HexColor("#047857")
-        if grade in ("D", "F"):
-            grade_bg, grade_fg = PILL_CRITICAL_BG, PILL_CRITICAL_FG
-        elif grade == "C":
-            grade_bg, grade_fg = PILL_MEDIUM_BG, PILL_MEDIUM_FG
-        elif grade not in ("A", "B"):
-            # no grade ("—": an incomplete or unscored scan or run): neutral grey, never the green of a good grade
-            # (review 6112258694 of #505)
-            grade_bg, grade_fg = colors.HexColor("#F4F4F5"), colors.HexColor("#71717A")
+        grade_bg, grade_fg = grade_colors(grade, unverified=risk_unverified)
         grade_cell = Table(
             [[Paragraph(escape_html(grade), ParagraphStyle("Grade", fontName="Helvetica-Bold", fontSize=16, textColor=grade_fg, alignment=TA_CENTER, leading=18))]],
             colWidths=[28],
@@ -1710,6 +1719,21 @@ POSTURE_METHOD = (
     "0 to 100 = 4 x (10 per Critical + 5 per High + 2 per Medium + 1 per Low), at most 100, set by the worst "
     "severity found: any Critical scores at least 70 (F), any High at least 50 and at most 69 (D), any Medium at "
     "least 15 and at most 49 (B, C), Low only at most 14 (A). Grades: A under 15, B 15-29, C 30-49, D 50-69, F 70 or more."
+)
+
+
+def unverified_headline(grade: Any) -> str:
+    """The words of a score that is only the worst case of unverified findings: "Unverified · worst case F" (QA round
+    3, N5), the results page's words (frontend riskCellText), never "Critical risk"."""
+    return f"Unverified · worst case {grade}"
+
+
+# what "unverified" means, printed after the SBOM PDF's method (QA round 3, N5)
+SBOM_UNVERIFIED_METHOD = (
+    "Unverified: a vulnerability matched on a version guessed from a manifest range (for example >=1.2 with no lock "
+    "file) is listed but not counted, because the installed version may not be affected. When such matches are the "
+    "only vulnerabilities, the score is their worst case, shown as \"Unverified · worst case\" with its grade, not a "
+    "confirmed grade; pin exact versions (a lock file) to confirm or clear them."
 )
 
 
@@ -2121,6 +2145,7 @@ def append_executive_summary(
     not_assessed: Optional[str] = None,
     not_assessed_method: Optional[str] = None,
     risk_note: Optional[str] = None,
+    risk_unverified: bool = False,
 ) -> None:
     """``unverified``: findings listed in the catalogue but left out of the counts and the grade (an SBOM match on
     a version read from a manifest range); the headline says how many, so it agrees with the catalogue.
@@ -2208,6 +2233,7 @@ def append_executive_summary(
             risk_band=risk_band,
             time_hint=scan_time_hint,
             risk_not_assessed=not_assessed,
+            risk_unverified=risk_unverified,
         )
     )
     story.append(Spacer(1, 0.06 * inch))

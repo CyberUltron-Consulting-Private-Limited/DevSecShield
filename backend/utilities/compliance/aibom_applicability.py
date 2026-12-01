@@ -133,11 +133,46 @@ def filter_controls(controls: Any, compliance: Any, view: Mapping[str, Any] | No
     return {name: count for name, count in controls.items() if name not in names}
 
 
+READINESS_BASIS = "AI BOM regulatory checks: pass / (pass + fail) over the frameworks that bind the team"
+
+
+def readiness(compliance: Any, team: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Governance readiness of one AI BOM: the regulatory checks the PDF prints, summed over the frameworks that bind
+    the team (``split``): ``{"score": % or None, "pass", "fail", "needs_evidence", "frameworks"}``. ``pass`` counts
+    pass and pass with evidence, the PDF's Pass column; the score is None when nothing was decided (no pass, no fail).
+    The ONE basis of the results card, the team dashboard and the PDF (QA round 3, N4: the card printed 35.3% from
+    "assets with a licence and a card" in green beside the PDF's 0% pass, 26 fails)."""
+    binding, _ = split(compliance if isinstance(compliance, Mapping) else {}, team)
+    passed = sum(int(fw.get("pass") or 0) + int(fw.get("pass_with_evidence") or 0) for fw in binding.values())
+    failed = sum(int(fw.get("fail") or 0) for fw in binding.values())
+    needs = sum(int(fw.get("not_bom_evidenceable") or 0) for fw in binding.values())
+    decided = passed + failed
+    return {"score": round(passed / decided * 100, 1) if decided else None, "pass": passed, "fail": failed,
+            "needs_evidence": needs, "frameworks": [LABELS.get(k, k) for k in binding]}
+
+
+def add_readiness(total: Mapping[str, Any] | None, one: Mapping[str, Any]) -> dict[str, Any]:
+    """Two readiness counts added (the team dashboard sums its scans), the score recomputed from the sums."""
+    total = dict(total or {"pass": 0, "fail": 0, "needs_evidence": 0, "frameworks": []})
+    out = {k: int(total.get(k) or 0) + int(one.get(k) or 0) for k in ("pass", "fail", "needs_evidence")}
+    decided = out["pass"] + out["fail"]
+    frameworks = list(dict.fromkeys([*(total.get("frameworks") or []), *(one.get("frameworks") or [])]))
+    return {"score": round(out["pass"] / decided * 100, 1) if decided else None, **out, "frameworks": frameworks}
+
+
+def readiness_fields(compliance: Any, team: Mapping[str, Any] | None) -> dict[str, Any]:
+    """What a card spreads: ``governance_readiness_score`` (the % or None) and ``governance_readiness`` (the counts and
+    the basis, for the card's hint)."""
+    r = readiness(compliance, team)
+    return {"governance_readiness_score": r["score"], "governance_readiness": {**r, "basis": READINESS_BASIS}}
+
+
 def is_healthcare_team(team: Mapping[str, Any] | None) -> bool:
     """Whether healthcare wording may apply to the team at all (an "other" entity); a regulated financial entity
     never gets it."""
     return team is not None and regulated_entity.normalise(team.get("entity")) == "other"
 
 
-__all__ = ["HEALTHCARE", "LABELS", "PROFILE_KEY", "UNDECLARED", "binds", "filter_controls", "is_healthcare_team", "pack_document",
+__all__ = ["HEALTHCARE", "LABELS", "PROFILE_KEY", "READINESS_BASIS", "UNDECLARED", "add_readiness", "binds", "filter_controls",
+           "is_healthcare_team", "pack_document", "readiness", "readiness_fields",
            "page_view", "profile_sentence", "split"]

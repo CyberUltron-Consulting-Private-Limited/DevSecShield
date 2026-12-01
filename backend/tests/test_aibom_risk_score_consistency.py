@@ -159,7 +159,7 @@ def test_pdf_lists_the_sow_aibom_checks_with_every_requirement(tmp_path):
     # out-of-scope healthcare frameworks are not listed (not in the summary tables either)
     assert "FDA Section 524B" not in text and "fda_524b" not in text and "hipaa" not in text
     # what the AI BOM left out is said, not silently dropped
-    assert "Models in use" in text and "catalogs (not counted)" in text
+    assert "Models " in text and "catalogs (not counted)" in text
 
 
 def test_healthcare_framework_in_scope_is_listed(tmp_path):

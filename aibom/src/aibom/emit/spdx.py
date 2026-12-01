@@ -456,7 +456,7 @@ def emit_spdx(result: ScanResult) -> dict[str, Any]:
 
 
 def _mentions_statement(mentions: list[dict[str, str]]) -> str:
-    """The declared-model list as one sentence per kind (QA3 N3): names and files only."""
+    """The declared-model list, one sentence per kind (QA3 N3): names and files."""
     parts = []
     for rtype, head in (
         ("catalog", "Model names listed in a catalog, document or example file"),

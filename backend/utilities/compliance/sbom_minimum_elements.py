@@ -54,6 +54,23 @@ def _reachable(bom: dict[str, Any]) -> set[str]:
     return seen
 
 
+def flat_graph(root: str, refs: list[str], deps: list[dict[str, Any]]) -> bool:
+    """A flat dependency graph (QA round 3, N20): more than one component, every edge from the subject, and no
+    component with dependencies of its own. Every component is "reachable", yet the transitive relationships were
+    never resolved (requirements.txt without a lock file): partial evidence of NTIA's dependency relationship, never
+    a pass. A component with an entry of its own, even an empty one (CycloneDX: a component known to have no
+    dependencies), does not make a graph flat; only components without one do."""
+    if len(refs) < 2 or not root:
+        return False
+    if not any(isinstance(d, dict) and str(d.get("ref") or "") == root and d.get("dependsOn") for d in deps):
+        return False  # no edge at all is no graph (missing), not a flat one
+    own = [d for d in deps if isinstance(d, dict) and str(d.get("ref") or "") not in ("", root)]
+    if any(d.get("dependsOn") for d in own):
+        return False
+    known_leaves = {str(d.get("ref")) for d in own}
+    return any(r not in known_leaves for r in refs)
+
+
 # (element, NTIA element, CERT-In Table 5 field, required: False = "when known" (hashes), per-component test)
 _COMPONENT_ELEMENTS: list[tuple[str, str, str, bool, Callable[[dict[str, Any]], bool]]] = [
     ("Supplier name", "NTIA-1", "T5-Component-Supplier", True, _supplier),
@@ -81,8 +98,15 @@ def minimum_elements(bom: dict[str, Any] | None) -> dict[str, Any]:
     for element, ntia, cert_in, _required, test in _COMPONENT_ELEMENTS:
         add(element, ntia, cert_in, sum(1 for c in comps if test(c)), total)
     reach = _reachable(bom)
-    add("Dependency relationship (reachable from the subject)", "NTIA-5", "T5-Component-Dependencies",
-        sum(1 for c in comps if str(c.get("bom-ref") or "") in reach), total)
+    root = str(((bom.get("metadata") or {}).get("component") or {}).get("bom-ref") or "")
+    deps = [d for d in bom.get("dependencies") or [] if isinstance(d, dict)]
+    flat = flat_graph(root, [str(c.get("bom-ref") or "") for c in comps], deps)
+    add("Dependency relationship (reachable from the subject)" + (
+        "; flat: direct only, transitive relationships not resolved" if flat else ""),
+        "NTIA-5", "T5-Component-Dependencies", sum(1 for c in comps if str(c.get("bom-ref") or "") in reach), total)
+    if flat and rows[-1]["status"] == "pass":  # every component hangs off the subject: partial, never a pass (N20)
+        rows[-1]["status"] = "partial"
+        rows[-1]["flat"] = True
     meta = bom.get("metadata") if isinstance(bom.get("metadata"), dict) else {}
     authors = [a for a in meta.get("authors") or [] if isinstance(a, dict) and str(a.get("name") or "").strip()]
     add("Author of SBOM data", "NTIA-6", "T5-Author-of-SBOM-Data", 1 if authors else 0, 1)
@@ -101,4 +125,4 @@ def minimum_elements(bom: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-__all__ = ["minimum_elements"]
+__all__ = ["flat_graph", "minimum_elements"]

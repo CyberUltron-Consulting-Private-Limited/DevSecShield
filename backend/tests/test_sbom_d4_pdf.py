@@ -65,8 +65,8 @@ def test_minimum_elements_are_counted_from_the_document():
     assert (rows["NTIA-8|T5-Checksums-or-Hashes"]["present"], rows["NTIA-8|T5-Checksums-or-Hashes"]["status"]) \
         == (1, "partial")
     assert rows["NTIA-6|T5-Author-of-SBOM-Data"]["status"] == "pass"
-    flat = dict(SBOM, dependencies=[])
-    assert {r["ntia"]: r for r in minimum_elements(flat)["rows"]}["NTIA-5"]["status"] == "missing"
+    no_graph = dict(SBOM, dependencies=[])
+    assert {r["ntia"]: r for r in minimum_elements(no_graph)["rows"]}["NTIA-5"]["status"] == "missing"
 
 
 def test_pdf_shows_minimum_elements_and_framework_results(tmp_path):

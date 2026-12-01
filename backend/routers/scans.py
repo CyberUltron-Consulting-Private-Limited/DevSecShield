@@ -138,6 +138,10 @@ async def list_scans(
                                                             datetime.now(timezone.utc).replace(tzinfo=None))
                 except Exception as exc:  # noqa: BLE001  # the block then says the register was not loaded; the cards stand
                     console.print(f"CBOM register summary not read: {exc.__class__.__name__}", style="bold red")
+            if type == "ai_bom":  # governance readiness over the frameworks that bind the team, as its PDFs (QA3 N4)
+                from backend.utilities.cbom_sources.regulated_entity import declared_team_profile
+
+                extra = {"aibom_profile": declared_team_profile(session, team_id)}
             dashboard_data = generate_dashboard_data_for_scan_list(scans=scans,scan_type=type, sources=sources, **extra)  # ✅ done for sast , iac , sbom_sca , mcp , llm
             body = {
                 "scans_list_data": scans_list_data,
@@ -443,6 +447,12 @@ async def get_scan(
             dashboard_data = {**dashboard_data, "compliance_controls": filter_controls(
                 dashboard_data.get("compliance_controls"), scan_metadata.get("ai_bom_compliance"),
                 scan_metadata.get("ai_bom_applicability"))}
+            # governance readiness over the frameworks that bind the team: the number the PDF prints (QA3 N4)
+            if isinstance(dashboard_data.get("card_data"), dict) and isinstance(SCAN_DATA, dict):
+                from backend.utilities.compliance.aibom_applicability import readiness_fields
+
+                dashboard_data["card_data"] = {**dashboard_data["card_data"], **readiness_fields(
+                    SCAN_DATA.get("ai_bom_compliance"), AIBOM_PROFILE)}
 
         findings_list = get_findings_for_scan_type(scan_type=type, scan_id=scan_id) # ✅ done for iac , sbom_sca , mcp , llm , sast 
 

@@ -66,7 +66,7 @@ def test_aibom_pdf_builds_for_many_sub_projects(tmp_path, n):
     text = _text(out)
     rows = dict(_bom_scope_rows(aibom_payload(n)))
     # Rule P: the numbers printed are the numbers the BOM states, unchanged by the split
-    assert f"Models in use {n} (0 identified, {n} not identified)" in text
+    assert f"Models {n} ({n} in use (0 identified, {n} not identified))" in text
     assert rows["Model calls whose model is not identified (library default or configuration)"].startswith(
         f"{2 * n} (langchain")
     # every model call the BOM names is listed, one per row; the calls it only counted are counted

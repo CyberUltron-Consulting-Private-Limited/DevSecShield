@@ -99,7 +99,7 @@ _CODE_RISK = {
     "FRAMEWORK_NO_LICENSE": "license_compliance_gap",  # library declaring no licence
     "FRAMEWORK_LICENSE_UNKNOWN": "license_compliance_gap",  # not resolved offline
     "MODEL_LICENSE_UNKNOWN": "license_compliance_gap",  # model with no known license
-    "MODEL_FILE_NO_LICENSE": "license_compliance_gap",  # weight file, no licence (QA3 N4)
+    "MODEL_FILE_NO_LICENSE": "license_compliance_gap",  # weights, no licence (QA3 N4)
     "HARDCODED_SECRET": "model_theft_exposure",  # leaked credential -> model access
     "DATASET_NO_DEIDENT": "data_privacy_training_config",
     "MODEL_PHI_AT_INFERENCE": "data_privacy_training_config",
@@ -121,8 +121,9 @@ _CODE_FIX = {
     "minimize PHI sent at inference.",
     "MODEL_EU_AI_ACT_HIGH_RISK": "Complete the EU AI Act Annex IV technical "
     "documentation for this high-risk model.",
-    "MODEL_FILE_NO_LICENSE": "Record the licence of these weights (a model card with a "
-    "licence, or a LICENSE file next to them), or remove weights whose terms are unknown.",
+    "MODEL_FILE_NO_LICENSE": "Record the licence of these weights (a model card with "
+    "a licence, or a LICENSE file next to them), or remove weights whose terms are "
+    "unknown.",
     "UNSANCTIONED_COMPONENT": "Review this component against the AI allowlist; "
     "sanction it or remove it from the deployment.",
 }
@@ -475,7 +476,7 @@ def _finding_license(comp: AIComponent, result: ScanResult | None = None) -> str
 
 
 def _weight_file_licence(comp: AIComponent, result: ScanResult | None) -> str | None:
-    """The licence of the models that depend on this weight file, when they share one."""
+    """The licence of the models depending on this weight file, when they share one."""
     if result is None:
         return None
     licences = {
@@ -651,7 +652,9 @@ def _graph(result: ScanResult) -> dict[str, list[dict[str, str]]]:
         }
         for c in result.bom_components()  # no model mention is a node (QA3 N3)
     ]
-    edges = [{"source": e.src, "target": e.dst, "rel": e.rel} for e in result.bom_edges()]
+    edges = [
+        {"source": e.src, "target": e.dst, "rel": e.rel} for e in result.bom_edges()
+    ]
     nodes.sort(key=lambda n: n["id"])
     edges.sort(key=lambda e: (e["source"], e["rel"], e["target"]))
     return {"nodes": nodes, "edges": edges}
