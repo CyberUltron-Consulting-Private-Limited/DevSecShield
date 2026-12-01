@@ -70,6 +70,9 @@ RUN_NO_SCORE_SENTENCE = {
     "incomplete": "Not every source was read in full, so no score or grade is given for this run.",
     "not_scored": "The run did not finish, so no score or grade is given.",
 }
+# a queued or running run has not finished YET (review 6127363316 of #516, n2)
+RUN_ACTIVE_SENTENCE = "The run has not finished, so no score or grade is given."
+RUN_ACTIVE_STATUSES = frozenset({"queued", "running"})
 
 
 def _no_score_note(status: Any) -> str | None:
@@ -77,6 +80,8 @@ def _no_score_note(status: Any) -> str | None:
     from backend.utilities.cbom_sources.cbom_metrics import run_risk_gate  # noqa: PLC0415
 
     gate = run_risk_gate(status)
+    if gate == "not_scored" and str(status or "") in RUN_ACTIVE_STATUSES:
+        return RUN_ACTIVE_SENTENCE
     return None if gate is None else RUN_NO_SCORE_SENTENCE[gate]
 
 

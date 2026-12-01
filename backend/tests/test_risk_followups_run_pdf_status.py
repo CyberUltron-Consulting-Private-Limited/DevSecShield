@@ -153,3 +153,19 @@ def test_the_headline_words_fit_the_kpi_row():
     from backend.utilities.pdf.cbom_run_pdf import RUN_HEADLINE_WORDS
 
     assert all(len(words) <= 26 for words in RUN_HEADLINE_WORDS.values()), RUN_HEADLINE_WORDS
+
+
+# --------------------------------------------------------------------------- review 6127363316 of #516, n2
+
+@pytest.mark.parametrize(("status", "sentence"), [
+    ("queued", "The run has not finished, so no score or grade is given."),
+    ("running", "The run has not finished, so no score or grade is given."),
+    ("failed", "The run did not finish, so no score or grade is given."),
+    ("cancelled", "The run did not finish, so no score or grade is given."),
+    ("partial", "Not every source was read in full, so no score or grade is given for this run."),
+])
+def test_the_no_score_sentence_fits_the_runs_state(status, sentence):
+    """A queued or running run "has not finished" yet; only a failed or cancelled one "did not finish"."""
+    severity, assets = CASES["1-critical"]
+    page = _page_one(status, severity, assets)
+    assert sentence in page, page
