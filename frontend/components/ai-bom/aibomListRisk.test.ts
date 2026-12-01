@@ -41,3 +41,15 @@ test("the list page no longer renders or filters by average_risk_score", () => {
   assert.match(src, /riskCellText\(card\)/);
   assert.match(src, /postureSortValue\(a\)/);
 });
+
+// review 6127363316 of #516 (n1): the table cell said "Not assessed" with no reason; its tooltip now carries the
+// reason the row sends (`risk_not_assessed_reason`), as the tile's line under its number does
+test("the risk cell's tooltip gives the not-assessed reason", async () => {
+  const { riskCellHint } = await import("../../utils/riskPosture");
+  const row = { risk_posture: null, risk_posture_status: "not_assessed",
+                risk_not_assessed_reason: "The scan found no AI component to judge." };
+  assert.equal(riskCellText(row), "Not assessed");
+  assert.equal(riskCellHint(row), "The scan found no AI component to judge");
+  const src = fs.readFileSync(PAGE, "utf8");
+  assert.match(src, /title=\{riskCellHint\(conversation\) \?\? undefined\}>\s*\{riskCellText\(conversation\)\}/);
+});

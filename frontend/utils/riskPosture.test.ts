@@ -204,7 +204,8 @@ test("the SBOM, DAST, SAST and LLM list pages filter, sort, show and tile the on
     const src = read(`frontend/app/[team_id]/${page}/page.tsx`);
     assert.match(src, /from "@\/utils\/riskPosture"/, `${page}: imports the shared util`);
     assert.match(src, /matchesRiskTier\(/, `${page}: filters on the grade bands`);
-    assert.match(src, /postureScore\(/, `${page}: sorts on the 0-100 score`);
+    // the tiles tone by toneScore since review 6127363316 m4; the sort reads the score through these helpers
+    assert.match(src, /(?:postureScore|triageScore|postureSortValue)\(/, `${page}: sorts on the 0-100 score`);
     assert.match(src, /riskCellText\(/, `${page}: the table cell and tile say "56 · D" (or "incomplete")`);
     for (const tier of Object.keys(RISK_TIER_LABELS)) {
       assert.ok(src.includes(`{RISK_TIER_LABELS.${tier}}`), `${page}: the ${tier} filter item reads the shared label`);

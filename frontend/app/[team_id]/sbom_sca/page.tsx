@@ -30,7 +30,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
-import { RISK_TIER_LABELS, matchesRiskTier, postureScore, postureSortValue, riskCellHint, riskCellNote, riskCellText, riskScopeNames, riskScopeText, riskTone, triageScore } from "@/utils/riskPosture";
+import { RISK_TIER_LABELS, matchesRiskTier, postureSortValue, riskCellHint, riskCellNote, riskCellText, riskScopeNames, riskScopeText, riskTone, toneScore, triageScore } from "@/utils/riskPosture";
 import { Plus, MoreVertical, Pencil, Trash2, RefreshCcw, Loader2, Eye, Clock, CheckCircle, CalendarPlus, CalendarCheck, Search, X, GitBranch, FileArchive, MinusCircle, Shield, AlertTriangle, Activity, BookOpen, Crosshair, ChevronDown, ArrowUpDown, Check, Filter, DollarSign, TrendingUp, TrendingDown } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { singleFlight } from "@/utils/single_flight";
@@ -279,8 +279,8 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
         <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
           <CardContent className="p-0">
             <div className="flex flex-col items-start gap-2">
-              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(postureScore(card)).box}`}>
-                <Activity className={`h-4 w-4 ${riskTone(postureScore(card)).icon}`} />
+              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(toneScore(card)).box}`}>
+                <Activity className={`h-4 w-4 ${riskTone(toneScore(card)).icon}`} />
               </div>
               <div>
                 {/* the one risk score (0-100, grade, words) over the known vulnerabilities, as the rows and the PDF */}

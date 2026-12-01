@@ -76,7 +76,7 @@ import {
 } from "@/components/ui/chart";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, XAxis, YAxis } from "recharts";
 import { RESULTS_HEADER } from "@/components/resultsHeaderLayout";
-import { postureScore, riskCellHint, riskCellText, riskTone } from "@/utils/riskPosture";
+import { riskCellHint, riskCellText, riskTone, toneScore } from "@/utils/riskPosture";
 
 // ----- Agent format -----
 export interface MCPVulnerabilityAgent {
@@ -333,8 +333,8 @@ function MCPDashboardCharts({ dashboard }: { dashboard: MCPDashboardData }) {
           <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
             <CardContent className="p-0">
               <div className="flex flex-col items-start gap-2">
-                <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(postureScore(cardData)).box}`}>
-                  <Gauge className={`h-4 w-4 ${riskTone(postureScore(cardData)).icon}`} />
+                <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(toneScore(cardData)).box}`}>
+                  <Gauge className={`h-4 w-4 ${riskTone(toneScore(cardData)).icon}`} />
                 </div>
                 <div>
                   {/* the scan's one risk score (0-100, grade, words), as its list row and its PDF; overall_risk_score
