@@ -769,7 +769,13 @@ def _removed_condition(team_id: int) -> Any:
 
     eo = CbomEstateObservation.__table__
     own = sa.and_(eo.c.team_id == _RT.c.team_id, eo.c.asset_key == _RT.c.item_key)
-    deleted = sa.and_(eo.c.presence == "not_read", eo.c.presence_reason == SOURCE_DELETED)
+    # pre-staging QA 3 Q1-01: the estate marks a deleted source's observations only when the team's NEXT run is
+    # recorded (``estate.record_run``), so until then they read "present" and the asset stayed in D12's total, while
+    # D1 and D14 already left it out. A source that no longer exists is deleted now: its observations count as such.
+    live = sa.select(CbomCollectionSource.source_uid).where(CbomCollectionSource.team_id == team_id,
+                                                            CbomCollectionSource.source_uid.is_not(None))  # type: ignore[union-attr]
+    deleted = sa.or_(sa.and_(eo.c.presence == "not_read", sa.func.coalesce(eo.c.presence_reason, "") == SOURCE_DELETED),
+                     sa.and_(eo.c.presence != "removed", eo.c.source_ref.not_in(live)))
     return sa.and_(_RT.c.team_id == team_id, _RT.c.presence != "removed",
                    sa.exists(sa.select(eo.c.id).where(own, deleted)),
                    ~sa.exists(sa.select(eo.c.id).where(own, eo.c.presence != "removed", ~deleted)))

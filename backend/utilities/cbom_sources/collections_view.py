@@ -836,10 +836,27 @@ def dedup_counts(rows: Iterable[SourcesRow], resolution: Resolution) -> dict[str
             out["cross_source"] += 1
     # only rows that can link to another source's (certificates, endpoints, cloud resources) can repeat an estate
     # asset; every other row is its own asset by construction (``estate._linkless``), so it is not correlated
-    linkable = [r for r in kept if r.node_type in AK.CERT_TYPES or r.node_type in AK.ENDPOINT_TYPES
+    def linkable(r: SourcesRow) -> bool:
+        return (r.node_type in AK.CERT_TYPES or r.node_type in AK.ENDPOINT_TYPES
                 or r.row.get("algorithm_type") == "certificate"
-                or AK._maybe_cloud((r.facts or {}).get("identity")) or AK._maybe_cloud(r.row.get("location"))]
-    out["estate_repeats"] = len(linkable) - AK.distinct_assets(linkable) if linkable else 0
+                or AK._maybe_cloud((r.facts or {}).get("identity")) or AK._maybe_cloud(r.row.get("location")))
+
+    # pre-staging QA 3 A-09: the estate keys EVERY current row (not only the observation the view kept), so the view's
+    # fold and the estate's can differ both ways. ``estate_repeats``: kept rows the estate counts as one asset with
+    # another kept row (two settings of one RDS instance). ``estate_splits``: assets the estate keeps apart where the
+    # view counted one observation (a certificate two AWS roles read that the estate cannot correlate: one register row
+    # per source), plus the estate assets of rows the view dropped for a code-scan row. Each counted from the keys.
+    current = [r for r in rows if not is_deleted_source(r.collection) and linkable(r)]
+    keys = AK.correlate(current) if current else []
+    groups: dict[str, set[Any]] = {}
+    for r, k in zip(current, keys):
+        groups.setdefault(r.identity, set()).add(k if isinstance(k, str) else ("nc", r.collection.source_ref,
+                                                                               r.asset_key))
+    held = [groups.get(r.identity, set()) for r in kept if linkable(r)]
+    union: set[Any] = set().union(*held) if held else set()
+    every: set[Any] = set().union(*groups.values()) if groups else set()
+    out["estate_repeats"] = sum(len(g) for g in held) - len(union)
+    out["estate_splits"] = sum(max(len(g) - 1, 0) for g in held) + len(every - union)
     return out
 
 

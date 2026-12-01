@@ -50,6 +50,7 @@ class Population:
     cross_source: int = 0  # an asset (certificate, endpoint, cloud resource) another source also read, counted once
     to_code: int = 0  # a certificate a code scan saw as late or later, counted from the code scan
     estate_repeats: int = 0  # current Sources occurrences of one estate asset beyond the first
+    estate_splits: int = 0  # register assets the view counted as one observation (kept apart by the estate)
     removed_collections: int = 0  # deleted sources' last collections: outside every total
     removed_assets: int = 0
     removed_counted: int = 0  # of those, occurrences the view still counts (0 once the roll-up drops them, #497)
@@ -104,6 +105,7 @@ def from_view(view: Any) -> Population:
         same_source_places=int(cross.get("same_source_places", 0) or 0),
         cross_source=int(cross.get("cross_source", 0) or 0), to_code=int(cross.get("to_code", 0) or 0),
         estate_repeats=int(cross.get("estate_repeats", 0) or 0),
+        estate_splits=int(cross.get("estate_splits", 0) or 0),
         removed_collections=len(removed), removed_assets=sum(int(getattr(c, "asset_count", 0) or 0) for c in removed),
         removed_counted=removed_counted,
         register=summary if isinstance(summary, Mapping) and isinstance(summary.get("total"), int) else None,
@@ -197,7 +199,7 @@ def steps(pop: Population) -> list[dict[str, Any]]:
     else:
         r = register_numbers(pop.register)
         expected = (pop.occurrences - pop.code_occurrences - pop.removed_counted - pop.estate_repeats
-                    + r["not_present"] + r["present_removed"])
+                    + pop.estate_splits + r["not_present"] + r["present_removed"])
         text = (f"Distinct register assets: {pop.occurrences} occurrences minus "
                 f"{_n(pop.code_occurrences, 'code-scan occurrence')} (the register holds collected assets only)")
         if pop.removed_counted:
@@ -205,6 +207,10 @@ def steps(pop: Population) -> list[dict[str, Any]]:
         if pop.estate_repeats:
             text += (f" minus {_n(pop.estate_repeats, 'CBOM Sources occurrence')} of an estate asset already counted "
                      "(one asset, such as an endpoint, read by several sources)")
+        if pop.estate_splits:
+            # pre-staging QA 3 A-09: the other direction, counted from the estate's own keys (``dedup_counts``)
+            text += (f" plus {_n(pop.estate_splits, 'register asset')} the register keeps apart where the view counts "
+                     "one observation (a certificate it cannot correlate across sources: one row per source)")
         if r["not_present"]:
             text += (f" plus {_n(r['not_present'], 'register asset')} no latest collection holds (not read or "
                      "removed, kept with their last grade)")
