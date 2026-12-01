@@ -1330,7 +1330,14 @@ def height_bound(flowable: Any, width: float, *, exact: bool = True) -> Optional
     Paragraphs, Spacers, Preformatted text and Tables of fixed column widths made of them; None for anything else, or
     when a part has no bound (the caller then wraps it, as before)."""
     if type(flowable) is Paragraph:  # not XPreformatted (its own line rules)
-        return _paragraph_height_bound(flowable, width, exact)
+        # kept on the paragraph per width: a card's cells were bounded at the same widths by bound_row_heights
+        key = (width, exact)
+        cached = flowable.__dict__.get("_zs_height_bound")
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        bound = _paragraph_height_bound(flowable, width, exact)
+        flowable._zs_height_bound = (key, bound)
+        return bound
     if isinstance(flowable, Spacer):
         return float(flowable.height)
     if isinstance(flowable, Preformatted):
