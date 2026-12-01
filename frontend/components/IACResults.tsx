@@ -67,7 +67,7 @@ import { useExportPdf } from "@/components/reports/ExportPdfDialog";
 import TicketingIntegrationsSettings from "@/components/ticketing-integrations-settings";
 import FindingSelectionMenu from "@/components/finding-selection-menu";
 import { RESULTS_HEADER } from "@/components/resultsHeaderLayout";
-import { riskCellHint, riskCellText, riskTone, postureScore } from "@/utils/riskPosture";
+import { riskCellHint, riskCellText, riskTone, toneScore } from "@/utils/riskPosture";
 
 // IAC agent output format (from worker_iac_agent_results_testing.json): flat array of vulnerabilities
 type OwaspOrComplianceItem = Record<string, string>;
@@ -695,8 +695,8 @@ function IACResultsAgentView({
           <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3 min-w-0 overflow-hidden" data-testid="iac-res-risk-score">
             <CardContent className="p-0 min-w-0 overflow-hidden">
               <div className="flex flex-col items-start gap-2 min-w-0 overflow-hidden">
-                <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(postureScore(dashboard as IACScanDashboardData)).box}`}>
-                  <Shield className={`h-4 w-4 ${riskTone(postureScore(dashboard as IACScanDashboardData)).icon}`} />
+                <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(toneScore(dashboard as IACScanDashboardData)).box}`}>
+                  <Shield className={`h-4 w-4 ${riskTone(toneScore(dashboard as IACScanDashboardData)).icon}`} />
                 </div>
                 <div className="min-w-0 overflow-hidden">
                   <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Risk score</p>

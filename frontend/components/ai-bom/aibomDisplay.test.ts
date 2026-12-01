@@ -4,6 +4,8 @@
  * Run: npx --yes tsx components/ai-bom/aibomDisplay.test.ts
  */
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import {
   applicabilityNote,
   bindingCompliance,
@@ -13,6 +15,7 @@ import {
   unnamedModelHint,
   completenessNotice,
   bandChip,
+  bandChipGrey,
   cardRiskText,
   headlineScoreText,
   scannersNotFinished,
@@ -154,5 +157,20 @@ assert.equal(mixed.more, 0);
 assert.equal(candidateList(undefined), null);
 assert.equal(candidateList([]), null);
 assert.equal(candidateList([{ name: "x" } as unknown as { name: string; provider: string }])?.shown[0], "x (unknown)");
+
+// review 6127363316 of #516 (n3): a failed scan's "Risk by Component" chip ("—", no band) was blue, the Low tone;
+// with no band word (failed, not assessed, withheld) the chip is neutral grey, a band keeps its colour
+assert.equal(bandChipGrey({}), true);
+assert.equal(bandChipGrey({ risk_band: undefined }), true);
+assert.equal(bandChipGrey({ risk_band: "not_assessed" }), true);
+assert.equal(bandChipGrey({ risk_band: "withheld" }), true);
+assert.equal(bandChipGrey({ risk_band: "low", completeness: "partial" }), true);
+assert.equal(bandChipGrey({ risk_band: "low" }), false);
+assert.equal(bandChipGrey({ risk_band: "critical" }), false);
+{
+  const viz = fs.readFileSync(path.join(__dirname, "AiBomVisualizations.tsx"), "utf8");
+  assert.match(viz, /background: bandChipGrey\(scores\) \? "#71717a" : bandColor\(band\)/,
+               "the Risk by Component chip is not grey without a band");
+}
 
 console.log("aibomDisplay tests passed");

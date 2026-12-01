@@ -165,6 +165,13 @@ export function bandChip(scores: { risk_band?: string; completeness?: string } |
   return { label: scores?.risk_band ? scores.risk_band.toUpperCase() : "—", withheld: false };
 }
 
+/** Whether the band chip is neutral grey: no band word to colour (a failed scan's "—", "NOT ASSESSED") or a
+ * withheld grade; a band keeps its colour (review 6127363316 of #516, n3: the "—" chip was the Low blue). */
+export function bandChipGrey(scores: { risk_band?: string; completeness?: string } | null | undefined): boolean {
+  const chip = bandChip(scores);
+  return chip.withheld || !scores?.risk_band || scores.risk_band === "not_assessed";
+}
+
 /** "Risk by Component"'s number: "42/100"; "—" when the backend sends none (a scan that did not succeed, m2 of
  * review 6114092591) or there is nothing to judge, never a "0/100" read from a missing value. */
 export function headlineScoreText(

@@ -30,7 +30,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
-import { postureScore, riskCellHint, riskCellText, riskScopeNames, riskScopeText, riskTone } from "@/utils/riskPosture";
+import { riskCellHint, riskCellText, riskScopeNames, riskScopeText, riskTone, toneScore } from "@/utils/riskPosture";
 import { Plus, MoreVertical, Pencil, Trash2, RefreshCcw, Loader2, Eye, Clock, Play, CheckCircle, XCircle, Search, X, Shield, Activity, AlertTriangle, ChevronDown, ArrowUpDown, Check, CalendarPlus, CalendarCheck } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { singleFlight } from "@/utils/single_flight";
@@ -252,8 +252,8 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
         <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
           <CardContent className="p-0">
             <div className="flex flex-col items-start gap-2">
-              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(postureScore(card)).box}`}>
-                <Shield className={`h-4 w-4 ${riskTone(postureScore(card)).icon}`} />
+              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(toneScore(card)).box}`}>
+                <Shield className={`h-4 w-4 ${riskTone(toneScore(card)).icon}`} />
               </div>
               <div>
                 {/* the one risk score (0-100, grade, words) over the findings, as the rows and the PDF */}
