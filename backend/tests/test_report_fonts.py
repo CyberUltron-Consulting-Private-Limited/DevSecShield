@@ -527,7 +527,9 @@ def test_the_extra_code_table_is_capped_and_a_full_table_never_fails_a_build(tmp
     from reportlab.pdfbase import pdfmetrics
 
     font = pdfmetrics.getFont(RF.FACES[(RF.DEVANAGARI, True)])  # the face "Prepared for" names are drawn in
-    monkeypatch.setattr(RF, "EXTRA_CODES_MAX", max(len(pdfmetrics.getFont(f)._extra) for f in RF.FACES.values()) + 3)
+    # 3 codes left in this face (the cap is per font; the body-text tests may have filled other faces further, and a
+    # face past the cap keeps its own codes, which is what the rest of this test shows for this face)
+    monkeypatch.setattr(RF, "EXTRA_CODES_MAX", len(font._extra) + 3)
     names = [f"{c}्षि र्{c}ि" for c in "कखगघचछजझटठडढतथदधनपफबभमयलवशसह"]
     for name in names[:10]:  # more distinct clusters than the 3 codes left
         raw = scan_pdf(tmp_path, "capped", prepared_for=name)
