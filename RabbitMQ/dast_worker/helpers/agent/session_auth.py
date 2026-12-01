@@ -798,6 +798,72 @@ def _is_login_redirect(check_url: str, final_url: str, login_url: str | None) ->
     return any(tok in final_path for tok in ("/login", "/signin", "/sign-in", "/otp"))
 
 
+def _a11y_snapshot_text(node: Any) -> str:
+    """Flatten Playwright accessibility.snapshot() names for substring indicator checks."""
+    if not isinstance(node, dict):
+        return ""
+    parts: list[str] = []
+    name = node.get("name")
+    if isinstance(name, str) and name.strip():
+        parts.append(name)
+    for child in node.get("children") or ():
+        chunk = _a11y_snapshot_text(child)
+        if chunk:
+            parts.append(chunk)
+    return "\n".join(parts)
+
+
+def page_has_logged_in_indicator(page: Any, indicator: str) -> bool:
+    """True when *indicator* is visible via HTML, rendered text, or a11y (Flutter canvas).
+
+    Flutter web paints copy onto a canvas: ``page.content()`` stays a shell without
+    ``Welcome``, while ``inner_text`` / ``get_by_text`` / the a11y tree expose it after
+    assistive semantics are enabled. Prefer those over HTML-only matching.
+    """
+    needle = (indicator or "").strip()
+    if not needle:
+        return False
+    needle_l = needle.lower()
+
+    try:
+        html = (page.content() or "").lower()
+        if needle_l in html:
+            return True
+    except Exception:
+        pass
+
+    for sel in ("body", "flt-semantics-host", "flt-glass-pane", "html"):
+        try:
+            text = (page.inner_text(sel) or "").lower()
+            if needle_l in text:
+                return True
+        except Exception:
+            continue
+
+    try:
+        if page.get_by_text(needle, exact=False).count() > 0:
+            return True
+    except Exception:
+        pass
+
+    try:
+        snap = page.accessibility.snapshot()
+        if snap and needle_l in _a11y_snapshot_text(snap).lower():
+            return True
+    except Exception:
+        pass
+
+    return False
+
+
+def _pin_auth_login_cdn(egress: ScanEgress) -> None:
+    """Best-effort pin of Flutter/CMP CDN hosts for Chromium CONNECT during auth verify."""
+    try:
+        egress.allow_hosts(AUTH_LOGIN_CDN_HOSTS)
+    except Exception:
+        pass
+
+
 def _verify_session_browser(
     session: CapturedSession,
     check_url: str,
@@ -810,6 +876,7 @@ def _verify_session_browser(
     from playwright.sync_api import sync_playwright
 
     timeout_ms = max(10_000, int(timeout_seconds) * 1000)
+    found_indicator = False
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(**_launch_browser_kwargs(egress_proxy, p.chromium))
@@ -832,9 +899,19 @@ def _verify_session_browser(
                     page.wait_for_load_state("networkidle", timeout=6_000)
                 except Exception:
                     page.wait_for_timeout(800)
+                # Flutter Session Import verify needs semantics tree for Welcome / EMI text.
+                try:
+                    enable_assistive_login_surface(page, timeout_ms=min(3_000, timeout_ms))
+                except Exception:
+                    pass
+                try:
+                    page.wait_for_timeout(400)
+                except Exception:
+                    pass
                 status_code = resp.status if resp is not None else 0
                 final_url = page.url or check_url
-                html = page.content() or ""
+                if indicator:
+                    found_indicator = page_has_logged_in_indicator(page, indicator)
                 # Merge any refreshed cookies set after storage hydration
                 refreshed = context.cookies([session.origin])
                 if refreshed:
@@ -863,7 +940,7 @@ def _verify_session_browser(
         raise DastAuthError(
             f"Session verification failed: {check_url} redirected to login ({final_url}). Session is expired or invalid."
         )
-    if indicator and indicator.lower() not in html.lower():
+    if indicator and not found_indicator:
         raise DastAuthError(
             f"Session verification failed: expected logged-in text {indicator!r} was not found on {check_url}."
         )
@@ -958,6 +1035,9 @@ def establish_session(
     if auth.auth_type == "password":
         return None
     if auth.auth_type == "session":
+        # Session Import verify reloads Flutter shells through Chromium; pin the same
+        # auth CDN hosts otp_form uses (gstatic / consent / firebase / gtm) or verify 404s assets.
+        _pin_auth_login_cdn(egress)
         session = session_from_import(target_url, auth)
         verify_session(session, auth, target_url, egress=egress, egress_proxy=egress_proxy, timeout_seconds=min(timeout_seconds, 25))
         return session
@@ -966,10 +1046,7 @@ def establish_session(
             raise DastAuthError("OTP login requires the scan's egress proxy")
         # Flutter + CMP shells often load consent.in / gstatic before OTP UI appears.
         # Pin them best-effort for Chromium CONNECT; crawl/nuclei scope stays scan URLs.
-        try:
-            egress.allow_hosts(AUTH_LOGIN_CDN_HOSTS)
-        except Exception:
-            pass
+        _pin_auth_login_cdn(egress)
         session = login_with_otp_form(target_url, auth, egress_proxy=egress_proxy, timeout_seconds=timeout_seconds)
         verify_session(session, auth, target_url, egress=egress, egress_proxy=egress_proxy, timeout_seconds=min(timeout_seconds, 25))
         return session

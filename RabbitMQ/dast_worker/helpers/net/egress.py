@@ -43,11 +43,12 @@ console = Console(markup=False)
 
 _MAX_RECORDED_REFUSALS = 50
 
-# Public CMP/CDN hosts Flutter banking logins often need before OTP UI hydrates.
-# Pinned best-effort during otp_form auth only (see ScanEgress.allow_hosts); never
-# expands crawl/nuclei intent — Chromium just stops refusing these CONNECT targets.
-# Round 3 (cholaone Get OTP): api-gateway.consent.in is required after Allow All;
-# Firebase + GTM are used by the Flutter login shell to surface the OTP input.
+# Public CMP/CDN hosts Flutter banking logins often need before OTP UI / Session
+# Import verify hydrates. Pinned best-effort during otp_form AND session auth
+# (see ScanEgress.allow_hosts / establish_session); never expands crawl/nuclei
+# intent — Chromium just stops refusing these CONNECT targets.
+# Round 3 (cholaone): api-gateway.consent.in after Allow All; Firebase + GTM for
+# the Flutter shell; session verify also needs gstatic/consent during reload.
 AUTH_LOGIN_CDN_HOSTS: frozenset[str] = frozenset({
     "sdk.consent.in",
     "collector.consent.in",

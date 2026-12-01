@@ -25,6 +25,7 @@ from helpers.agent.session_auth import (
     generate_totp,
     login_with_otp_form,
     materialize_session_template,
+    page_has_logged_in_indicator,
     session_from_import,
 )
 from helpers.agent.utils import get_auth_login_template
@@ -1087,6 +1088,90 @@ def test_establish_session_pins_auth_cdn_before_otp(monkeypatch: pytest.MonkeyPa
         timeout_seconds=5,
     )
     assert calls and calls[0] == set(AUTH_LOGIN_CDN_HOSTS)
+
+
+def test_establish_session_pins_auth_cdn_for_session_import(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Session Import verify also pins AUTH_LOGIN_CDN_HOSTS (gstatic/consent during reload)."""
+    calls: list[object] = []
+
+    class _FakeEgress:
+        def allow_hosts(self, hosts):
+            calls.append(set(hosts))
+            return list(hosts)
+
+    monkeypatch.setattr(
+        "helpers.agent.session_auth.session_from_import",
+        lambda *a, **k: CapturedSession(
+            origin="https://app.example",
+            cookie_header="sid=x",
+            local_storage={"flutter.LoggedIn": "true"},
+            verified=False,
+        ),
+    )
+    monkeypatch.setattr("helpers.agent.session_auth.verify_session", lambda *a, **k: None)
+    auth = AuthRequirements(
+        auth_type="session",
+        session_cookie="sid=x",
+        session_check_url="https://app.example/",
+        logged_in_indicator="Welcome",
+    )
+    establish_session(
+        "https://app.example/",
+        auth,
+        egress=_FakeEgress(),  # type: ignore[arg-type]
+        egress_proxy="socks5://127.0.0.1:9",
+        timeout_seconds=5,
+    )
+    assert calls and calls[0] == set(AUTH_LOGIN_CDN_HOSTS)
+
+
+def test_page_has_logged_in_indicator_uses_inner_text_not_only_html() -> None:
+    """Flutter Welcome can be absent from page.content() HTML but present in inner_text/a11y."""
+
+    class _FakeLocator:
+        def __init__(self, n: int) -> None:
+            self._n = n
+
+        def count(self) -> int:
+            return self._n
+
+    class _FakeA11y:
+        def snapshot(self):
+            return {"role": "WebArea", "name": "", "children": [{"role": "text", "name": "Welcome !"}]}
+
+    class _FakePageHtmlOnlyMiss:
+        def content(self) -> str:
+            # Canvas shell — no Welcome string in HTML serialization.
+            return "<html><body><canvas id='app'></canvas></body></html>"
+
+        def inner_text(self, sel: str) -> str:
+            if sel == "body":
+                return "Chennai\nWelcome !\nEMI Calculator"
+            return ""
+
+        def get_by_text(self, text: str, exact: bool = False):
+            return _FakeLocator(1 if "Welcome" in text else 0)
+
+        @property
+        def accessibility(self):
+            return _FakeA11y()
+
+    class _FakePageMissing:
+        def content(self) -> str:
+            return "<html><body><canvas></canvas></body></html>"
+
+        def inner_text(self, sel: str) -> str:
+            return "Please sign in"
+
+        def get_by_text(self, text: str, exact: bool = False):
+            return _FakeLocator(0)
+
+        @property
+        def accessibility(self):
+            return type("A", (), {"snapshot": staticmethod(lambda: {"name": "Please sign in", "children": []})})()
+
+    assert page_has_logged_in_indicator(_FakePageHtmlOnlyMiss(), "Welcome") is True
+    assert page_has_logged_in_indicator(_FakePageMissing(), "Welcome") is False
 
 
 def test_wait_for_otp_field_finds_flutter_semantics_group(monkeypatch: pytest.MonkeyPatch) -> None:
