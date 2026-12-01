@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import io
 import logging
+import math
 import os
 import re
 import unicodedata
@@ -28,6 +29,7 @@ from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch, mm
 from reportlab.lib.utils import ImageReader
+from reportlab.pdfbase import pdfmetrics  # noqa: E402 (as the imports around it)
 from reportlab.pdfgen import canvas
 from reportlab.platypus import (
     Image as PlatypusImage,
@@ -1250,6 +1252,116 @@ MAX_ROW_HEIGHT = 220.0
 _TALL = 1_000_000.0
 
 
+_SHAPED: Dict[str, bool] = {}
+_WIDEST: Dict[str, float] = {}
+
+
+def _shaped_font(name: str) -> bool:
+    """A TrueType font: its text may be shaped (ligatures, kerning), so its widths are not its characters' widths."""
+    if name not in _SHAPED:
+        from reportlab.pdfbase.ttfonts import TTFont  # noqa: PLC0415
+
+        font = pdfmetrics.getFont(name)
+        _SHAPED[name] = isinstance(font, TTFont)
+        if not _SHAPED[name]:  # the widest glyph of the font's encoding, in 1/1000 em
+            _WIDEST[name] = float(max(font.widths))
+    return _SHAPED[name]
+
+
+def _paragraph_height_bound(para: Paragraph, width: float, exact: bool) -> Optional[float]:
+    """At least the height ``para.wrap(width, ...)`` gives, computed from its text's width without breaking lines (review
+    6131653658 m3: wrapping every cell and card once more only to test its height cost about 15% on large reports).
+
+    ReportLab breaks lines greedily: a line ends only when the next word does not fit, so a line plus the first word
+    of the next is wider than the line width less one space. Each character is counted at most twice that way, so a
+    paragraph of total advance ``T`` in lines at least ``a`` wide less one space has at most ``ceil(2T / a)`` lines,
+    plus one per explicit line break; its height is lines x leading. ``T`` is the characters' count times the font's
+    widest glyph, or with ``exact`` the text's ``stringWidth`` (the widths ReportLab breaks lines with). None (the
+    caller wraps it) for what this does not model: a bullet, CJK wrapping, autoLeading, a TrueType run (it may be
+    shaped). Text in the standard fonts is Windows-1252 here (``report_fonts`` moved the rest to TrueType faces)."""
+    style = para.style
+    auto = getattr(para, "autoLeading", getattr(style, "autoLeading", ""))
+    if para.bulletText or style.wordWrap or auto not in ("", "off", None):
+        return None
+    total = 0.0
+    breaks = 0
+    space = 0.0
+    for frag in para.frags:
+        text = getattr(frag, "text", None)
+        if text is None or hasattr(frag, "cbDefn") or _shaped_font(frag.fontName):
+            return None
+        if getattr(frag, "lineBreak", False):
+            breaks += 1
+        if text:
+            if exact:
+                total += pdfmetrics.stringWidth(text, frag.fontName, frag.fontSize)
+                space = max(space, pdfmetrics.stringWidth(" ", frag.fontName, frag.fontSize))
+            else:
+                widest = _WIDEST[frag.fontName] * frag.fontSize / 1000.0
+                total += len(text) * widest
+                space = max(space, widest)
+    line = width - style.leftIndent - style.rightIndent - max(style.firstLineIndent, 0.0) - space
+    if line <= 1.0:
+        return None
+    lines = breaks + max(1, math.ceil(2.0 * total / line)) + (1 if breaks else 0)
+    return lines * style.leading
+
+
+def fits_within(flowable: Any, width: float, limit: float) -> bool:
+    """``flowable`` is surely no taller than ``limit`` at ``width`` (``height_bound``: a rough bound first, the exact
+    text widths only when the rough one is over ``limit``). False means "not shown": the caller wraps it."""
+    for exact in (False, True):
+        bound = height_bound(flowable, width, exact=exact)
+        if bound is None:
+            return False
+        if bound <= limit:
+            return True
+    return False
+
+
+def height_bound(flowable: Any, width: float, *, exact: bool = True) -> Optional[float]:
+    """At least the height ``flowable`` takes at ``width``, without laying out its text (``_paragraph_height_bound``):
+    Paragraphs, Spacers, Preformatted text and Tables of fixed column widths made of them; None for anything else, or
+    when a part has no bound (the caller then wraps it, as before)."""
+    if type(flowable) is Paragraph:  # not XPreformatted (its own line rules)
+        return _paragraph_height_bound(flowable, width, exact)
+    if isinstance(flowable, Spacer):
+        return float(flowable.height)
+    if isinstance(flowable, Preformatted):
+        return flowable.style.leading * len(flowable.lines)
+    if isinstance(flowable, Table):
+        return _table_height_bound(flowable, exact)
+    return None
+
+
+def _table_height_bound(table: Table, exact: bool) -> Optional[float]:
+    widths = table._argW
+    if table._spanCmds or not widths or not all(isinstance(w, (int, float)) for w in widths):
+        return None
+    minimum = getattr(table, "_minRowHeights", None) or [0.0] * len(table._cellvalues)
+    total = 0.0
+    for i, (values, cell_styles) in enumerate(zip(table._cellvalues, table._cellStyles)):
+        if table._argH[i] is not None:
+            total += table._argH[i]
+            continue
+        tallest = 0.0
+        for value, cell, w in zip(values, cell_styles, widths):
+            if isinstance(value, (list, tuple, Flowable)):
+                inner = w - cell.leftPadding - cell.rightPadding
+                height = 0.0
+                for part in (value if isinstance(value, (list, tuple)) else [value]):
+                    bound = height_bound(part, inner, exact=exact)
+                    if bound is None:
+                        return None
+                    height += bound + part.getSpaceBefore() + part.getSpaceAfter()
+            else:
+                lines = len((value is not None and str(value) or "").split("\n"))
+                height = (cell.leading or 1.2 * cell.fontsize) * lines
+            tallest = max(tallest, height + cell.topPadding + cell.bottomPadding)
+        total += max(minimum[i], tallest)
+    return total
+
+
 def _paragraph_parts(cell: Paragraph, width: float, budget: float) -> List[Any]:
     """``cell`` cut, at line breaks, into pieces of at most ``budget`` points high (one piece when it fits)."""
     parts: List[Any] = []
@@ -1289,7 +1401,10 @@ def bound_row_heights(
     for row in rows:
         cells = list(row)
         widths = [max(float(w) - 2 * h_pad, 1.0) for w in col_widths]
-        heights = [c.wrap(w, _TALL)[1] if isinstance(c, Paragraph) else 0.0 for c, w in zip(cells, widths)]
+        heights = []  # wrapped only when the cheap bound cannot show the cell fits (review 6131653658 m3)
+        for c, w in zip(cells, widths):
+            if isinstance(c, Paragraph):
+                heights.append(0.0 if fits_within(c, w, budget) else c.wrap(w, _TALL)[1])
         if not heights or max(heights) <= budget:
             out.append(row)  # type: ignore[arg-type]
             continue
@@ -2635,7 +2750,8 @@ def build_finding_section(
 
     inner = padded_block(blocks, pad=12, width=CONTENT_WIDTH - 18)
     card = card_shell(inner, severity=severity)
-    if card.wrap(CONTENT_WIDTH, _TALL)[1] > BLOCK_MAX_HEIGHT:
+    # a card that surely fits is not wrapped once more only to measure it (review 6131653658 m3)
+    if not fits_within(card, CONTENT_WIDTH, BLOCK_MAX_HEIGHT) and card.wrap(CONTENT_WIDTH, _TALL)[1] > BLOCK_MAX_HEIGHT:
         # a card is one table cell and cannot split: a finding with a very long description, fix or list would make
         # it taller than a page (LayoutError). Its blocks are laid out on their own instead, each of which splits
         # (paragraphs by line, tables by row), under a severity rule so the finding still reads as one.

@@ -269,3 +269,49 @@ def test_short_catalog_keeps_its_18_row_panels(monkeypatch):
                             styles=styles)
     metas = [m for _t, m, _p in drawn]
     assert metas == ["40 issues", "19–36 of 40", "37–40 of 40"]  # as before the fix
+
+
+def test_height_bound_is_never_below_the_wrapped_height():
+    """Review 6131653658 m3: cells and cards that surely fit are no longer wrapped once more to be measured; the bound
+    that decides it must never be below the real height (else a too-tall row or card would slip through)."""
+    import random
+
+    from reportlab.platypus import Preformatted, Spacer
+
+    from backend.utilities.pdf.report_branding import (
+        build_finding_section,
+        card_shell,
+        fits_within,
+        height_bound,
+        padded_block,
+    )
+
+    rng = random.Random(6131653658)
+    styles = get_report_styles()
+    words = ["a", "SQL", "injection", "WWWWWWWWWW", "/srv/app/very/long/path/" * 6, "x" * 300, "—", "café", "&amp;"]
+    checked = 0
+    for _ in range(600):
+        text = " ".join(rng.choice(words) for _ in range(rng.randint(0, 120)))
+        if rng.random() < 0.3:
+            text = text.replace(" a ", " <b>a</b> ").replace(" SQL ", " SQL<br/>")
+        style = styles[rng.choice(["body", "table_cell", "mono_cell", "finding_title", "table_label", "muted"])]
+        para = Paragraph(text, style)
+        width = rng.uniform(30, 520)
+        bounds = [height_bound(para, width, exact=exact) for exact in (False, True)]  # before wrap() splits frags
+        height = para.wrap(width, 1e7)[1]
+        for exact, bound in zip((False, True), bounds):
+            if bound is not None:
+                assert bound + 1e-6 >= height, (text[:80], width, exact)
+                checked += 1
+    assert checked == 1200
+    blocks = [Paragraph("Title", styles["finding_title"]), Spacer(1, 6), Preformatted("x = 1\n" * 14, styles["code"]),
+              Paragraph("words " * 300, styles["body"])]
+    card = card_shell(padded_block(blocks, pad=12))
+    assert height_bound(card, 7.1 * 72) >= card.wrap(7.1 * 72, 1e7)[1]
+    # a typical card is not measured by wrapping; a card with a 20 KB description still is, and is laid out open
+    small = build_finding_section(index=1, title="SQL injection", severity="High", detail_rows=[("File", "app.py:42")],
+                                  description="Unparameterized query", recommended_fix="Use parameters")
+    assert fits_within(small._content[0], 7.1 * 72, 600)
+    big = build_finding_section(index=1, title="SQL injection", severity="High", detail_rows=[("File", "app.py:42")],
+                                description="word " * 4000)
+    assert len(big._content) > 3  # the open layout (rule, spacer, blocks...), not one card

@@ -543,23 +543,45 @@ _body_registered: set[str] = set()
 _WINANSI = "WinAnsiEncoding"
 
 
-def _draws(font, ch: str) -> bool:
+def _draws(font, text: str) -> bool:
+    """``font`` has a glyph for every character of ``text``. A standard font draws Windows-1252 and, as ReportLab
+    has always drawn them, the symbols its substitution fonts encode (Symbol's maths, ZapfDingbats' ■ ✓ ★): the
+    severity legend's ■ stays exactly as it was."""
     if isinstance(font, TTFont):
-        return ord(ch) in font.face.charToGlyph
-    return is_cp1252(ch)
+        glyphs = font.face.charToGlyph
+        return all(ord(ch) in glyphs for ch in text)
+    return is_cp1252(text) or all(is_cp1252(ch) or _substituted(font, ch) for ch in text)
+
+
+def _substituted(font, ch: str) -> bool:
+    """A symbol (not a letter: Greek letters go to Noto Sans with their accents) a substitution font encodes."""
+    if unicodedata.category(ch)[0] not in "SPN":
+        return False
+    for sub in getattr(font, "substitutionFonts", ()):
+        try:
+            ch.encode(sub.encName)
+        except (UnicodeEncodeError, LookupError):
+            continue
+        return True
+    return False
+
+
+_fonts_seen: Dict[str, object] = {}
 
 
 def _font_of(name: str):
     """The frag's font when this module can tell what it draws (a TrueType font, or a standard font in WinAnsi, which
     draws Windows-1252); None for a symbol font (ZapfDingbats, Symbol), whose text is left alone."""
+    if name in _fonts_seen:
+        return _fonts_seen[name]
     try:
         font = pdfmetrics.getFont(name)
     except (KeyError, AttributeError):
         return None
-    if isinstance(font, TTFont):
-        return font
     encoding = getattr(getattr(font, "encoding", None), "name", "")
-    return font if encoding == _WINANSI else None
+    known = font if isinstance(font, TTFont) or encoding == _WINANSI else None
+    _fonts_seen[name] = known  # a registered name keeps its font (ensure_registered refuses another under ours)
+    return known
 
 
 def _clusters(text: str) -> List[str]:
@@ -584,7 +606,7 @@ def _fallback(cluster: str, bold: bool, previous: Optional[str]) -> Optional[str
     candidates.append(body_face(LATIN, bold))
     for name in candidates:
         font = pdfmetrics.getFont(name)
-        if all(_draws(font, ch) for ch in cluster):
+        if _draws(font, cluster):
             return name
     return candidates[0] if script is not None else None
 
@@ -602,14 +624,14 @@ def localize_frags(frags: list) -> Optional[Tuple[list, set]]:
     for frag in frags:
         text = getattr(frag, "text", "")
         font = None if not text or text.isascii() or hasattr(frag, "cbDefn") else _font_of(frag.fontName)
-        if font is None or all(_draws(font, ch) for ch in text):
+        if font is None or _draws(font, text):
             out.append(frag)
             continue
         bold = any(hint in frag.fontName for hint in _BOLD_HINTS)
         pieces: List[Tuple[Optional[str], str]] = []  # (face or None for the frag's own font, text)
         previous: Optional[str] = None
         for cluster in _clusters(text):
-            face = None if all(_draws(font, ch) for ch in cluster) else _fallback(cluster, bold, previous)
+            face = None if _draws(font, cluster) else _fallback(cluster, bold, previous)
             if face is not None:
                 previous = face
             if pieces and pieces[-1][0] == face:
