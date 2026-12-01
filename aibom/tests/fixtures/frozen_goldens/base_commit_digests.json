@@ -19,12 +19,12 @@
     },
     "synthetic-crypto-certs-harden": {
       "cyclonedx": "e90fb7a06fa7aa79656bd231e32d97b01a8ba56076fbad55a860b9bcd5b11a1e",
-      "normalize": "f91d5b89701b0595119531b400ce4658acd742a220849b69818f00a5c57e79dd",
+      "normalize": "6cf3c19e848dc4c746cd35a8f7bf10b3e1c65a7e57abb166ab4b6e4495bb5c5d",
       "scan": "b950208c5f5e65b408583b43c9ef8ff8962f46ecea3a846094f8466c3e994c4b"
     },
     "synthetic-crypto-dataflow": {
       "cyclonedx": "8baa53d4c8abb021b4a424c1198582085582501ecfb83ba561b3ab7c3ef68e08",
-      "normalize": "7f8c7975353577226fd6420bb9ae92edf0f228a137b720fc79ce2f2643c58fcf",
+      "normalize": "9e33471cdbb0eb1336fad0131d05d1ccb71bcc87f19331fb1280ec615ef07b20",
       "scan": "ebe44ebd0e5fd4819f30af25afce5dc4f19caae135ff052816d6893707f8181e"
     },
     "synthetic-crypto-inline-cert": {
@@ -64,7 +64,7 @@
     },
     "synthetic-crypto-padding": {
       "cyclonedx": "315a50340b394a74a4f3cd7913057f38219c4724f7a1da6d09f09cc8b3225b4f",
-      "normalize": "d48f0e0327e900e32533b5c1714115e55302f3f26a55ca72dd007dcf72b6b1ca",
+      "normalize": "d5f63879a0e3cc2031617160575e5d294d674dc41bba6d08d6f623770051b1ce",
       "scan": "ec8dd6ca74183cf988a885b93ce28aa3066d49e2f2c299980bfa083e387ecde3"
     },
     "synthetic-crypto-policy": {
@@ -74,12 +74,12 @@
     },
     "synthetic-crypto-pqc": {
       "cyclonedx": "3e5925c54b734b3231474e8e2ed9b9fe777ec3ebf08e46704185f7f6ef62a1ff",
-      "normalize": "a835b6914d38d456e28b2c8ec91ae19c4a995855f8e2ca5af37764a5c23eb672",
+      "normalize": "eb054744f0f43a4d4579e0410245a7682498bee5afddf753f96d21746951120f",
       "scan": "beca5bf25450ee3b7bfa891701cd708655dc98adee74c74148f50eed2707d9a5"
     },
     "synthetic-crypto-protocols": {
       "cyclonedx": "264fc912d745c77ecc32790eece0471c75cae81c8b3ed2140cfbb1ebbf56c606",
-      "normalize": "dac5085d79c18af59b707e8363b14263fb61cbdd29c0a72159b89fa35c88de18",
+      "normalize": "7f4b5a0634974699185005de247f904fe2233fcbb914aec0c38533e21d843849",
       "scan": "6201e68ed6e55e430973ba7f00729bd5be1a05fea8383e51260c701dadb7f52e"
     },
     "synthetic-crypto-suites": {

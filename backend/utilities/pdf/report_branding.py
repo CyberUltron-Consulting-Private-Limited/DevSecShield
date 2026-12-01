@@ -1432,6 +1432,14 @@ def _kpi_card(label: str, value: str, hint: str, accent: colors.Color, styles: D
     return card
 
 
+NOT_ASSESSED_HEADLINE = "Not assessed"
+# printed in place of the method line when there is no score to explain
+NOT_ASSESSED_METHOD = (
+    "Not assessed. {reason} A risk score and grade are given only when cryptographic assets were inventoried and "
+    "their findings can be read: with nothing to judge, a 0 / A would be an assurance this report cannot give."
+)
+
+
 def build_kpi_grid(
     *,
     total_issues: int,
@@ -1444,10 +1452,13 @@ def build_kpi_grid(
     risk_grade: Optional[str] = None,
     risk_band: Optional[str] = None,
     time_hint: str = "Completed successfully",
+    risk_not_assessed: Optional[str] = None,
 ) -> Table:
+    """``risk_not_assessed``: the reason a CBOM has no risk score (nothing was inventoried to judge): the card prints
+    "Not assessed" and the reason, with no grade letter and no band word (review 6108374811 of #505)."""
     gap = 6
     # Risk + 4 metrics — compress slightly when risk present
-    if risk_score is not None:
+    if risk_score is not None or risk_not_assessed is not None:
         widths_ratio = [1.25, 0.95, 0.85, 0.85, 0.95]
         total_ratio = sum(widths_ratio)
         card_widths = [(CONTENT_WIDTH - 4 * gap) * (r / total_ratio) for r in widths_ratio]
@@ -1503,6 +1514,27 @@ def build_kpi_grid(
                 ]
             )
         )
+        if risk_not_assessed is not None:
+            # no grade letter, no number, no band word: the words and why
+            said = ParagraphStyle("RiskNotAssessed", parent=styles["kpi_value"], fontSize=12, leading=15)
+            risk_row = Table(
+                [
+                    [Paragraph("Risk score", styles["kpi_label"])],
+                    [Paragraph(NOT_ASSESSED_HEADLINE, said)],
+                    [Paragraph(escape_html(risk_not_assessed), styles["kpi_hint"])],
+                ],
+                colWidths=[card_widths[0] - 24],
+            )
+            risk_row.setStyle(
+                TableStyle(
+                    [
+                        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                        ("TOPPADDING", (0, 0), (-1, -1), 0),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+                    ]
+                )
+            )
         # wrap risk as a fake kpi via accent card
         risk_pad = Table([[risk_row]], colWidths=[card_widths[0] - 6])
         risk_pad.setStyle(
@@ -1573,22 +1605,31 @@ def build_kpi_grid(
 
 
 def compute_risk_score(critical: int, high: int, medium: int, low: int) -> Tuple[int, str, str]:
-    weighted = critical * 10 + high * 5 + medium * 2 + low * 1
-    score = min(100, weighted * 4)
-    if score >= 70:
-        return score, "F", "Critical risk"
-    if score >= 50:
-        return score, "D", "High risk"
-    if score >= 30:
-        return score, "C", "Elevated risk"
-    if score >= 15:
-        return score, "B", "Moderate risk"
-    return score, "A", "Low risk"
+    """``(score, grade, words)`` of these counts: the shared posture (``compute_posture_risk_score``). It was the bare
+    ``min(100, 4 x (10C + 5H + 2M + 1L))``: one Critical graded 40 / C and fifteen Highs 100 / F on the reports that
+    still called it (the CBOM Board Report D14, the CBOM run PDF), against 70 / F and 69 / D everywhere else (review
+    6065663183 of #505, 3). One score, so a caller can no longer pick the unbounded one."""
+    return compute_posture_risk_score(critical, high, medium, low)
+
+
+# The method of compute_posture_risk_score (aibom/src/aibom/score/posture.py), printed under the headline.
+POSTURE_METHOD = (
+    "0 to 100 = 4 x (10 per Critical + 5 per High + 2 per Medium + 1 per Low), at most 100, set by the worst "
+    "severity found: any Critical scores at least 70 (F), any High at least 50 and at most 69 (D), any Medium at "
+    "least 15 and at most 49 (B, C), Low only at most 14 (A). Grades: A under 15, B 15-29, C 30-49, D 50-69, F 70 or more."
+)
+
+
+# The CBOM scan and run PDFs print this after the method (review 6066492618 of #505, 4): what the score leaves out.
+CBOM_METHOD_NOTE = (
+    "Findings in test, fixture or example code are listed but not scored; a setting no crypto call is proven to read "
+    "is unverified: its worst case is the score, marked unverified, only when nothing else was found."
+)
 
 
 def compute_posture_risk_score(critical: int, high: int, medium: int, low: int) -> Tuple[int, str, str]:
-    """The AI BOM grade: ``compute_risk_score`` bounded by the worst severity present (no Critical -> at most D, no
-    Critical/High -> at most C, Low only -> at most B, nothing -> A). Computed by the engine's own function and table
+    """The AI BOM grade: ``compute_risk_score`` kept in the worst severity's band (critical 70-100: F, high 50-69:
+    D, medium 15-49: B/C, low 0-14: A, nothing: A). Computed by the engine's own function and table
     (``aibom/src/aibom/score/posture.py``, loaded by ``aibom_posture``), so the PDF and the dashboard band agree."""
     from backend.utilities.pdf.aibom_posture import posture_risk
 
@@ -1596,16 +1637,21 @@ def compute_posture_risk_score(critical: int, high: int, medium: int, low: int) 
 
 
 def compute_risk_score_band(score: int) -> Tuple[int, str, str]:
-    """The grade and band of a 0-100 score (the bands of ``compute_risk_score``)."""
-    if score >= 70:
-        return score, "F", "Critical risk"
-    if score >= 50:
-        return score, "D", "High risk"
-    if score >= 30:
-        return score, "C", "Elevated risk"
-    if score >= 15:
-        return score, "B", "Moderate risk"
-    return score, "A", "Low risk"
+    """The grade and words of a 0-100 score, from the engine's one grade table (``POSTURE_GRADES``)."""
+    from backend.utilities.pdf.aibom_posture import engine_posture
+
+    engine = engine_posture()
+    grade, band = engine.posture_grade(score)
+    return score, str(grade), str(engine.posture_label(band))
+
+
+def _prints_method(posture_method: Optional[bool], risk_score_fn: Any) -> bool:
+    """Whether a headline is the shared posture and prints its method line: the explicit ``posture_method`` flag (a
+    caller passing its own function over the posture, as the CBOM scan PDF with #500); unset, when the function is the
+    shared posture or none (the default is the posture)."""
+    if posture_method is not None:
+        return bool(posture_method)
+    return risk_score_fn is None or risk_score_fn is compute_posture_risk_score
 
 
 def build_severity_bar(
@@ -1972,9 +2018,20 @@ def append_executive_summary(
     ctx: Any = None,
     risk_score_fn: Optional[Callable[[int, int, int, int], Tuple[int, str, str]]] = None,
     unverified: int = 0,
+    risk_override: Optional[Tuple[Any, str, str]] = None,
+    posture_method: Optional[bool] = None,
+    method_note: Optional[str] = None,
+    not_assessed: Optional[str] = None,
 ) -> None:
     """``unverified``: findings listed in the catalogue but left out of the counts and the grade (an SBOM match on
-    a version read from a manifest range); the headline says how many, so it agrees with the catalogue."""
+    a version read from a manifest range); the headline says how many, so it agrees with the catalogue.
+    ``risk_override``: ``(score, grade, words)`` to print instead of ``risk_score_fn``'s: ``("—", "—", "Incomplete
+    scan")`` for a scan that cannot be scored, or an SBOM's worst-case score over its unverified matches, its words
+    marked "(unverified)" (``risk_scale`` statuses; review 6064315680 of #505).
+    ``not_assessed``: the reason a CBOM scan or run has no risk score (the roll-up's ``scan_not_assessed``: no
+    cryptographic asset inventoried, or only legacy rows without finding data). The headline card then prints "Not
+    assessed" and the reason, with no grade letter, number or band word, as the Board Report's card does (review
+    6108374811 of #505); it wins over ``risk_score_fn`` and ``risk_override``."""
     styles = styles or get_report_styles()
     meta = REPORT_META.get(report_key, REPORT_META["sast"])
     shaped = ctx is not None and ctx.options.shapes_content
@@ -2028,7 +2085,9 @@ def append_executive_summary(
                 time_label = str(value)
                 break
 
-    risk_score, risk_grade, risk_band = (risk_score_fn or compute_risk_score)(critical, high, medium, low)
+    risk_score, risk_grade, risk_band = (risk_score_fn or compute_posture_risk_score)(critical, high, medium, low)
+    if risk_override:
+        risk_score, risk_grade, risk_band = risk_override
 
     story.append(
         build_kpi_grid(
@@ -2046,6 +2105,7 @@ def append_executive_summary(
             risk_grade=risk_grade,
             risk_band=risk_band,
             time_hint=scan_time_hint,
+            risk_not_assessed=not_assessed,
         )
     )
     story.append(Spacer(1, 0.06 * inch))
@@ -2074,6 +2134,13 @@ def append_executive_summary(
     guide_bits: List[Any] = [
         Paragraph(intro, styles["body"]),
         Paragraph(f"<b>How to read:</b> {escape_html(how_to_read)}", styles["muted"]),
+        # the one 0-100 score's method, where the headline is it (every product's PDF but the CBOM board report)
+        *([Paragraph(f"<b>Risk score:</b> {escape_html(NOT_ASSESSED_METHOD.format(reason=not_assessed))}",
+                     styles["muted"])]
+          if not_assessed is not None else
+          [Paragraph(f"<b>Risk score:</b> {escape_html(POSTURE_METHOD)}"
+                     + (f" {escape_html(method_note)}" if method_note else ""), styles["muted"])]
+          if _prints_method(posture_method, risk_score_fn) else []),
         Paragraph(
             f"<b>Platform:</b> {BRAND_NAME} · <font color='#0F766E'><b>{BRAND_URL}</b></font>",
             styles["muted"],

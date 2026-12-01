@@ -9,6 +9,7 @@
  * collection); those are grouped into one row per run with the fields they carry and "—" elsewhere, so the runs never
  * disappear from the table.
  */
+import { NOT_ASSESSED_TEXT, notAssessedReason } from "@/utils/riskPosture";
 import type { CbomSourcesRun } from "@/components/cbom/resultOrigin";
 import type { CBOMConversation, CBOMListResponse, CbomRun, RiskUnverified, RunListRow } from "@/utils/backend_api";
 import { isActiveStatus, isUnifiedStatus, runToUnified } from "./statusBuckets";
@@ -43,6 +44,8 @@ interface ResultRowBase {
   risk_posture_status: string | null;
   /** the unverified note and worst case (unconfirmed settings), or null */
   risk_unverified: RiskUnverified | null;
+  /** why the status is "not_assessed" (no cryptographic asset inventoried, or only legacy rows), or null */
+  risk_not_assessed_reason: string | null;
   estimated_credits: number | null;
   owner_user_email: string | null;
   owner_user_full_name: string | null;
@@ -114,6 +117,7 @@ export function scanRow(scan: CBOMConversation): ScanResultRow {
     risk_label: scan.risk_label ?? null,
     risk_posture_status: scan.risk_posture_status ?? null,
     risk_unverified: scan.risk_unverified ?? null,
+    risk_not_assessed_reason: scan.risk_not_assessed_reason ?? null,
     estimated_credits: num(scan.estimated_credits),
     owner_user_email: scan.owner_user_email ?? null,
     owner_user_full_name: scan.owner_user_full_name ?? null,
@@ -149,6 +153,7 @@ export function runRow(run: RunListRow): RunResultRow {
     risk_label: run.risk_label ?? null,
     risk_posture_status: run.risk_posture_status ?? null,
     risk_unverified: run.risk_unverified ?? null,
+    risk_not_assessed_reason: run.risk_not_assessed_reason ?? null,
     estimated_credits: netCredits(charged, refunded),
     owner_user_email: run.owner_user_email ?? null,
     owner_user_full_name: run.owner_user_full_name ?? null,
@@ -206,6 +211,7 @@ export function runRowsFromSourcesRuns(entries: readonly CbomSourcesRun[] | null
       risk_label: null,
       risk_posture_status: null,
       risk_unverified: null,
+      risk_not_assessed_reason: null,
       estimated_credits: null,
       owner_user_email: null,
       owner_user_full_name: null,
@@ -254,13 +260,20 @@ export function displayRiskScore(row: Pick<ResultRow, "risk_score">): number | n
 }
 
 /** "56 · D" for the table cell (grade when the backend sent it); "… unverified" when the score is the worst case of
- * unconfirmed settings, "incomplete" for a partial run, "—" without a score (#505's statuses). */
+ * unconfirmed settings, "incomplete" for a partial run, "Not assessed" for a scan or run with nothing to judge (never
+ * "0 · A": the Board Report's NOT ASSESSED), "—" without a score (#505's statuses). */
 export function riskScoreCell(row: Pick<ResultRow, "risk_score" | "risk_grade"> & Partial<Pick<ResultRow, "risk_posture_status">>): string {
+  if (row.risk_posture_status === "not_assessed") return NOT_ASSESSED_TEXT;
   if (row.risk_posture_status === "incomplete") return "incomplete";
   const score = displayRiskScore(row);
   if (score == null) return "—";
   const text = row.risk_grade ? `${score} · ${row.risk_grade}` : `${score}`;
   return row.risk_posture_status === "unverified" ? `${text} unverified` : text;
+}
+
+/** Why a "not_assessed" row has no score ("The scan inventoried no cryptographic assets"); null for any other row. */
+export function riskNotAssessed(row: Partial<Pick<ResultRow, "risk_posture_status" | "risk_not_assessed_reason">>): string | null {
+  return row.risk_posture_status === "not_assessed" ? notAssessedReason(row) : null;
 }
 
 /** "unverified: 2 unconfirmed settings (worst: Critical)" beside a confirmed score; null without any. */
@@ -271,7 +284,8 @@ export function riskNote(row: Pick<ResultRow, "risk_unverified" | "risk_posture_
 
 /** The score the risk filter and sort read: the higher of the confirmed score and the unverified worst case (#505:
  * 1 confirmed Low + 10 unconfirmed Criticals is shown 4 · A and also found under "Critical"). */
-export function tierRiskScore(row: Pick<ResultRow, "risk_score" | "risk_unverified">): number | null {
+export function tierRiskScore(row: Pick<ResultRow, "risk_score" | "risk_unverified"> & Partial<Pick<ResultRow, "risk_posture_status">>): number | null {
+  if (row.risk_posture_status === "not_assessed") return null;  // under no tier: not "Low (A, <15)" either
   const score = displayRiskScore(row);
   const worst = row.risk_unverified?.worst_case?.score;
   if (typeof worst !== "number") return score;

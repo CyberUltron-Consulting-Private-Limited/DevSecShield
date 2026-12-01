@@ -4,6 +4,7 @@
 // strength, quantum readiness, risk score per finding, remediation metrics). Moved unchanged out of CbomResults.tsx
 // (CB-38) so the code-scan page and the Sources run page render the same charts from a CbomScanDashboardData.
 
+import { NOT_ASSESSED_TEXT, notAssessedReason } from "@/utils/riskPosture";
 import { useMemo } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -104,6 +105,8 @@ export function mttrText(totalDays: number, totalFixed: number | null | undefine
  * fits one line in the seven-tile row at 1366 px (Playwright run, round 2). */
 export function riskScoreText(c: KpiCardData): string {
   if (c.risk_posture_status === "not_scored") return "—";
+  // nothing to judge (no cryptographic asset inventoried): never "0 · A" beside "Crypto assets 0" (#505)
+  if (c.risk_posture_status === "not_assessed") return NOT_ASSESSED_TEXT;
   if (c.risk_posture_status === "incomplete") return "incomplete";  // a partial run (#505)
   if (typeof c.risk_score !== "number") return "N/A";
   const text = c.risk_grade ? `${c.risk_score} · ${c.risk_grade}` : `${c.risk_score}`;
@@ -113,6 +116,7 @@ export function riskScoreText(c: KpiCardData): string {
 /** "of 100 · High risk": the 0-100 scale of the score and the API's label, with #505's unverified note beside a
  * confirmed score ("unverified: 1 unconfirmed setting (worst: High)"). */
 export function riskScoreHint(c: KpiCardData): string | null {
+  if (c.risk_posture_status === "not_assessed") return notAssessedReason(c);
   if (typeof c.risk_score !== "number") return null;
   const hint = c.risk_label ? `of 100 · ${c.risk_label}` : "of 100";
   const note = c.risk_posture_status !== "unverified" ? c.risk_unverified?.note : null;
@@ -148,6 +152,7 @@ export function CbomDashboardCharts({
   quantumTip = "cbom.res.quantum",
   parts,
   variant,
+  complianceNote = null,
 }: {
   dashboard: CbomScanDashboardData;
   findingsList: CbomFinding[];
@@ -162,6 +167,9 @@ export function CbomDashboardCharts({
   parts?: readonly DashboardChartPart[];
   /** "run" (run results redesign, 08-A): every chart card the same size in one grid; default: the code page's rows */
   variant?: "run";
+  /** Under the "Compliance controls" chart: which frameworks the team's regulatory profile leaves out of it
+   * (teamApplicability.bindingControls; the caller passes a dashboard whose controls are already the binding ones). */
+  complianceNote?: string | null;
 }) {
   const show = (k: DashboardChartPart) => !parts || parts.includes(k);
   const cardData = dashboard.card_data;
@@ -446,6 +454,10 @@ export function CbomDashboardCharts({
           </ChartContainer>
         )}
       </CardContent>
+      {/* after the content, not inside it: the chart's markup (and its generated id) stays the code mode snapshot's */}
+      {complianceNote ? (
+        <p className="px-6 text-xs text-zinc-500 dark:text-zinc-400" data-testid="cbom-controls-applicability">{complianceNote}</p>
+      ) : null}
     </Card>
   );
   const algoTypesCard = (

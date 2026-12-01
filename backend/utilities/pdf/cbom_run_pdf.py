@@ -17,6 +17,7 @@ from reportlab.lib.units import inch
 from reportlab.platypus import CondPageBreak, PageBreak, Paragraph, SimpleDocTemplate, Spacer
 
 from backend.utilities.pdf.report_branding import (
+    CBOM_METHOD_NOTE,
     append_executive_summary,
     append_findings_catalog,
     count_label,
@@ -120,6 +121,7 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
     else:
         append_executive_summary(
             summary_part, report_key="cbom", overview_rows=overview,
+            posture_method=True, method_note=CBOM_METHOD_NOTE, not_assessed=headline_not_assessed(posture),
             severity_counts={count_label(k): v for k, v in impacts.items() if v},
             styles=styles, extra_tables=extra_tables, project_name=f"Sources run #{run['id']}",
             scan_time=_duration(run), scan_time_hint="Still collecting" if as_of_note else f"Run {run['status']}",
@@ -410,3 +412,16 @@ def _duration(run: dict[str, Any]) -> str:
         return "—"
     seconds = int((b - a).total_seconds())
     return f"{seconds // 60}m {seconds % 60}s" if seconds >= 60 else f"{seconds}s"
+
+
+def headline_not_assessed(posture: Any) -> str | None:
+    """Why this run's headline prints "Not assessed" (no grade letter, no band word), or None when it has a score:
+    the roll-up's one rule (``cbom_team_rollup.run_not_assessed``; review 6108374811 of #505) over the run posture's
+    own numbers, the ones this report prints as "Assets judged" and "Findings"."""
+    from backend.utilities.dashboard.cbom_team_rollup import RUN_NOT_ASSESSED_REASONS, run_not_assessed  # noqa: PLC0415
+
+    data = posture if isinstance(posture, dict) else {}
+    impacts = data.get("impacts") if isinstance(data.get("impacts"), dict) else {}
+    findings = sum(int(v or 0) for v in impacts.values() if isinstance(v, (int, float)))
+    code = run_not_assessed(data.get("assets"), findings)
+    return None if code is None else RUN_NOT_ASSESSED_REASONS[code]

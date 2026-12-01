@@ -246,6 +246,8 @@ def generate_scan_dashboard(
                 "remediation_metrics": remediation_metrics,
                 "policy_violations": policy_violations,
                 "risk_scores_per_finding": risk_scores_per_finding,
+                # the scan's one 0-100 risk score (risk_scale.posture), as its list row and its PDF
+                **_risk_posture(risk_metrics, judged=_succeeded(scan)),
             }
     
 
@@ -418,6 +420,8 @@ def generate_scan_dashboard(
                 "issues_by_severity": issues_by_severity_out,
                 "average_risk_score_per_category": dict(average_risk_score_per_category),
                 "risk_scores_per_finding": risk_scores_per_finding,
+                # the scan's one 0-100 risk score (risk_scale.posture), as its list row and its PDF
+                **_risk_posture(issues_by_severity_out, judged=_succeeded(scan)),
                 "compliance_failure_trends": dict(compliance_failure_trends),
                 "average_resolution_time": average_resolution_time,
             }
@@ -591,6 +595,8 @@ def generate_scan_dashboard(
             return {
                 "card_data": {
                     "overall_risk_score": overall_risk_score,
+                    # the scan's one 0-100 risk score (risk_scale.posture), as its list row and its PDF
+                    **_risk_posture(severity_distribution, judged=_succeeded(scan)),
                     "total_findings": total_findings_count,
                     "exploitability_index": exploitability_index,
                     "attack_surface": attack_surface,
@@ -744,6 +750,9 @@ def generate_scan_dashboard(
                     "total_vulnerabilities_found": n_vulns,
                     "pass_rate": pass_rate,
                     "risk_score": risk_score,
+                    # the scan's one 0-100 risk score (risk_scale.posture), as its list row and its PDF; risk_score
+                    # above keeps its 0-10 meaning for older clients
+                    **_risk_posture(vulnerability_breakdown, judged=_succeeded(scan)),
                     "scan_duration": duration_of_scan,
                     "policy_violations": policy_violations,
                 },
@@ -950,6 +959,11 @@ def generate_scan_dashboard(
                     "total_license_risks": total_license_risks,
                     "total_high_risk_licenses": total_high_risk_licenses,
                     "average_risk_score": average_risk_score,
+                    # the scan's one 0-100 risk score over its known vulnerabilities (risk_scale.posture);
+                    # "incomplete", never 0 / A, without an inventoried package or with only guessed-version matches
+                    **_risk_posture(severity_counts, judged=_succeeded(scan), incomplete=sbom_is_incomplete(
+                        (scan.scan_data or {}) if scan else (scan_results or {})), unverified=sbom_unverified(
+                        (scan.scan_data or {}) if scan else (scan_results or {}))),
                     "total_reachable_issues": total_reachable,
                     "total_unverified_version_findings": len(unverified),
                 },
@@ -1188,6 +1202,8 @@ def generate_scan_dashboard(
                     "total_medium_issues": total_medium,
                     "total_low_issues": total_low,
                     "average_risk_score": average_risk_score,
+                    # the scan's one 0-100 risk score (risk_scale.posture), as its list row and its PDF
+                    **_risk_posture(severity_counts, judged=_succeeded(scan)),
                     "urls_scanned": urls_scanned,
                     "coverage_percentage": coverage_percentage,
                 },
@@ -1208,6 +1224,7 @@ def generate_scan_dashboard(
             # (cbom_rows.is_finding), clean inventory under "informational", inventory distributions over every row,
             # app-wide 0-10 risk scale (critical=9, high=7, medium=5, low=2).
             from backend.utilities.cbom_sources.cbom_metrics import risk_fields, summarize_code_rows
+            from backend.utilities.db.scan_list_item import cbom_card_risk
 
             summary = summarize_code_rows(results)
             total_crypto_assets = summary.crypto_assets  # the scan list and the PDF count the same rows
@@ -1260,8 +1277,12 @@ def generate_scan_dashboard(
                     # number, grade and words of the PDF headline and of cbom_scores
                     # none for a scan that did not succeed: "not_scored", shown "—" (re-review 6064703319)
                     # (results passed without a scan row, or a row without a status, are a finished scan's)
-                    **risk_fields(risk, judged=str(getattr(scan, "scan_status", "success") or "").lower()
-                                  == "success"),
+                    # "not_assessed" with the reason for a scan with nothing to judge, as its list row and PDF
+                    # (review 6108374811 of #505): never "Risk score 0 · A" beside "Crypto assets 0"
+                    **cbom_card_risk(risk_fields(risk, judged=str(getattr(scan, "scan_status", "success") or "").lower()
+                                                 == "success"),
+                                     # the rows this card counts (results passed without a scan row included)
+                                     {**(_scan_data if isinstance(_scan_data, dict) else {}), "results": results}),
                 },
                 "severity_distribution": summary.severity_distribution(),
                 "algorithm_type_distribution": dict(summary.algorithm_types),
@@ -1471,3 +1492,30 @@ def generate_scan_dashboard(
     except Exception as e:
         console.print(f"Error in generate_scan_dashboard: {e}",style="bold red")
         raise e
+
+
+def _risk_posture(impact_counts, *, judged: bool = True, incomplete: bool = False, unverified=None) -> dict:
+    """``{"risk_posture": ..., "risk_posture_status": ...}``: the one 0-100 risk score of these counts per impact
+    (``risk_scale.posture``); no score for a scan that did not succeed or whose result is incomplete."""
+    from backend.utilities.dashboard import risk_scale
+
+    return risk_scale.posture_field(dict(impact_counts or {}), judged=judged, incomplete=incomplete,
+                                    unverified=unverified)
+
+
+def _succeeded(scan) -> bool:
+    """A scan row that did not succeed (failed, cancelled, still running with partial data) has no score; results
+    passed without a row (an export, a test) are a finished scan's."""
+    return scan is None or str(getattr(scan, "scan_status", "") or "").lower() == "success"
+
+
+def sbom_is_incomplete(scan_data) -> bool:
+    from backend.utilities.dashboard.sbom_rows import is_incomplete
+
+    return is_incomplete(scan_data)
+
+
+def sbom_unverified(scan_data) -> dict:
+    from backend.utilities.dashboard.sbom_rows import unverified_counts
+
+    return unverified_counts(scan_data)

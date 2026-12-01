@@ -81,9 +81,9 @@ const TEXT = {
   },
   // src: aibom/src/aibom/score/posture.py:31-44, backend/utilities/cbom_sources/cbom_metrics.py:87-99 — the engine's one posture formula and the backend wrapper the API and PDF call
   "cbom.res.kpi.avg_risk": {
-    what: "This scan's risk score, 0 to 100, with its grade and words: 4 x (10 per Critical + 5 per High + 2 per Medium + 1 per Low finding), at most 100, and capped by the worst severity found: no Critical keeps it at 69 or less, no Critical or High at 49 or less, Low only at 29 or less. Clean inventory is left out. The PDF report's headline shows the same number.",
+    what: "This scan's risk score, 0 to 100, with its grade and words: 4 x (10 per Critical + 5 per High + 2 per Medium + 1 per Low finding), at most 100, set by the worst severity found: any Critical 70+, any High 50–69, any Medium 15–49, Low only 0–14. Clean inventory is left out. \"Not assessed\" when the scan inventoried no crypto asset. The PDF headline shows the same.",
     why: "One score for the whole scan that never claims a worse posture than its worst finding.",
-    example: "1 High, 1 Medium and 2 Low: 4 x (5 + 2 + 2) = 36, grade C, Elevated risk.",
+    example: "1 High, 1 Medium and 2 Low: 4 x (5 + 2 + 2) = 36, raised to 50 by the High floor: grade D, High risk.",
   },
   // src: backend/utilities/dashboard/scan.py:1233-1239 — finding rows by status
   "cbom.res.remediation": {

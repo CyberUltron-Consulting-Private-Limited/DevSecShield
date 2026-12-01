@@ -59,6 +59,7 @@ import { originLabel, sourcesRunsHref } from "@/components/cbom/resultOrigin";
 import {
   filterAndSortRows,
   displayRiskScore,
+  riskNotAssessed,
   riskNote,
   riskScoreCell,
   rowsFromListResponse,
@@ -121,6 +122,7 @@ import {
 } from "recharts";
 import { IfAllowed } from "@/components/rbac/team-access";
 import { quantumReadinessBars } from "@/utils/cbomReadiness";
+import { NOT_ASSESSED_TEXT, notAssessedReason, riskScopeNames, riskScopeText } from "@/utils/riskPosture";
 
 type ScanStatus = "pending" | "started" | "retry" | "failure" | "success" | "partial" | "not_started" | "cancelled";
 
@@ -371,14 +373,19 @@ function CBOMScanListDashboard({ dashboardData }: { dashboardData: CBOMDashboard
         <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
           <CardContent className="p-0">
             <div className="flex flex-col items-start gap-2">
-              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${(card.risk_score ?? 0) >= 50 ? "bg-red-500/15 dark:bg-red-500/10" : (card.risk_score ?? 0) >= 30 ? "bg-amber-500/15 dark:bg-amber-500/10" : "bg-green-500/15 dark:bg-green-500/10"}`}>
-                <Activity className={`h-4 w-4 ${(card.risk_score ?? 0) >= 50 ? "text-red-500" : (card.risk_score ?? 0) >= 30 ? "text-amber-500" : "text-green-500"}`} />
+              {/* no green for a team with no score: "Not assessed" (nothing to judge) is not a good grade */}
+              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${typeof card.risk_score !== "number" ? "bg-zinc-500/15 dark:bg-zinc-500/10" : card.risk_score >= 50 ? "bg-red-500/15 dark:bg-red-500/10" : card.risk_score >= 30 ? "bg-amber-500/15 dark:bg-amber-500/10" : "bg-green-500/15 dark:bg-green-500/10"}`}>
+                <Activity className={`h-4 w-4 ${typeof card.risk_score !== "number" ? "text-zinc-500" : card.risk_score >= 50 ? "text-red-500" : card.risk_score >= 30 ? "text-amber-500" : "text-green-500"}`} />
               </div>
               <div>
                 {/* the one risk score (posture, 0-100) as the results page and the PDF, not the 0-10 average */}
                 <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Risk score <InfoTip id="cbom.kpi.avg_risk" /></p>
-                <p className="text-xl font-bold text-zinc-900 dark:text-white">{typeof card.risk_score === "number" ? (card.risk_grade ? `${card.risk_score} · ${card.risk_grade}` : `${card.risk_score}`) : "N/A"}</p>
-                {typeof card.risk_score === "number" ? <p className="text-[11px] text-zinc-500">{card.risk_label ? `of 100 · ${card.risk_label}` : "of 100"}</p> : null}
+                <p className="text-xl font-bold text-zinc-900 dark:text-white" data-testid="cbom-kpi-risk-score">{card.risk_posture_status === "not_assessed" ? NOT_ASSESSED_TEXT : typeof card.risk_score === "number" ? (card.risk_grade ? `${card.risk_score} · ${card.risk_grade}` : `${card.risk_score}`) : "N/A"}</p>
+                {/* the Board Report's NOT ASSESSED, with its reason: never "0 · A" for a team whose scans inventoried nothing (#505) */}
+                {card.risk_posture_status === "not_assessed" ? <p className="text-[11px] text-zinc-500" data-testid="cbom-kpi-risk-reason">{notAssessedReason(card)}</p> : null}
+                {card.risk_posture_status !== "not_assessed" && typeof card.risk_score === "number" ? <p className="text-[11px] text-zinc-500">{card.risk_label ? `of 100 · ${card.risk_label}` : "of 100"}</p> : null}
+                {/* what the score counted, as every product's tile (#505): "latest scan of N targets", the titles in the tooltip */}
+                {riskScopeText(card) ? <p className="text-[11px] text-zinc-500" data-testid="risk-scope" title={riskScopeNames(card) ?? undefined}>{riskScopeText(card)}</p> : null}
               </div>
             </div>
           </CardContent>
@@ -1206,12 +1213,18 @@ export default function CBOMPage() {
                                   <span title={run?.limited ? "Open the run's results for its findings" : undefined}>—</span>
                                 )}
                               </TableCell>
-                              <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm tabular-nums" title={riskNote(row) ?? undefined}>
+                              <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm tabular-nums" title={riskNotAssessed(row) ?? riskNote(row) ?? undefined}>
                                 {riskScoreCell(row)}
                                 {/* #505's note beside a confirmed score (re-review 6066152368); the filter and sort read the worst case */}
                                 {riskNote(row) ? (
                                   <span className="block text-[11px] leading-tight text-amber-700 dark:text-amber-300" data-testid="cbom-risk-unverified">
                                     {riskNote(row)}
+                                  </span>
+                                ) : null}
+                                {/* why there is no score: nothing to judge, the Board Report's NOT ASSESSED (#505) */}
+                                {riskNotAssessed(row) ? (
+                                  <span className="block text-[11px] leading-tight text-zinc-500 dark:text-zinc-400 font-normal" data-testid="cbom-risk-not-assessed">
+                                    {riskNotAssessed(row)}
                                   </span>
                                 ) : null}
                               </TableCell>
