@@ -1287,13 +1287,36 @@ def bound_row_heights(
             for i, p in enumerate(parts):
                 if k < len(p):
                     new_row.append(p[k])
-                elif i == 0 and k > 0:
+                elif i == 0 and k > 0 and float(col_widths[0]) >= inch:  # a narrow "#" column stays blank
                     style = continued_style or (cells[0].style if isinstance(cells[0], Paragraph) else None)
                     new_row.append(Paragraph("(continued)", style) if style is not None else "(continued)")
                 else:
                     new_row.append("")
             out.append(new_row)
     return out
+
+
+#: the longest masthead title printed (a repository or project name), in characters
+TITLE_MAX = 160
+
+
+def clip_text(text: Any, limit: int) -> str:
+    """``text`` as a string of at most ``limit`` characters, shortened with an ellipsis."""
+    text = str(text)
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+#: the most a single unsplittable block (a catalog panel, a finding card) may take: the 672 pt frame less a margin
+BLOCK_MAX_HEIGHT = 600.0
+
+
+def row_height(row: Sequence[Any], col_widths: Sequence[float], *, h_pad: float, v_pad: float) -> float:
+    """The height a table row of ``row`` takes in columns of ``col_widths`` (cell padding ``h_pad`` / ``v_pad``)."""
+    tallest = 0.0
+    for cell, width in zip(row, col_widths):
+        if isinstance(cell, Flowable):
+            tallest = max(tallest, cell.wrap(max(float(width) - 2 * h_pad, 1.0), _TALL)[1])
+    return tallest + 2 * v_pad
 
 
 def _base_table_style() -> List[Any]:
@@ -1373,7 +1396,7 @@ def styled_data_table(
         for i, cell in enumerate(row):
             if isinstance(cell, (Paragraph, Table, Flowable)):
                 cells.append(cell)
-            elif severity_col is not None and i == severity_col:
+            elif severity_col is not None and i == severity_col and str(cell):  # a continuation row has no badge
                 cells.append(severity_badge(str(cell), styles, width=0.72 * inch))
             else:
                 cells.append(Paragraph(escape_html(str(cell)), styles["table_cell"]))
@@ -1822,7 +1845,9 @@ def build_meta_strip(
         chip_inner = Table(
             [
                 [Paragraph(escape_html(label).upper(), styles["meta_label"])],
-                [Paragraph(escape_html(value), styles["meta_value"])],
+                # a chip is one cell of a one-row strip: a long value (a project name) is shortened, never taller
+                # than a page
+                [Paragraph(escape_html(clip_text(value, TITLE_MAX)), styles["meta_value"])],
             ],
             colWidths=[chip_w - 2],
         )
@@ -2001,7 +2026,9 @@ def masthead_cover_rows(ctx: Any, *, width: float, styles: Dict[str, ParagraphSt
 
 
 def _title_paragraph(title: str, style: ParagraphStyle) -> Paragraph:
-    """The masthead title: Helvetica as before, or the Noto fonts for a title in another script."""
+    """The masthead title: Helvetica as before, or the Noto fonts for a title in another script. A title longer than
+    ``TITLE_MAX`` characters is shortened with an ellipsis: the masthead is one table cell and cannot split."""
+    title = clip_text(title, TITLE_MAX)
     if needs_unicode_font(title):
         return unicode_paragraph(title, style, bold=True)
     return Paragraph(escape_html(title), style)
@@ -2321,17 +2348,39 @@ def append_findings_catalog(
     # (ReportLab LayoutError when a wrapped table is taller than the frame).
     # (rows per panel: callers with tall rows pass fewer, e.g. the Sources run PDF)
     widths = col_widths or [0.35 * inch, 0.85 * inch, 3.55 * inch, 2.25 * inch]
-    for offset in range(0, len(normalized), chunk_size):
-        chunk = normalized[offset : offset + chunk_size]
-        end = offset + len(chunk)
-        if offset == 0:
+    # rows of a long finding title or location are split into continuation rows first (no row taller than
+    # MAX_ROW_HEIGHT), then a panel takes at most ``chunk_size`` findings and never more than BLOCK_MAX_HEIGHT
+    # (with long rows, 18 of them made a one-cell panel thousands of points high)
+    for row in normalized:
+        if len(row) > 1 and not isinstance(row[1], Flowable):
+            row[1] = severity_badge(str(row[1]), styles, width=0.72 * inch)
+    chunks: List[List[List[Any]]] = []  # rows per panel
+    firsts: List[int] = []  # the number of the first finding each panel shows
+    continued: List[bool] = []  # the panel starts with the rest of a finding the panel before began
+    counts: List[int] = []  # findings each panel begins
+    height, budget = 0.0, BLOCK_MAX_HEIGHT - 70  # less the panel's title bar and the table's header row
+    for number, finding in enumerate(normalized, start=1):
+        for k, row in enumerate(bound_row_heights([finding], widths, h_pad=8, v_pad=7)):
+            h = row_height(row, widths, h_pad=8, v_pad=7)
+            if not chunks or height + h > budget or (k == 0 and counts[-1] >= chunk_size):
+                chunks.append([])
+                firsts.append(number)
+                continued.append(k > 0)
+                counts.append(0)
+                height = 0.0
+            chunks[-1].append(row)
+            counts[-1] += 1 if k == 0 else 0
+            height += h
+    for index, chunk in enumerate(chunks):
+        last = (firsts[index + 1] - (0 if continued[index + 1] else 1)) if index + 1 < len(chunks) else len(normalized)
+        if index == 0:
             title = panel_title
             meta = f"{len(normalized)} of {ctx.total} issues (filtered)" if filtered else f"{len(normalized)} issues"
             if unverified:
                 meta += f" · {unverified} unverified version, not counted"
         else:
             title = f"{panel_title} (cont.)"
-            meta = f"{offset + 1}–{end} of {len(normalized)}"
+            meta = f"{firsts[index]}–{last} of {len(normalized)}"
         table = styled_data_table(
             ["#", "Severity", "Finding", "Location"],
             chunk,
@@ -2347,8 +2396,9 @@ def append_findings_catalog(
                 ]
             )
         )
-        story.append(panel_wrap(title, meta, table, styles=styles))
-        if end < len(normalized):
+        # a panel fits a page (BLOCK_MAX_HEIGHT): its title bar never stays behind at the foot of the page before
+        story.append(KeepTogether([panel_wrap(title, meta, table, styles=styles)]))
+        if index + 1 < len(chunks):
             story.append(Spacer(1, 0.08 * inch))
 
 
@@ -2439,14 +2489,12 @@ def build_finding_section(
             standards_rows = None
 
     heading = f"#{index}  {title}" if index >= 1 else title
+    header_widths = [0.82 * inch, CONTENT_WIDTH - 3.0 - 0.82 * inch - 22]
     header = Table(
-        [
-            [
-                severity_badge(severity, styles),
-                Paragraph(escape_html(heading), styles["finding_title"]),
-            ]
-        ],
-        colWidths=[0.82 * inch, CONTENT_WIDTH - 3.0 - 0.82 * inch - 22],
+        # a very long title continues on further rows (no row taller than MAX_ROW_HEIGHT)
+        bound_row_heights([[severity_badge(severity, styles), Paragraph(escape_html(heading), styles["finding_title"])]],
+                          header_widths, h_pad=2, v_pad=0),
+        colWidths=header_widths,
     )
     header.setStyle(
         TableStyle(
@@ -2559,6 +2607,13 @@ def build_finding_section(
 
     inner = padded_block(blocks, pad=12, width=CONTENT_WIDTH - 18)
     card = card_shell(inner, severity=severity)
+    if card.wrap(CONTENT_WIDTH, _TALL)[1] > BLOCK_MAX_HEIGHT:
+        # a card is one table cell and cannot split: a finding with a very long description, fix or list would make
+        # it taller than a page (LayoutError). Its blocks are laid out on their own instead, each of which splits
+        # (paragraphs by line, tables by row), under a severity rule so the finding still reads as one.
+        rule = Table([[""]], colWidths=[CONTENT_WIDTH], rowHeights=[3])
+        rule.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), severity_color(severity))]))
+        return KeepTogether([rule, Spacer(1, 6), *blocks, Spacer(1, 0.12 * inch)])
     return KeepTogether([card, Spacer(1, 0.12 * inch)])
 
 

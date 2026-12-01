@@ -17,7 +17,7 @@ import pathlib
 import pytest
 from reportlab.platypus import Paragraph, Table
 
-from backend.utilities.pdf.ai_bom_pdf import SCOPE_LIST_SHOWN, _bom_scope_rows, _scope_table_rows
+from backend.utilities.pdf.ai_bom_pdf import _bom_scope_rows
 from backend.utilities.pdf.ai_bom_pdf import generate_pdf as aibom_pdf
 from backend.utilities.pdf.report_branding import get_report_styles
 
@@ -59,6 +59,8 @@ def aibom_payload(n: int) -> dict:
 
 @pytest.mark.parametrize("n", SIZES)
 def test_aibom_pdf_builds_for_many_sub_projects(tmp_path, n):
+    from backend.utilities.pdf.ai_bom_pdf import SCOPE_LIST_SHOWN
+
     out = tmp_path / f"aibom-{n}.pdf"
     aibom_pdf(aibom_payload(n), str(out))  # dev: LayoutError ("MEASURE" cell taller than the 672 pt frame)
     text = _text(out)
@@ -83,6 +85,8 @@ def test_aibom_pdf_builds_for_many_sub_projects(tmp_path, n):
 
 
 def test_short_lists_stay_in_their_value_cell():
+    from backend.utilities.pdf.ai_bom_pdf import _scope_table_rows
+
     payload = aibom_payload(1)  # two model calls, one notebook: printed as before
     rows = _scope_table_rows(payload, _bom_scope_rows(payload), get_report_styles())
     assert [r for r in rows if not isinstance(r[0], str)] == []
@@ -108,3 +112,138 @@ def test_bound_row_heights_splits_only_tall_rows():
     table = Table(out, colWidths=[4.0 * 72, 1.5 * 72])
     assert table.wrap(5.5 * 72, FRAME_HEIGHT)[1] > FRAME_HEIGHT  # taller than a page as a whole: it splits by rows
     assert len(table.split(5.5 * 72, FRAME_HEIGHT)) == 2
+
+
+# ------------------------------------------------------------------------------ the other builders, extreme sizes
+def _inflate(value, n, key=None):
+    """Every free-text field ``n`` times longer ("text item0; text item1; ...") and every list of strings ``n``
+    items long: a finding description, a fix, a location, a CWE / CVE list, a project name."""
+    keep = {"impact", "severity", "issue_severity", "asset_type", "algorithm_type", "crypto_strength", "type",
+            "primitive", "quantum_safe", "quantum_vulnerable", "weak", "confidence", "category", "verdict", "name"}
+    if isinstance(value, dict):
+        return {k: _inflate(v, n, k) for k, v in value.items()}
+    if isinstance(value, list):
+        if value and all(isinstance(i, str) for i in value):
+            return [f"{value[0]}-{i}" for i in range(n)]
+        return [_inflate(i, n) for i in value]
+    if isinstance(value, str) and key not in keep and len(value) > 3:
+        return "; ".join(f"{value} item{i}" for i in range(n))
+    return value
+
+
+@pytest.mark.parametrize("scan_type", ("cbom", "sbom_sca", "sast", "dast", "iac", "mcp", "llm", "ai_bom"))
+def test_code_lane_pdf_builds_with_huge_fields(tmp_path, scan_type):
+    """dev: LayoutError for cbom, sast, dast, iac and ai_bom (a finding card, a catalog panel or the masthead taller
+    than a page)."""
+    import copy
+
+    import test_pdf_export_smoke as smoke
+
+    from backend.utilities.pdf.combined import generate_pdf_for_type, prepare_pdf_export_payload
+
+    payload = _inflate(copy.deepcopy(smoke._typical_payload(scan_type)), 200)
+    out = tmp_path / f"{scan_type}.pdf"
+    generate_pdf_for_type(scan_type, prepare_pdf_export_payload(scan_type, payload), str(out))
+    assert out.read_bytes()[:5] == b"%PDF-"
+
+
+def test_sources_run_pdf_builds_with_200_sources():
+    """dev: LayoutError, the run identity's "Sources" cell (every source name) 1060 pt high."""
+    import datetime as dt
+
+    from backend.utilities.pdf.cbom_run_pdf import build_run_pdf
+
+    n = 200
+    sources = [{"id": i, "name": f"prod-edge-load-balancer-{i:04d}.bank.example", "kind": "tls_endpoint"}
+               for i in range(n)]
+    posture = {"assets": n, "impacts": {"critical": 1, "high": n, "medium": 0, "low": 0}, "pqc_readiness_pct": 12.5,
+               "compliance": [{"framework": "RBI", "clauses": [{"id": "Annex 1", "text": "Use strong crypto " * n,
+                                                                "assets": n,
+                                                                "codes": [f"WEAK_ALGORITHM_{i}" for i in range(n)]}]}],
+               "top_risks": [{"score": 9, "impact": "high", "finding": "RSA-1024 " * n, "location": "/etc/ssl/" * n,
+                              "exposure": "internet", "criticality": "high"}]}
+    findings = [{"impact": "high", "finding": "weak " * n, "name": "x", "type": "algorithm", "location": "/srv/" * n}
+                for _ in range(50)]
+    raw = build_run_pdf(
+        run={"id": 9, "status": "done", "created_at": "2026-11-14T09:00:00Z", "finished_at": "2026-11-14T09:05:00Z",
+             "last_updated": "2026-11-14T09:05:00Z"},
+        sources=sources, posture=posture, heatmap={}, head={}, findings=findings, vex_states={}, provenance=[],
+        at=dt.datetime(2026, 11, 14, 9, 5, tzinfo=dt.timezone.utc), as_of_note=None, findings_cap=100,
+        export_cap=100, cbom_sha256="0" * 64)
+    text = " ".join(_text_bytes(raw).split())
+    # the posture numbers are printed as the run API gives them (Rule P)
+    assert "FINDINGS 201" in text and "Total Issues 201 1 C · 200 H · 0 M · 0 L" in text
+    flat = "".join(text.split())
+    assert all(f"prod-edge-load-balancer-{i:04d}.bank.example" in flat for i in range(n))  # every source, none lost
+
+
+def _text_bytes(raw: bytes) -> str:
+    pypdf = pytest.importorskip("pypdf")
+    reader = pypdf.PdfReader(io.BytesIO(raw))
+    return " ".join(page.extract_text() or "" for page in reader.pages)
+
+
+def test_board_report_and_deliverables_build_for_200_repositories():
+    """The CBOM deliverables (Board Report included) over 200 repositories with long titles, locations, six finding
+    codes per finding and 200 failing requirements: their ``dense_table`` already bounds every cell; this keeps it."""
+    import test_cbom_deliverable_board_report as board
+
+    from backend.utilities.pdf.cbom_deliverables import DELIVERABLES
+
+    codes = ["WEAK_ALGORITHM", "QUANTUM_VULNERABLE", "SHORT_KEY", "DEPRECATED_PROTOCOL", "HARDCODED_KEY"]
+    scans = []
+    for s in range(200):
+        rows = [board._row(f"RSA-1024 in service {s} module {i} " + "legacy " * 20, impact="High", codes=codes,
+                           location=f"services/team_{s:03d}/" + "nested/" * 30 + f"crypto_{i}.py",
+                           quantum_vulnerable=True, quantum_safe=False, key_size="1024") for i in range(3)]
+        scans.append(board.synth(s + 1, board.full_blob(rows, (), {f"KM-{k}": "fail" for k in range(200)}),
+                                 title="repository-" + "x" * 200 + str(s)))
+    view = board.run_fold(scans)
+    for slug, spec in DELIVERABLES.items():
+        assert spec.build(view)[:5] == b"%PDF-", slug
+
+
+def _panels(monkeypatch) -> list:
+    """(title, meta, panel) of every catalog panel append_findings_catalog draws."""
+    from backend.utilities.pdf import report_branding
+
+    drawn: list = []
+    real = report_branding.panel_wrap
+
+    def spy(title, meta, body, *, styles):
+        panel = real(title, meta, body, styles=styles)
+        drawn.append((title, meta, panel))
+        return panel
+
+    monkeypatch.setattr(report_branding, "panel_wrap", spy)
+    return drawn
+
+
+def test_catalog_panels_never_exceed_a_page_and_keep_their_numbers(monkeypatch):
+    from backend.utilities.pdf.report_branding import BLOCK_MAX_HEIGHT, append_findings_catalog
+
+    drawn = _panels(monkeypatch)
+    styles = get_report_styles()
+    rows = [[str(i), "High", Paragraph(f"finding {i} " + ("long title " * 300 if i == 5 else ""),
+                                       styles["table_cell"]), f"app/{i}.py"] for i in range(1, 41)]
+    story: list = []
+    append_findings_catalog(story, catalog_rows=rows, styles=styles)
+    assert len(drawn) > 3
+    assert all(p.wrap(7.1 * 72, 1e6)[1] <= BLOCK_MAX_HEIGHT for _t, _m, p in drawn)
+    metas = [m for _t, m, _p in drawn]
+    assert metas[0] == "40 issues"
+    # finding 5's title spans panels; the numbers say which findings each panel shows, ending at 40
+    assert metas[-1].endswith("–40 of 40")
+    assert any(m.startswith("5–") for m in metas[1:])
+
+
+def test_short_catalog_keeps_its_18_row_panels(monkeypatch):
+    from backend.utilities.pdf.report_branding import append_findings_catalog
+
+    drawn = _panels(monkeypatch)
+    styles = get_report_styles()
+    story: list = []
+    append_findings_catalog(story, catalog_rows=[[str(i), "Low", f"finding {i}", "app.py"] for i in range(1, 41)],
+                            styles=styles)
+    metas = [m for _t, m, _p in drawn]
+    assert metas == ["40 issues", "19–36 of 40", "37–40 of 40"]  # as before the fix
