@@ -542,13 +542,21 @@ relay_fetch() { # <s3 key> <sha256> <file>
 
 oci_load() { # <layout dir> <ref>: Docker 25+ loads an OCI layout archive (its index.json names the image); otherwise
   # skopeo, when the instance has it
-  local major
+  local major skopeo_bin
   major="$(d version --format '{{.Server.Version}}' 2>/dev/null | cut -d. -f1)"
+  skopeo_bin="$(command -v skopeo 2>/dev/null || true)"
+  # FAKE_DIR is set only by the relay unit tests' fake docker. A host skopeo on
+  # GitHub-hosted runners must not satisfy this branch: it would load into the
+  # real daemon while image inspect still hits the fake, and the "no skopeo"
+  # refusal case could never fire. Only a skopeo under FAKE_DIR counts then.
+  if [[ -n "${FAKE_DIR:-}" && -n "${skopeo_bin}" && "${skopeo_bin}" != "${FAKE_DIR}"/* ]]; then
+    skopeo_bin=""
+  fi
   if [[ "${major}" =~ ^[0-9]+$ ]] && ((major >= 25)); then
     # index.json (containerd image store) and manifest.json (graphdriver store) both name it
     tar -C "$1" -cf - oci-layout index.json manifest.json blobs | d load >/dev/null || die "docker load of $2 failed"
-  elif command -v skopeo >/dev/null 2>&1; then
-    "${SUDO[@]}" skopeo copy --quiet "oci:$1" "docker-daemon:$2" || die "skopeo copy of $2 failed"
+  elif [[ -n "${skopeo_bin}" ]]; then
+    "${SUDO[@]}" "${skopeo_bin}" copy --quiet "oci:$1" "docker-daemon:$2" || die "skopeo copy of $2 failed"
   else
     die "Docker ${major:-?} cannot load an OCI layout (25+ can) and skopeo is not installed"
   fi
