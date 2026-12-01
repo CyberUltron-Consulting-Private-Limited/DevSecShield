@@ -1276,16 +1276,18 @@ def _paragraph_height_bound(para: Paragraph, width: float, exact: bool) -> Optio
     of the next is wider than the line width less one space. Each character is counted at most twice that way, so a
     paragraph of total advance ``T`` in lines at least ``a`` wide less one space has at most ``ceil(2T / a)`` lines,
     plus one per explicit line break; its height is lines x leading. ``T`` is the characters' count times the font's
-    widest glyph, or with ``exact`` the text's ``stringWidth`` (the widths ReportLab breaks lines with). None (the
+    widest glyph; with ``exact``, where that gives more than one line, also the text's ``stringWidth`` (the widths
+    ReportLab breaks lines with), and the smaller count is kept. None (the
     caller wraps it) for what this does not model: a bullet, CJK wrapping, autoLeading, a TrueType run (it may be
     shaped). Text in the standard fonts is Windows-1252 here (``report_fonts`` moved the rest to TrueType faces)."""
     style = para.style
     auto = getattr(para, "autoLeading", getattr(style, "autoLeading", ""))
     if para.bulletText or style.wordWrap or auto not in ("", "off", None):
         return None
-    total = 0.0
+    rough = exact_total = 0.0
     breaks = 0
-    space = 0.0
+    widest_space = exact_space = 0.0
+    texts = []
     for frag in para.frags:
         text = getattr(frag, "text", None)
         if text is None or hasattr(frag, "cbDefn") or _shaped_font(frag.fontName):
@@ -1293,30 +1295,34 @@ def _paragraph_height_bound(para: Paragraph, width: float, exact: bool) -> Optio
         if getattr(frag, "lineBreak", False):
             breaks += 1
         if text:
-            if exact:
-                total += pdfmetrics.stringWidth(text, frag.fontName, frag.fontSize)
-                space = max(space, pdfmetrics.stringWidth(" ", frag.fontName, frag.fontSize))
-            else:
-                widest = _WIDEST[frag.fontName] * frag.fontSize / 1000.0
-                total += len(text) * widest
-                space = max(space, widest)
-    line = width - style.leftIndent - style.rightIndent - max(style.firstLineIndent, 0.0) - space
-    if line <= 1.0:
-        return None
-    lines = breaks + max(1, math.ceil(2.0 * total / line)) + (1 if breaks else 0)
-    return lines * style.leading
+            widest = _WIDEST[frag.fontName] * frag.fontSize / 1000.0
+            rough += len(text) * widest
+            widest_space = max(widest_space, widest)
+            texts.append((text, frag))
+    base = width - style.leftIndent - style.rightIndent - max(style.firstLineIndent, 0.0)
+
+    def lines(total: float, space: float) -> Optional[int]:
+        line = base - space
+        if line <= 1.0:
+            return None
+        return breaks + max(1, math.ceil(2.0 * total / line)) + (1 if breaks else 0)
+
+    count = lines(rough, widest_space)
+    least = breaks + 1 + (1 if breaks else 0)  # what lines() gives for any text: the rough bound cannot be beaten
+    if exact and (count is None or count > least):  # the rough bound may be loose: measure the text
+        for text, frag in texts:
+            exact_total += pdfmetrics.stringWidth(text, frag.fontName, frag.fontSize)
+            exact_space = max(exact_space, pdfmetrics.stringWidth(" ", frag.fontName, frag.fontSize))
+        measured = lines(exact_total, exact_space)
+        count = measured if count is None or (measured is not None and measured < count) else count
+    return None if count is None else count * style.leading
 
 
 def fits_within(flowable: Any, width: float, limit: float) -> bool:
-    """``flowable`` is surely no taller than ``limit`` at ``width`` (``height_bound``: a rough bound first, the exact
-    text widths only when the rough one is over ``limit``). False means "not shown": the caller wraps it."""
-    for exact in (False, True):
-        bound = height_bound(flowable, width, exact=exact)
-        if bound is None:
-            return False
-        if bound <= limit:
-            return True
-    return False
+    """``flowable`` is surely no taller than ``limit`` at ``width`` (``height_bound``). False means "not shown": the
+    caller wraps it."""
+    bound = height_bound(flowable, width)
+    return bound is not None and bound <= limit
 
 
 def height_bound(flowable: Any, width: float, *, exact: bool = True) -> Optional[float]:
