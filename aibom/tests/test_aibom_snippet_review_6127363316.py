@@ -22,6 +22,7 @@ import pathlib
 import random
 import secrets
 import string
+import uuid
 
 import pytest
 
@@ -170,6 +171,13 @@ def _rand(alphabet: str, n: int) -> str:
     lambda: _rand(_ALNUM, _RNG.randrange(32, 49)),
     lambda: _rand(_ALNUM + "-_", _RNG.randrange(32, 49)),
     lambda: base64.b64encode(_RNG.randbytes(_RNG.randrange(24, 31))).decode(),
+    # dash-grouped keys and UUIDs (review 6130024346 M1): app passwords, licence / product keys
+    lambda: "-".join(_rand(string.ascii_lowercase, 4) for _ in range(4)),
+    lambda: "-".join(_rand(string.ascii_lowercase + string.digits, 4) for _ in range(4)),
+    lambda: "-".join(_rand(string.ascii_uppercase + string.digits, 5) for _ in range(5)),
+    lambda: "-".join(_rand("0123456789abcdef", 4) for _ in range(4)),
+    lambda: "-".join(_rand(string.ascii_lowercase + string.digits, 6) for _ in range(3)),
+    lambda: str(uuid.UUID(int=_RNG.getrandbits(128), version=4)),
 ])
 def test_random_keys_are_never_read_as_names(make):
     """The wider name grammar does not let keys through: 500 samples of each shape (hex of any length, mixed-case
