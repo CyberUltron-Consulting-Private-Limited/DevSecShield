@@ -293,26 +293,29 @@ _ASSISTIVE_SURFACE_SELECTORS: tuple[str, ...] = (
     'xpath=//*[@aria-label="Enable accessibility"]',
     'xpath=//*[@role="button" and contains(normalize-space(.), "Enable accessibility")]',
 )
-# Cookie/CMP banners only — scoped to dialog/cookie/consent containers OR bare
-# CMP CTAs ("Allow All" / "Accept all") so we never click page-wide "I Agree".
-# Frames (collector.consent.in) are searched separately via _click_roots.
+# Cookie/CMP banners — container-scoped on every frame; bare "Allow All" ONLY in
+# child iframes (collector.consent.in often has no dialog wrapper). Never run the
+# bare CTA xpath on the main frame (would hit "Accept all terms…").
 _CONSENT_CTA_TEXT = (
     'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"accept all") or '
     'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"accept cookies") or '
     'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"allow all cookies") or '
-    'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"allow all")'
+    'translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz")="allow all"'
 )
-_CONSENT_SURFACE_SELECTORS: tuple[str, ...] = (
-    # Scoped to cookie/consent/dialog containers (main frame + iframes).
+_CONSENT_SCOPED_SELECTORS: tuple[str, ...] = (
     'xpath=//*[@role="dialog" or @id="consent" or contains(translate(@class,'
     '"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"cookie") or '
     'contains(translate(@class,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"consent") or '
     'contains(translate(@id,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"cookie") or '
     'contains(translate(@id,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"consent")]'
     f'//*[@role="button" or self::button][{_CONSENT_CTA_TEXT}]',
-    # Bare CMP button text (iframe bodies from consent.in often lack a dialog wrapper).
+)
+# Bare CMP text — iframe-only (see _try_click_consent).
+_CONSENT_FRAME_BARE_SELECTORS: tuple[str, ...] = (
     f'xpath=//*[@role="button" or self::button][{_CONSENT_CTA_TEXT}]',
 )
+# Back-compat alias for tests / callers that inspect the scoped list.
+_CONSENT_SURFACE_SELECTORS: tuple[str, ...] = _CONSENT_SCOPED_SELECTORS
 
 
 def _bounding_box_actionable(box: dict[str, Any] | None) -> bool:
@@ -375,26 +378,22 @@ def _click_roots(page: Any) -> list[Any]:
     return roots
 
 
-def _try_click_first_visible(page: Any, selectors: tuple[str, ...], *, timeout_ms: int) -> bool:
-    """Click the first matching control across page + iframes. Best-effort; never raises.
-
-    Uses a shared deadline so missing Flutter/consent UI on ordinary pages does not
-    multiply into multi-second waits per selector. Falls back to force/JS when the
-    bounding box is invalid (Flutter Enable accessibility).
-    """
-    total_ms = max(400, min(int(timeout_ms), 4_000))
-    deadline = time.monotonic() + (total_ms / 1000.0)
-    roots = _click_roots(page)
-    per = max(150, min(total_ms // max(1, len(selectors) * max(1, len(roots))), 600))
+def _try_click_selectors_on_roots(
+    roots: list[Any],
+    selectors: tuple[str, ...],
+    *,
+    deadline: float,
+    per_ms: int,
+) -> bool:
+    """Shared click loop over roots × selectors. Best-effort; never raises."""
     for root in roots:
         for sel in selectors:
             remaining_ms = int((deadline - time.monotonic()) * 1000)
             if remaining_ms < 100:
                 return False
-            budget = min(per, remaining_ms)
+            budget = min(per_ms, remaining_ms)
             try:
                 loc = root.locator(sel).first
-                # Fast miss: skip wait when the node is absent from the DOM.
                 try:
                     if loc.count() == 0:
                         continue
@@ -416,6 +415,42 @@ def _try_click_first_visible(page: Any, selectors: tuple[str, ...], *, timeout_m
     return False
 
 
+def _try_click_first_visible(page: Any, selectors: tuple[str, ...], *, timeout_ms: int) -> bool:
+    """Click the first matching control across page + iframes. Best-effort; never raises.
+
+    Uses a shared deadline so missing Flutter/consent UI on ordinary pages does not
+    multiply into multi-second waits per selector. Falls back to force/JS when the
+    bounding box is invalid (Flutter Enable accessibility).
+    """
+    total_ms = max(400, min(int(timeout_ms), 4_000))
+    deadline = time.monotonic() + (total_ms / 1000.0)
+    roots = _click_roots(page)
+    per = max(150, min(total_ms // max(1, len(selectors) * max(1, len(roots))), 600))
+    return _try_click_selectors_on_roots(roots, selectors, deadline=deadline, per_ms=per)
+
+
+def _child_frames(page: Any) -> list[Any]:
+    """Child frames only (excludes main page / main_frame)."""
+    roots = _click_roots(page)
+    return [r for r in roots[1:]] if roots else []
+
+
+def _try_click_consent(page: Any, *, timeout_ms: int) -> bool:
+    """Dismiss CMP: scoped selectors on all roots, then bare Allow All on iframes only."""
+    total_ms = max(400, min(int(timeout_ms), 2_000))
+    deadline = time.monotonic() + (total_ms / 1000.0)
+    all_roots = _click_roots(page)
+    per = max(150, min(total_ms // max(1, len(_CONSENT_SCOPED_SELECTORS) * max(1, len(all_roots))), 600))
+    if _try_click_selectors_on_roots(all_roots, _CONSENT_SCOPED_SELECTORS, deadline=deadline, per_ms=per):
+        return True
+    frames = _child_frames(page)
+    if not frames:
+        return False
+    remaining = max(100, int((deadline - time.monotonic()) * 1000))
+    per_f = max(150, min(remaining // max(1, len(_CONSENT_FRAME_BARE_SELECTORS) * len(frames)), 600))
+    return _try_click_selectors_on_roots(frames, _CONSENT_FRAME_BARE_SELECTORS, deadline=deadline, per_ms=per_f)
+
+
 def enable_assistive_login_surface(page: Any, *, timeout_ms: int = 3_000) -> bool:
     """Unlock Flutter/aria semantics (and narrow consent UI) so OTP form xpaths resolve.
 
@@ -425,11 +460,11 @@ def enable_assistive_login_surface(page: Any, *, timeout_ms: int = 3_000) -> boo
 
     Order: dismiss consent overlays first (they cover Flutter's Enable accessibility),
     then click the assistive-semantics control so aria-label form nodes materialize.
-    Consent CTAs are searched in iframes; Flutter a11y uses force/JS when geometry is bad.
+    Bare Allow All is iframe-only; Flutter a11y uses force/JS when geometry is bad.
     """
     clicked = False
     # Consent overlays often sit above the Flutter a11y placeholder.
-    if _try_click_first_visible(page, _CONSENT_SURFACE_SELECTORS, timeout_ms=min(timeout_ms, 2_000)):
+    if _try_click_consent(page, timeout_ms=min(timeout_ms, 2_000)):
         clicked = True
         try:
             page.wait_for_timeout(250)

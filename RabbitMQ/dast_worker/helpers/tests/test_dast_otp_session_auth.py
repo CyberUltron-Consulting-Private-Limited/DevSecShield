@@ -151,7 +151,9 @@ def _make_otp_server():
 
             if path == "/flutter-iframe-consent":
                 # Consent CTA lives only inside an iframe (collector.consent.in shape).
+                # Main frame also has a trap "Accept all terms…" that must NOT be clicked.
                 html = b"""<!doctype html><html><body>
+                <button type="button" id="terms-trap">Accept all terms and conditions</button>
                 <div id="overlay" style="position:fixed;inset:0;background:#fff;z-index:9">
                   <iframe id="cmp" src="/cmp-frame" title="consent" style="width:100%;height:120px;border:0"></iframe>
                 </div>
@@ -161,11 +163,41 @@ def _make_otp_server():
                   <input aria-label="Please enter your Mobile Number" id="mobile" type="text" />
                 </div>
                 <script>
+                window.__termsTrapClicks = 0;
+                document.getElementById('terms-trap').onclick = function () {
+                  window.__termsTrapClicks += 1;
+                };
                 window.addEventListener('message', function (ev) {
                   if (ev.data && ev.data.type === 'cmp-allow-all') {
                     document.getElementById('overlay').remove();
                   }
                 });
+                document.getElementById('enable-a11y').onclick = function () {
+                  this.remove();
+                  document.getElementById('a11y-form').style.display = 'block';
+                };
+                </script>
+                </body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html)
+                return
+
+            if path == "/main-terms-only":
+                # Negative: main-frame "Accept all terms…" alone must not be treated as CMP.
+                html = b"""<!doctype html><html><body>
+                <button type="button" id="terms-trap">Accept all terms and conditions</button>
+                <flt-semantics-placeholder role="button" tabindex="0" id="enable-a11y"
+                  aria-label="Enable accessibility">Enable accessibility</flt-semantics-placeholder>
+                <div id="a11y-form" style="display:none">
+                  <input aria-label="Please enter your Mobile Number" id="mobile" type="text" />
+                </div>
+                <script>
+                window.__termsTrapClicks = 0;
+                document.getElementById('terms-trap').onclick = function () {
+                  window.__termsTrapClicks += 1;
+                };
                 document.getElementById('enable-a11y').onclick = function () {
                   this.remove();
                   document.getElementById('a11y-form').style.display = 'block';
@@ -707,24 +739,21 @@ def test_otp_login_enables_assistive_surface_before_username_fill() -> None:
 
 
 def test_consent_selectors_never_match_generic_agree_ctas() -> None:
-    """Consent prep must stay CMP-scoped — never page-wide I Agree / bare Accept."""
+    """Main-frame consent stays dialog/cookie/consent-scoped; bare Allow All is iframe-only."""
     from helpers.agent import session_auth as sa
 
-    joined = "\n".join(sa._CONSENT_SURFACE_SELECTORS).lower()
-    assert "i agree" not in joined
-    assert "allow all" in joined  # Chola One collector.consent.in CTA
-    # Unscoped CSS button:has-text Accept* would false-click login CTAs.
-    for sel in sa._CONSENT_SURFACE_SELECTORS:
+    scoped = "\n".join(sa._CONSENT_SCOPED_SELECTORS).lower()
+    bare = "\n".join(sa._CONSENT_FRAME_BARE_SELECTORS).lower()
+    assert "i agree" not in scoped
+    assert "i agree" not in bare
+    assert "allow all" in bare  # Chola One collector.consent.in CTA (iframe-only)
+    for sel in sa._CONSENT_SCOPED_SELECTORS:
         assert "button:has-text" not in sel
         low = sel.lower()
-        assert (
-            "cookie" in low
-            or "consent" in low
-            or "dialog" in low
-            or "allow all" in low
-            or "accept all" in low
-            or "accept cookies" in low
-        )
+        assert "cookie" in low or "consent" in low or "dialog" in low
+    for sel in sa._CONSENT_FRAME_BARE_SELECTORS:
+        assert "button:has-text" not in sel
+        assert "allow all" in sel.lower() or "accept all" in sel.lower()
 
 
 def test_bounding_box_actionable_rejects_flutter_offbox_geometry() -> None:
@@ -910,7 +939,7 @@ def test_enable_assistive_unlocks_invalid_bounding_box_a11y(monkeypatch: pytest.
 
 
 def test_enable_assistive_clicks_allow_all_inside_iframe(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Allow All CTA in a child iframe must dismiss overlay before Flutter a11y click."""
+    """Allow All in iframe dismisses overlay; main-frame Accept-all-terms trap must stay unclicked."""
     playwright = pytest.importorskip("playwright.sync_api")
     if not _chromium_available(playwright, monkeypatch):
         pytest.skip("Playwright Chromium browser binary unavailable in this environment")
@@ -929,6 +958,32 @@ def test_enable_assistive_clicks_allow_all_inside_iframe(monkeypatch: pytest.Mon
                 assert clicked is True
                 page.locator("#mobile").wait_for(state="visible", timeout=4_000)
                 assert page.locator("#overlay").count() == 0
+                assert page.evaluate("window.__termsTrapClicks") == 0
+            finally:
+                browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_main_frame_accept_all_terms_is_not_consent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bare Accept-all-terms on the main frame must not be clicked as CMP."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    srv, port, _state, _cookie, _bearer = _make_otp_server()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.goto(f"{base}/main-terms-only", wait_until="domcontentloaded")
+                clicked = enable_assistive_login_surface(page, timeout_ms=4_000)
+                assert clicked is True  # a11y still runs
+                page.locator("#mobile").wait_for(state="visible", timeout=3_000)
+                assert page.evaluate("window.__termsTrapClicks") == 0
             finally:
                 browser.close()
     finally:
