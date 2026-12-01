@@ -635,6 +635,19 @@ def test_otp_login_enables_assistive_surface_before_username_fill() -> None:
     assert "flt-semantics-placeholder" in inspect.getsource(sa)
 
 
+def test_consent_selectors_never_match_generic_agree_ctas() -> None:
+    """Consent prep must stay cookie/CMP-scoped — never page-wide I Agree / bare Accept."""
+    from helpers.agent import session_auth as sa
+
+    joined = "\n".join(sa._CONSENT_SURFACE_SELECTORS).lower()
+    assert "i agree" not in joined
+    assert "i agree" not in joined.replace(" ", "")
+    # Unscoped CSS button:has-text Accept* would false-click login CTAs.
+    for sel in sa._CONSENT_SURFACE_SELECTORS:
+        assert "button:has-text" not in sel
+        assert "cookie" in sel.lower() or "consent" in sel.lower() or "dialog" in sel.lower()
+
+
 def _chromium_available(playwright, monkeypatch: pytest.MonkeyPatch) -> bool:
     import os
 

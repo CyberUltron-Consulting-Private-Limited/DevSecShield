@@ -293,13 +293,19 @@ _ASSISTIVE_SURFACE_SELECTORS: tuple[str, ...] = (
     'xpath=//*[@aria-label="Enable accessibility"]',
     'xpath=//*[@role="button" and contains(normalize-space(.), "Enable accessibility")]',
 )
+# Cookie/CMP banners only — scoped to dialog/cookie/consent containers so we never
+# click page-wide "I Agree" / bare "Accept" login or T&C CTAs (banking OTP false step).
 _CONSENT_SURFACE_SELECTORS: tuple[str, ...] = (
-    'xpath=//*[@role="button" and (contains(normalize-space(.), "Accept all") or '
-    'contains(normalize-space(.), "Accept All") or contains(normalize-space(.), "Accept cookies") or '
-    'contains(normalize-space(.), "I Agree") or contains(normalize-space(.), "I agree"))]',
-    'button:has-text("Accept all")',
-    'button:has-text("Accept All")',
-    'button:has-text("Accept cookies")',
+    'xpath=//*[@role="dialog" or @id="consent" or contains(translate(@class,'
+    '"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"cookie") or '
+    'contains(translate(@class,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"consent") or '
+    'contains(translate(@id,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"cookie") or '
+    'contains(translate(@id,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"consent")]'
+    '//*[@role="button" or self::button]['
+    'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"accept all") or '
+    'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"accept cookies") or '
+    'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"allow all cookies")'
+    ']',
 )
 
 
@@ -482,17 +488,22 @@ def login_with_otp_form(
 
                 # Flutter web: aria-label nodes (e.g. Mobile Number) only exist after
                 # "Enable accessibility". Consent banners may also block the control.
+                # One short retry covers late-hydrating Flutter shells.
                 enable_assistive_login_surface(page, timeout_ms=min(timeout_ms, 4_000))
 
                 # Step 1: Enter mobile number / email
                 user_loc = page.locator(f"xpath={auth.xpath_of_username_field}").first
                 try:
-                    user_loc.wait_for(state="visible", timeout=timeout_ms)
-                except Exception as exc:
-                    raise DastAuthError(
-                        "OTP login username field not visible after accessibility/consent prep "
-                        f"(check Flutter 'Enable accessibility' / consent overlays): {exc}"
-                    ) from exc
+                    user_loc.wait_for(state="visible", timeout=min(timeout_ms, 8_000))
+                except Exception:
+                    enable_assistive_login_surface(page, timeout_ms=min(timeout_ms, 3_000))
+                    try:
+                        user_loc.wait_for(state="visible", timeout=timeout_ms)
+                    except Exception as exc:
+                        raise DastAuthError(
+                            "OTP login username field not visible after accessibility/consent prep "
+                            f"(check Flutter 'Enable accessibility' / consent overlays): {exc}"
+                        ) from exc
                 user_loc.click()
                 user_loc.fill((auth.username or "").strip())
 
