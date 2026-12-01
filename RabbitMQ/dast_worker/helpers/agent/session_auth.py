@@ -284,6 +284,88 @@ def _launch_browser_kwargs(egress_proxy: str, playwright_browser_type: Any = Non
     return kwargs
 
 
+# Flutter web hides aria-label form nodes until the operator enables semantics
+# (flt-semantics-placeholder / "Enable accessibility"). Cookie banners sometimes
+# cover the control; both are best-effort clicks before username fill.
+_ASSISTIVE_SURFACE_SELECTORS: tuple[str, ...] = (
+    "flt-semantics-placeholder",
+    '[aria-label="Enable accessibility"]',
+    'xpath=//*[@aria-label="Enable accessibility"]',
+    'xpath=//*[@role="button" and contains(normalize-space(.), "Enable accessibility")]',
+)
+# Cookie/CMP banners only — scoped to dialog/cookie/consent containers so we never
+# click page-wide "I Agree" / bare "Accept" login or T&C CTAs (banking OTP false step).
+_CONSENT_SURFACE_SELECTORS: tuple[str, ...] = (
+    'xpath=//*[@role="dialog" or @id="consent" or contains(translate(@class,'
+    '"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"cookie") or '
+    'contains(translate(@class,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"consent") or '
+    'contains(translate(@id,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"cookie") or '
+    'contains(translate(@id,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"consent")]'
+    '//*[@role="button" or self::button]['
+    'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"accept all") or '
+    'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"accept cookies") or '
+    'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"allow all cookies")'
+    ']',
+)
+
+
+def _try_click_first_visible(page: Any, selectors: tuple[str, ...], *, timeout_ms: int) -> bool:
+    """Click the first visible matching control. Best-effort; never raises.
+
+    Uses a shared deadline so missing Flutter/consent UI on ordinary pages does not
+    multiply into multi-second waits per selector.
+    """
+    total_ms = max(400, min(int(timeout_ms), 4_000))
+    deadline = time.monotonic() + (total_ms / 1000.0)
+    per = max(150, min(total_ms // max(1, len(selectors)), 600))
+    for sel in selectors:
+        remaining_ms = int((deadline - time.monotonic()) * 1000)
+        if remaining_ms < 100:
+            break
+        budget = min(per, remaining_ms)
+        try:
+            loc = page.locator(sel).first
+            # Fast miss: skip wait when the node is absent from the DOM.
+            try:
+                if loc.count() == 0:
+                    continue
+            except Exception:
+                pass
+            loc.wait_for(state="visible", timeout=budget)
+            loc.click(timeout=budget)
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def enable_assistive_login_surface(page: Any, *, timeout_ms: int = 3_000) -> bool:
+    """Unlock Flutter/aria semantics (and narrow consent UI) so OTP form xpaths resolve.
+
+    Returns True when at least one control was clicked. Absence of the controls is not an
+    error (non-Flutter targets). Callers still fail closed if the username field never
+    becomes visible afterward.
+
+    Order: dismiss consent overlays first (they cover Flutter's Enable accessibility),
+    then click the assistive-semantics control so aria-label form nodes materialize.
+    """
+    clicked = False
+    # Consent overlays often sit above the Flutter a11y placeholder.
+    if _try_click_first_visible(page, _CONSENT_SURFACE_SELECTORS, timeout_ms=min(timeout_ms, 2_000)):
+        clicked = True
+        try:
+            page.wait_for_timeout(250)
+        except Exception:
+            pass
+    if _try_click_first_visible(page, _ASSISTIVE_SURFACE_SELECTORS, timeout_ms=timeout_ms):
+        clicked = True
+        try:
+            page.wait_for_timeout(400)
+        except Exception:
+            pass
+    return clicked
+
+
 def _fill_otp_or_pin(page: Any, xpath: str, value: str, timeout_ms: int = 15_000) -> None:
     """Fill a single OTP/MPIN box OR split multi-digit OTP inputs."""
     locator = page.locator(f"xpath={xpath}")
@@ -399,10 +481,29 @@ def login_with_otp_form(
 
                 page.on("request", _on_request)
                 page.goto(auth.login_url, wait_until="domcontentloaded", timeout=timeout_ms)
+                try:
+                    page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 5_000))
+                except Exception:
+                    page.wait_for_timeout(300)
+
+                # Flutter web: aria-label nodes (e.g. Mobile Number) only exist after
+                # "Enable accessibility". Consent banners may also block the control.
+                # One short retry covers late-hydrating Flutter shells.
+                enable_assistive_login_surface(page, timeout_ms=min(timeout_ms, 4_000))
 
                 # Step 1: Enter mobile number / email
                 user_loc = page.locator(f"xpath={auth.xpath_of_username_field}").first
-                user_loc.wait_for(state="visible", timeout=timeout_ms)
+                try:
+                    user_loc.wait_for(state="visible", timeout=min(timeout_ms, 8_000))
+                except Exception:
+                    enable_assistive_login_surface(page, timeout_ms=min(timeout_ms, 3_000))
+                    try:
+                        user_loc.wait_for(state="visible", timeout=timeout_ms)
+                    except Exception as exc:
+                        raise DastAuthError(
+                            "OTP login username field not visible after accessibility/consent prep "
+                            f"(check Flutter 'Enable accessibility' / consent overlays): {exc}"
+                        ) from exc
                 user_loc.click()
                 user_loc.fill((auth.username or "").strip())
 
