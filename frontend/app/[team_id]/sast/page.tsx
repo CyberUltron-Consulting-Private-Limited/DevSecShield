@@ -374,8 +374,8 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
         repoUrl: r.repo_url ?? null,
         zipFileUsed: r.zip_file_used,
         issues: r.issues,
-        // the scan's one 0-100 risk score (risk_posture); an older backend's row has none: "—"
-        riskScore: postureScore(r) ?? 0,
+        // the scan's one 0-100 risk score (risk_posture); an older backend's row has none: "—", toned grey (null)
+        riskScore: postureScore(r),
         riskText: riskCellText(r),
         trend: r.trend,
         language: r.language,
@@ -412,13 +412,13 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
           repoUrl: repoUrl ?? null,
           zipFileUsed,
           issues: total,
-          riskScore: postureScore(s) ?? 0,
+          riskScore: postureScore(s),
           riskText: riskCellText(s),
           trend: "—" as string,
           language: displayLang,
         };
       })
-      .sort((a, b) => b.riskScore - a.riskScore)
+      .sort((a, b) => (b.riskScore ?? -1) - (a.riskScore ?? -1))
       .slice(0, 5);
   }, [scansListData, dashboardData.top_repos_by_risk]);
 
@@ -647,7 +647,8 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                           </div>
                         </div>
                         <Badge
-                          className={`shrink-0 font-bold text-xs ${r.riskScore >= 50 ? "bg-red-500" : r.riskScore >= 30 ? "bg-amber-500" : "bg-amber-400"}`}
+                          // the band table every tile uses (riskTone); no score stays grey (review of #512)
+                          className={`shrink-0 font-bold text-xs ${riskTone(r.riskScore).box} ${riskTone(r.riskScore).icon}`}
                         >
                           {r.riskText}
                         </Badge>
@@ -1689,11 +1690,11 @@ export default function SASTPage() {
                                         <CardContent className="p-0">
                                           {(() => {
                                             const score = getDisplayRiskScore(conversation);
-                                            const isHigh = score != null && score >= 50;
+                                            const tone = riskTone(score); // the band table; no score: grey
                                             return (
                                               <div className="flex flex-col items-start gap-2">
-                                                <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${isHigh ? "bg-red-500/15 dark:bg-red-500/10" : "bg-amber-500/15 dark:bg-amber-500/10"}`}>
-                                                  <Shield className={`h-4 w-4 ${isHigh ? "text-red-500" : "text-amber-500"}`} />
+                                                <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${tone.box}`}>
+                                                  <Shield className={`h-4 w-4 ${tone.icon}`} />
                                                 </div>
                                                 <div>
                                                   <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Risk Score <InfoTip id="sast.table.risk" /></p>
