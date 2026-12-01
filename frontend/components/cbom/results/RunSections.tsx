@@ -112,7 +112,7 @@ export function RunHeaderMeta({ teamId, run, sources }: { teamId: number; run: C
             {/* pre-staging QA 3 Q1-01: a source deleted since (its jobs have no source any more), outside the badge's
                 truncation so it is always read */}
             {s.id == null && (
-              <span className="rounded-full border border-zinc-300 px-1.5 text-[11px] font-medium text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
+              <span className="whitespace-nowrap rounded-full border border-zinc-300 px-1.5 text-[11px] font-medium text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
                     data-testid="run-results-source-deleted">Deleted source</span>
             )}
             </span>
