@@ -361,6 +361,30 @@ def _click_locator_resilient(loc: Any, *, budget_ms: int) -> bool:
         return False
 
 
+def _click_xpath_resilient(page: Any, xpath: str, *, timeout_ms: int) -> None:
+    """Wait for an xpath control, then click via normal → force → JS (Flutter Verify / Get OTP).
+
+    Plain ``locator.click()`` times out on Chola One ``flt-semantics`` Verify buttons
+    (invalid / off-box geometry) even when Session Import's JS ``el.click()`` works on
+    the same control. Raises ``DastAuthError`` when every strategy fails.
+    """
+    xp = (xpath or "").strip()
+    if not xp:
+        raise DastAuthError("OTP login click xpath is empty")
+    loc = page.locator(f"xpath={xp}").first
+    budget = max(500, int(timeout_ms))
+    try:
+        loc.wait_for(state="attached", timeout=budget)
+    except Exception:
+        loc.wait_for(state="visible", timeout=budget)
+    click_budget = min(budget, max(1_000, budget // 2))
+    if not _click_locator_resilient(loc, budget_ms=click_budget):
+        raise DastAuthError(
+            "OTP login control not clickable after normal/force/JS attempts "
+            f"(xpath={xp[:160]})"
+        )
+
+
 def _click_roots(page: Any) -> list[Any]:
     """Main page plus child frames (CMP iframes like collector.consent.in)."""
     roots: list[Any] = [page]
@@ -707,9 +731,10 @@ def login_with_otp_form(
 
                 # Step 2 (optional): Click "Send OTP" / "Continue", then wait for OTP UI
                 if auth.xpath_of_send_otp_button and auth.xpath_of_send_otp_button.strip():
-                    send_btn = page.locator(f"xpath={auth.xpath_of_send_otp_button}").first
-                    send_btn.wait_for(state="visible", timeout=timeout_ms)
-                    send_btn.click()
+                    # Flutter Get OTP can be flt-semantics — same resilient path as Verify.
+                    _click_xpath_resilient(
+                        page, auth.xpath_of_send_otp_button, timeout_ms=timeout_ms
+                    )
                     try:
                         page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 5_000))
                     except Exception:
@@ -728,9 +753,10 @@ def login_with_otp_form(
                     raise DastAuthError("OTP value could not be resolved")
                 _fill_otp_or_pin(page, auth.xpath_of_otp_field or "", otp_value, timeout_ms=min(timeout_ms, 20_000))
                 pre_otp_url = page.url or ""
-                submit_btn = page.locator(f"xpath={auth.xpath_of_submit_button}").first
-                submit_btn.wait_for(state="visible", timeout=timeout_ms)
-                submit_btn.click()
+                # P0: Chola One Verify is flt-semantics; plain .click() times out 60s.
+                _click_xpath_resilient(
+                    page, auth.xpath_of_submit_button or "", timeout_ms=timeout_ms
+                )
                 if not (auth.mpin and auth.mpin.strip() and auth.xpath_of_mpin_field):
                     _wait_after_submit(page, pre_otp_url, timeout_ms=min(timeout_ms, 8_000))
                 else:
@@ -741,9 +767,9 @@ def login_with_otp_form(
                     _fill_otp_or_pin(page, auth.xpath_of_mpin_field, auth.mpin.strip(), timeout_ms=min(timeout_ms, 20_000))
                     pre_mpin_url = page.url or ""
                     if auth.xpath_of_mpin_submit_button and auth.xpath_of_mpin_submit_button.strip():
-                        mpin_btn = page.locator(f"xpath={auth.xpath_of_mpin_submit_button}").first
-                        mpin_btn.wait_for(state="visible", timeout=timeout_ms)
-                        mpin_btn.click()
+                        _click_xpath_resilient(
+                            page, auth.xpath_of_mpin_submit_button, timeout_ms=timeout_ms
+                        )
                     _wait_after_submit(page, pre_mpin_url, timeout_ms=min(timeout_ms, 8_000))
 
                 # Capture cookies for the *target* origin only. Merging login-origin host-only
