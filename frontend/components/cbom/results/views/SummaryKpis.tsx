@@ -109,7 +109,7 @@ export function ScanSummaryKpis({ dashboard }: { dashboard: CbomScanDashboardDat
   return (
     <section className="space-y-3 min-w-0" data-testid="code-summary-kpis">
       <h2 className="text-base font-semibold text-zinc-900 dark:text-white">Scan summary</h2>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-7 gap-3 content-start" data-testid="code-kpi-tiles">
+      <div className="grid grid-cols-2 lg:grid-cols-4 2xl:grid-cols-7 gap-3 content-start max-lg:[&>*:last-child:nth-child(odd)]:col-span-2" data-testid="code-kpi-tiles">
         {kpiTiles({ dashboard, metricsAvailable: true }).map((t) => (
           <KpiTile key={t.key} label={t.label} value={t.value} hint={t.hint} icon={t.icon} box={t.box} infoId={t.tip} testId={`code-kpi-${t.key}`} />
         ))}
