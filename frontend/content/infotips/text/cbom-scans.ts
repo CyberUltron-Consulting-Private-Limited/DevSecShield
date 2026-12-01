@@ -83,9 +83,9 @@ const TEXT = {
   },
   // src: backend/utilities/cbom_sources/cbom_metrics.py:20-21, backend/utilities/cbom_sources/cbom_metrics.py:82-89 — 0-10 over findings: critical 9, high 7, medium 5, low 2
   "cbom.kpi.avg_risk": {
-    what: "Average risk of the crypto findings, 0 to 10: Critical counts 9, High 7, Medium 5, Low 2. Clean inventory rows are not findings and are left out.",
+    what: "The team's risk score, 0 to 100, with its grade: 4 x (10 per Critical + 5 per High + 2 per Medium + 1 per Low finding) over the current scans and collections, set by the worst severity found: any Critical 70+, any High 50–69, any Medium 15–49, Low only 0–14. \"Not assessed\" when nothing was inventoried to judge. The Board Report prints the same grade.",
     why: "One number to compare crypto risk over time.",
-    example: "One High and one Low finding: (7 + 2) / 2 = 4.5.",
+    example: "One High and one Low finding: 4 x (5 + 1) = 24, raised to 50 by the High floor: 50 · D.",
   },
   // src: backend/routers/cbom_deliverables.py:1-20 — PDFs built in memory from every completed CBOM scan; no language model; no credits charged by the route
   "cbom.deliverables": {

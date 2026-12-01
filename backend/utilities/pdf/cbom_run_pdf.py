@@ -17,6 +17,7 @@ from reportlab.lib.units import inch
 from reportlab.platypus import CondPageBreak, PageBreak, Paragraph, SimpleDocTemplate, Spacer
 
 from backend.utilities.pdf.report_branding import (
+    CBOM_METHOD_NOTE,
     append_executive_summary,
     append_findings_catalog,
     count_label,
@@ -57,6 +58,28 @@ def _p(text: Any, styles: dict, style: str = "table_cell") -> Paragraph:
     return Paragraph(escape_html(str(text if text is not None else "—")), styles[style])
 
 
+# The headline's words for a run whose status alone says it has no score (``cbom_metrics.run_risk_gate``): the list
+# row and the results card show "incomplete" and "—" for the same runs (review 6112258694 of #505)
+# short, so the risk card is no taller than the KPI cards beside it (review of #512, nit); the sentence below says why
+RUN_HEADLINE_WORDS = {
+    "incomplete": "Incomplete run: no grade",
+    "not_scored": "Not scored: run unfinished",
+}
+# printed in place of the scoring method under a "—" headline (the method explains a number; review of #512, nit)
+RUN_NO_SCORE_SENTENCE = {
+    "incomplete": "Not every source was read in full, so no score or grade is given for this run.",
+    "not_scored": "The run did not finish, so no score or grade is given.",
+}
+
+
+def _no_score_note(status: Any) -> str | None:
+    """The "Risk score:" line of a run whose status alone says it has no score (``cbom_metrics.run_risk_gate``)."""
+    from backend.utilities.cbom_sources.cbom_metrics import run_risk_gate  # noqa: PLC0415
+
+    gate = run_risk_gate(status)
+    return None if gate is None else RUN_NO_SCORE_SENTENCE[gate]
+
+
 def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture: dict[str, Any],
                   heatmap: dict[str, Any], head: dict[str, Any], findings: list[dict[str, Any]],
                   vex_states: dict[str, int],
@@ -94,6 +117,10 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
     generated = at.strftime("%b %d, %Y · %H:%M UTC")  # the run's time (run_deliverables.stamp), not the request's
     truncated = meta.get("zs:truncated") == "true"
     mosca = posture.get("mosca") or {}
+    # the headline follows the run's status first, as the list row and the results card (Rule P; review 6112258694):
+    # a partial run is "incomplete" and an unfinished one "not scored" whatever its counts; a done run is scored, or
+    # "Not assessed" when it inventoried nothing
+    not_assessed, risk_override = run_headline(run.get("status"), posture)
 
     overview = [
         ("Scan type", "CBOM Sources run (collected from infrastructure)"),
@@ -120,6 +147,9 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
     else:
         append_executive_summary(
             summary_part, report_key="cbom", overview_rows=overview,
+            # the scoring method explains a number: none under a "—" headline (review of #512, nit)
+            posture_method=risk_override is None, method_note=CBOM_METHOD_NOTE,
+            not_assessed=not_assessed, risk_override=risk_override, risk_note=_no_score_note(run.get("status")),
             severity_counts={count_label(k): v for k, v in impacts.items() if v},
             styles=styles, extra_tables=extra_tables, project_name=f"Sources run #{run['id']}",
             scan_time=_duration(run), scan_time_hint="Still collecting" if as_of_note else f"Run {run['status']}",
@@ -410,3 +440,27 @@ def _duration(run: dict[str, Any]) -> str:
         return "—"
     seconds = int((b - a).total_seconds())
     return f"{seconds // 60}m {seconds % 60}s" if seconds >= 60 else f"{seconds}s"
+
+
+def run_headline(status: Any, posture: Any) -> tuple[str | None, tuple[str, str, str] | None]:
+    """``(not_assessed, risk_override)`` for ``append_executive_summary``: the status gate
+    (``cbom_metrics.run_risk_gate``, the one rule of the run's list row and results card) before the counts."""
+    from backend.utilities.cbom_sources.cbom_metrics import run_risk_gate  # noqa: PLC0415
+
+    gate = run_risk_gate(status)
+    if gate is not None:
+        return None, ("—", "—", RUN_HEADLINE_WORDS[gate])
+    return headline_not_assessed(posture), None
+
+
+def headline_not_assessed(posture: Any) -> str | None:
+    """Why this run's headline prints "Not assessed" (no grade letter, no band word), or None when it has a score:
+    the roll-up's one rule (``cbom_team_rollup.run_not_assessed``; review 6108374811 of #505) over the run posture's
+    own numbers, the ones this report prints as "Assets judged" and "Findings"."""
+    from backend.utilities.dashboard.cbom_team_rollup import RUN_NOT_ASSESSED_REASONS, run_not_assessed  # noqa: PLC0415
+
+    data = posture if isinstance(posture, dict) else {}
+    impacts = data.get("impacts") if isinstance(data.get("impacts"), dict) else {}
+    findings = sum(int(v or 0) for v in impacts.values() if isinstance(v, (int, float)))
+    code = run_not_assessed(data.get("assets"), findings)
+    return None if code is None else RUN_NOT_ASSESSED_REASONS[code]

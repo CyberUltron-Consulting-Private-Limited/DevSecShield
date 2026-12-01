@@ -5,7 +5,8 @@ Staging (peva3/SmarterRouter, ai_bom #9): 0 critical, 0 high, 10 medium, 32 low 
 
 * the PDF grade uses ``report_branding.compute_posture_risk_score``, the same formula as the engine's
   ``aibom.score.scorer.posture_score`` (pinned below over a grid of counts), never worse than the worst severity;
-* the PDF's "Average risk score (0-10)" and the dashboard card use the app's one 0-10 scale (``risk_scale``);
+* the PDF's summary rows and the results tile show that same posture score, grade and words, never a second 0-10
+  average (PR #500 takeover);
 * the PDF lists the SOW AI BOM checks (CERT-In AIBOM, RBI FREE-AI, SEBI CSCRF, NIST AI RMF, EU AI Act Annex IV) with
   every requirement's verdict, and no out-of-scope healthcare framework row.
 
@@ -22,7 +23,11 @@ import pytest
 
 from backend.utilities.dashboard.risk_scale import average_risk_of
 from backend.utilities.pdf.ai_bom_pdf import generate_pdf
-from backend.utilities.pdf.report_branding import compute_posture_risk_score, compute_risk_score
+from backend.utilities.pdf.report_branding import (
+    compute_posture_risk_score,
+    compute_risk_score,
+    compute_risk_score_band,
+)
 
 _AIBOM_SRC = pathlib.Path(__file__).resolve().parents[2] / "aibom" / "src"
 
@@ -54,9 +59,16 @@ def test_pdf_grade_and_engine_score_are_one_function(engine_posture_score):
         if not critical and not high:
             assert grade not in ("F", "D"), counts
         if not critical and not high and not medium:
-            assert grade in ("A", "B"), counts
-        if critical:  # with a critical finding nothing is capped: the shared grade stands
-            assert (score, grade, band) == compute_risk_score(*counts)
+            assert grade == "A", counts  # grade A = the worst finding is Low
+        if medium and not critical and not high:
+            assert grade in ("B", "C"), counts
+        if critical:  # the critical band (70-100, F): nothing is capped, the floor lifts it to 70 at least
+            uncapped = min(100, 4 * (10 * critical + 5 * high + 2 * medium + low))  # the bare weighted formula
+            assert compute_risk_score(*counts) == (score, grade, band), counts  # one score (#505)
+            assert (score, grade, band) == compute_risk_score_band(max(70, uncapped))
+            assert score == max(70, uncapped) and grade == "F", counts
+        elif high:  # a High and no Critical: the high band (50-69, D), the floor and the cap
+            assert 50 <= score <= 69 and grade == "D", counts
 
 
 def _rows(medium: int, low: int) -> list[dict]:
@@ -116,8 +128,24 @@ def test_smarterrouter_counts_no_longer_print_critical_risk(tmp_path):
     score, grade, band = compute_posture_risk_score(0, 0, 10, 32)
     assert (score, grade, band) == (49, "C", "Elevated risk")
     assert band in text and str(score) in text
-    avg = average_risk_of(["Medium"] * 10 + ["Low"] * 32)
-    assert f"{avg:.1f}" in text  # the dashboard card's number
+    # the summary rows print the headline's number, not a 0-10 average (PR #500 takeover)
+    assert "Risk score 49 / 100 · grade C · Elevated risk" in text
+    assert "Average risk score" not in text and f"{average_risk_of(['Medium'] * 10 + ['Low'] * 32):.1f}" not in text
+
+
+def test_aibom_results_tile_reads_the_posture_score(monkeypatch):
+    import types
+
+    from backend.utilities.dashboard import scan as dashboard
+    from backend.utilities.dashboard.scan import generate_scan_dashboard
+
+    monkeypatch.setattr(dashboard, "get_findings_for_scan_id", lambda *a, **k: [])
+
+    rows = [{"impact": "Medium", "component_type": "python_package"}] * 10 + \
+        [{"impact": "Low", "component_type": "python_package"}] * 32
+    card = generate_scan_dashboard("ai_bom", scan_object=types.SimpleNamespace(
+        id=1, scan_data={"results": rows}))["card_data"]
+    assert (card["risk_score"], card["risk_grade"], card["risk_label"]) == (49, "C", "Elevated risk")
 
 
 def test_pdf_lists_the_sow_aibom_checks_with_every_requirement(tmp_path):

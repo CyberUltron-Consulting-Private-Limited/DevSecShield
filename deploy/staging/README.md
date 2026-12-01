@@ -778,6 +778,11 @@ six runners share this host's one address, and one of that workflow's jobs spend
 builds the four images side by side on `dss-vm`
 (`DSS_BUILD_JOBS=4`) and `staging.sh save` compresses with `pigz` when it is installed.
 
+**Temporary, while `dss-vm` is offline (2026-12-01):** PR CI and both Deploy staging jobs run on GitHub's
+`ubuntu-latest`. The build frees disk, sets up buildx on the runner's Docker, builds one image at a time with no
+layer cache (`DSS_BUILD_JOBS=1`), and the deploy reaches the staging host's SSH from a GitHub address, as every deploy
+did before the switch to `dss-vm`. Revert that change when the runners are back.
+
 On the host the runners are user `ghrunner` (no sudo, not in the docker group; its own rootless Docker), one home
 per runner, behind an nftables fence (`/etc/ghrunner-guard.nft`) that keeps its jobs off this host's other
 services, the VPC and the instance metadata. So a job on `dss-vm` cannot `sudo`: a step that needs it runs only

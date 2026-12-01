@@ -32,7 +32,11 @@ from sqlmodel import Session, select
 
 from backend.new_models import CbomCollectedAsset, CbomCollectionJob, CbomCollectionRun, CbomCollectionSource, User
 from backend.utilities.cbom_sources.run_status import status_reason
-from backend.utilities.cbom_sources.cbom_metrics import average_risk
+from backend.utilities.cbom_sources.cbom_metrics import (
+    average_risk,
+    risk_posture,
+    run_risk_fields,
+)
 from backend.utilities.cbom_sources.collections_view import NETWORK_TYPES, REMEDIATION_BUCKET
 from backend.utilities.build_info import utc_timestamp
 from backend.utilities.cbom_sources.common import console, iso_z, utcnow
@@ -321,6 +325,12 @@ def _credits(centi: int | None) -> float:
     return round((centi or 0) / 100, 2)
 
 
+def _gated(fields: dict[str, Any], assets: int, findings: int) -> dict[str, Any]:
+    from backend.utilities.dashboard.risk_rollup import cbom_run_risk
+
+    return cbom_run_risk(fields, assets, findings)
+
+
 def run_row(run: CbomCollectionRun, counts: dict[str, Any], jobs: dict[str, Any],
             owner: tuple[str | None, str | None] | None, schedule_name: str | None = None) -> dict[str, Any]:
     sources = sorted(jobs["sources"].values(), key=lambda s: (str(s["name"]).casefold(), s["id"] or 0))
@@ -341,6 +351,14 @@ def run_row(run: CbomCollectionRun, counts: dict[str, Any], jobs: dict[str, Any]
         "status_reason": status_reason(run.status, jobs.get("rows") or [])["status_reason"],
         "risk_data": risk,
         "average_risk_score": average_risk(severity),
+        # the one risk score (posture function), as a code scan's list row (PR #500 takeover)
+        # a run that has not finished (queued, running) or failed / was cancelled has no score (re-review 6064703319)
+        # a partial run is "incomplete", as #505 (re-review 6066152368)
+        # a finished run that inventoried nothing is "not_assessed", never "0 · A" (#505, review 6108374811): its
+        # judged rows are the findings and the clean inventory (``coverage`` rows are in neither)
+        # (``run_risk_gate``: the run's status, the one rule of the row, the card and the run PDF headline)
+        **_gated(run_risk_fields(risk_posture(severity), run.status),
+                 sum(severity.values()) + int(risk.get("total_informational") or 0), sum(severity.values())),
         "sources": [{"id": s["id"], "name": s["name"], "kind": s["kind"]} for s in sources],
         "repo_url": None,
         "branch": None,

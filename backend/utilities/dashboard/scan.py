@@ -11,10 +11,11 @@ from backend.utilities.dashboard.finding_metrics import get_average_resolution_t
 from backend.utilities.dashboard.garak_probes import GARAK_PROBES_DESCRIPTION
 from backend.utilities.dashboard.aibom_license import (
     is_governance_license,
+    is_unknown_license,
     is_unlicensed_library_gap,
     resolve_aibom_license,
 )
-from backend.utilities.dashboard.aibom_provider import resolve_aibom_provider
+from backend.utilities.dashboard.aibom_provider import is_model_asset, is_service_asset, resolve_aibom_provider
 from backend.utilities.dashboard.sbom_license import (
     LICENSE_CATEGORIES as LICENSE_ALL_CATEGORIES,
     resolve_sbom_license_category,
@@ -246,6 +247,8 @@ def generate_scan_dashboard(
                 "remediation_metrics": remediation_metrics,
                 "policy_violations": policy_violations,
                 "risk_scores_per_finding": risk_scores_per_finding,
+                # the scan's one 0-100 risk score (risk_scale.posture), as its list row and its PDF
+                **_risk_posture(risk_metrics, judged=_succeeded(scan)),
             }
     
 
@@ -418,6 +421,8 @@ def generate_scan_dashboard(
                 "issues_by_severity": issues_by_severity_out,
                 "average_risk_score_per_category": dict(average_risk_score_per_category),
                 "risk_scores_per_finding": risk_scores_per_finding,
+                # the scan's one 0-100 risk score (risk_scale.posture), as its list row and its PDF
+                **_risk_posture(issues_by_severity_out, judged=_succeeded(scan)),
                 "compliance_failure_trends": dict(compliance_failure_trends),
                 "average_resolution_time": average_resolution_time,
             }
@@ -591,6 +596,8 @@ def generate_scan_dashboard(
             return {
                 "card_data": {
                     "overall_risk_score": overall_risk_score,
+                    # the scan's one 0-100 risk score (risk_scale.posture), as its list row and its PDF
+                    **_risk_posture(severity_distribution, judged=_succeeded(scan)),
                     "total_findings": total_findings_count,
                     "exploitability_index": exploitability_index,
                     "attack_surface": attack_surface,
@@ -744,6 +751,9 @@ def generate_scan_dashboard(
                     "total_vulnerabilities_found": n_vulns,
                     "pass_rate": pass_rate,
                     "risk_score": risk_score,
+                    # the scan's one 0-100 risk score (risk_scale.posture), as its list row and its PDF; risk_score
+                    # above keeps its 0-10 meaning for older clients
+                    **_risk_posture(vulnerability_breakdown, judged=_succeeded(scan)),
                     "scan_duration": duration_of_scan,
                     "policy_violations": policy_violations,
                 },
@@ -950,6 +960,11 @@ def generate_scan_dashboard(
                     "total_license_risks": total_license_risks,
                     "total_high_risk_licenses": total_high_risk_licenses,
                     "average_risk_score": average_risk_score,
+                    # the scan's one 0-100 risk score over its known vulnerabilities (risk_scale.posture);
+                    # "incomplete", never 0 / A, without an inventoried package or with only guessed-version matches
+                    **_risk_posture(severity_counts, judged=_succeeded(scan), incomplete=sbom_is_incomplete(
+                        (scan.scan_data or {}) if scan else (scan_results or {})), unverified=sbom_unverified(
+                        (scan.scan_data or {}) if scan else (scan_results or {}))),
                     "total_reachable_issues": total_reachable,
                     "total_unverified_version_findings": len(unverified),
                 },
@@ -1188,6 +1203,8 @@ def generate_scan_dashboard(
                     "total_medium_issues": total_medium,
                     "total_low_issues": total_low,
                     "average_risk_score": average_risk_score,
+                    # the scan's one 0-100 risk score (risk_scale.posture), as its list row and its PDF
+                    **_risk_posture(severity_counts, judged=_succeeded(scan)),
                     "urls_scanned": urls_scanned,
                     "coverage_percentage": coverage_percentage,
                 },
@@ -1207,7 +1224,8 @@ def generate_scan_dashboard(
             # One set of numbers for every CBOM surface (cbom_metrics): findings by severity over FINDING rows only
             # (cbom_rows.is_finding), clean inventory under "informational", inventory distributions over every row,
             # app-wide 0-10 risk scale (critical=9, high=7, medium=5, low=2).
-            from backend.utilities.cbom_sources.cbom_metrics import summarize_code_rows
+            from backend.utilities.cbom_sources.cbom_metrics import risk_fields, summarize_code_rows
+            from backend.utilities.db.scan_list_item import cbom_card_risk
 
             summary = summarize_code_rows(results)
             total_crypto_assets = summary.crypto_assets  # the scan list and the PDF count the same rows
@@ -1229,6 +1247,7 @@ def generate_scan_dashboard(
                         compliance_controls_metrics[_label] += int(_fail)
 
             readiness = summary.readiness_pct
+            risk = summary.risk
 
             # Remediation metrics: the Mongo read path keeps finding rows only (old and new scans alike)
             findings = get_findings_for_scan_id(scan_id=scan_id, scan_type="cbom")
@@ -1255,6 +1274,16 @@ def generate_scan_dashboard(
                     "quantum_readiness_score": 0 if readiness is None else readiness,
                     "quantum_readiness_judged": readiness is not None,
                     "average_risk_score": summary.average_risk,
+                    # the D3 risk score (Q2-01, Rule P): the engine's posture function over these findings, the
+                    # number, grade and words of the PDF headline and of cbom_scores
+                    # none for a scan that did not succeed: "not_scored", shown "—" (re-review 6064703319)
+                    # (results passed without a scan row, or a row without a status, are a finished scan's)
+                    # "not_assessed" with the reason for a scan with nothing to judge, as its list row and PDF
+                    # (review 6108374811 of #505): never "Risk score 0 · A" beside "Crypto assets 0"
+                    **cbom_card_risk(risk_fields(risk, judged=str(getattr(scan, "scan_status", "success") or "").lower()
+                                                 == "success"),
+                                     # the rows this card counts (results passed without a scan row included)
+                                     {**(_scan_data if isinstance(_scan_data, dict) else {}), "results": results}),
                 },
                 "severity_distribution": summary.severity_distribution(),
                 "algorithm_type_distribution": dict(summary.algorithm_types),
@@ -1269,7 +1298,6 @@ def generate_scan_dashboard(
 
         elif scan_type == "ai_bom":
             # =========== AI-BOM Dashboard ===========================
-            model_component_types = {"local_model_file", "huggingface_model", "embedding_model"}
 
             severity_distribution = {"critical": 0, "high": 0, "medium": 0, "low": 0}
             asset_type_distribution = defaultdict(int)
@@ -1285,9 +1313,12 @@ def generate_scan_dashboard(
             # e.g. an OpenAI SDK imported in 4 files is ONE external provider, not 4.
             distinct_external_providers: set = set()
             distinct_models: set = set()
+            unidentified_models: set = set()
             distinct_datasets: set = set()
             total_high_risk_assets = 0
             total_unlicensed_assets = 0
+            # library licences the offline manifest did not resolve: unknown / partial, not unlicensed (M7)
+            total_licence_unknown_assets = 0
             assets_with_license_and_card = 0
 
             for asset in results:
@@ -1317,13 +1348,15 @@ def generate_scan_dashboard(
                 # asset_name comes from the worker field 'component_name'; provider
                 # from 'source' (ModelProvider value, e.g. openai/anthropic).
                 asset_name = asset.get("component_name") or asset.get("title") or "Unknown"
-                if component_type in model_component_types:
+                if is_model_asset(asset):
                     # distinct model by (provider, asset_name). Catalog-only model
                     # references (supported-model registries, not models the app
                     # uses) are already excluded upstream by the aibom adapter's
                     # _inventory(), so this is the verified true count, not the
                     # catalog over-count.
                     distinct_models.add((provider, asset_name))
+                    if asset.get("model_identified") is False:
+                        unidentified_models.add((provider, asset_name))
                 if component_type == "external_provider":
                     # distinct provider among external_provider findings
                     distinct_external_providers.add(provider)
@@ -1340,11 +1373,16 @@ def generate_scan_dashboard(
                 # (not-applicable / not-declared) do not count as a library gap
                 # when applied to non-libraries; for frameworks, not-declared does.
                 if (
-                    component_type not in model_component_types
-                    and component_type != "external_provider"
+                    not is_model_asset(asset)
+                    and not is_service_asset(component_type)
                     and is_unlicensed_library_gap(license_type)
                 ):
                     total_unlicensed_assets += 1
+                # the libraries among them, as the PDF's "Library licences resolved" row and the BOM's
+                # aibom:licence_unknown count them (a model with no known licence is MODEL_LICENSE_UNKNOWN)
+                if not is_model_asset(asset) and not is_service_asset(component_type) and is_unknown_license(
+                        license_type):
+                    total_licence_unknown_assets += 1
 
                 # governance readiness: assets with both declared license and model card
                 has_license = is_governance_license(license_type)
@@ -1436,12 +1474,20 @@ def generate_scan_dashboard(
                 "card_data": {
                     "total_ai_assets": total_ai_assets,
                     "total_models": total_models,
+                    # of which used without naming the model (ChatOpenAI(), configuration; #498 round 4)
+                    "total_unidentified_models": len(unidentified_models),
                     "total_datasets": total_datasets,
                     "total_external_providers": total_external_providers,
                     "total_high_risk_assets": total_high_risk_assets,
                     "total_unlicensed_assets": total_unlicensed_assets,
+                    "total_licence_unknown_assets": total_licence_unknown_assets,
                     "governance_readiness_score": governance_readiness_score,
                     "average_risk_score": round(average_risk_score * 10) / 10,
+                    # the one risk score (the engine's posture function, as the AI BOM PDF headline and summary),
+                    # shown by the results tile instead of the 0-10 average (PR #500 takeover)
+                    # Rule P: the rows by impact (aibom_posture.impact_counts), the counts the list row and the PDF
+                    # score; the grade withheld for a partial scan, as on the page and in the PDF
+                    **_ai_bom_card_risk(scan, results),
                 },
                 "severity_distribution": severity_distribution,
                 "asset_type_distribution": dict(asset_type_distribution),
@@ -1458,3 +1504,50 @@ def generate_scan_dashboard(
     except Exception as e:
         console.print(f"Error in generate_scan_dashboard: {e}",style="bold red")
         raise e
+
+
+def _ai_bom_card_risk(scan, results) -> dict:
+    """The AI BOM results card's one risk score: ``risk_posture`` / ``risk_posture_status`` and the flat
+    ``risk_score`` / ``risk_grade`` / ``risk_label`` (#500), the same as its list row (``ai_bom_posture_field``).
+    A complete scan that found no AI component has nothing to judge: "Not assessed" with the reason, the flat fields
+    null, never "0 · A" (review 6114092591)."""
+    from backend.utilities.pdf.aibom_posture import impact_counts, is_partial, not_assessed, nothing_to_judge, withhold_posture
+
+    data = getattr(scan, "scan_data", None) if scan is not None else None
+    bom = data.get("ai_bom_json") if isinstance(data, dict) else None
+    scores = data.get("ai_bom_scores") if isinstance(data, dict) else None
+    counts = impact_counts(results)
+    partial = is_partial(scores, bom)
+    if _succeeded(scan) and not partial and nothing_to_judge(counts):
+        return not_assessed(flat=True)
+    # a scan that did not succeed is gated by the route (risk_scale.gate_dashboard), as every product's card
+    field = withhold_posture(_risk_posture(counts), partial)
+    p = field.get("risk_posture") or {}
+    return {**field, "risk_score": p.get("score"), "risk_grade": p.get("grade"), "risk_label": p.get("label")}
+
+
+def _risk_posture(impact_counts, *, judged: bool = True, incomplete: bool = False, unverified=None) -> dict:
+    """``{"risk_posture": ..., "risk_posture_status": ...}``: the one 0-100 risk score of these counts per impact
+    (``risk_scale.posture``); no score for a scan that did not succeed or whose result is incomplete."""
+    from backend.utilities.dashboard import risk_scale
+
+    return risk_scale.posture_field(dict(impact_counts or {}), judged=judged, incomplete=incomplete,
+                                    unverified=unverified)
+
+
+def _succeeded(scan) -> bool:
+    """A scan row that did not succeed (failed, cancelled, still running with partial data) has no score; results
+    passed without a row (an export, a test) are a finished scan's."""
+    return scan is None or str(getattr(scan, "scan_status", "") or "").lower() == "success"
+
+
+def sbom_is_incomplete(scan_data) -> bool:
+    from backend.utilities.dashboard.sbom_rows import is_incomplete
+
+    return is_incomplete(scan_data)
+
+
+def sbom_unverified(scan_data) -> dict:
+    from backend.utilities.dashboard.sbom_rows import unverified_counts
+
+    return unverified_counts(scan_data)

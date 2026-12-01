@@ -21,6 +21,8 @@ from backend.get_db import get_db, get_mongo_client_db
 from backend.mongo_models import ActiveContextLog, MessageLog
 from backend.new_models import Scan
 from backend.utilities.dashboard.scan_metadata import get_scan_metadata
+from backend.utilities.compliance import bom_applicability
+from backend.utilities.dashboard import risk_scale
 from backend.utilities.auth.auth_utils import get_user_from_header_or_raise_exception
 # from backend.utilities.celery.celery_connection import get_status_and_update_db
 from backend.utilities.db.functions import get_messages_from_scan, return_scan_list_for_type, update_status_of_scan_in_main_db 
@@ -390,6 +392,12 @@ async def get_scan(
             SCAN_STATUS = scan.scan_status
             SCAN_DATA = scan.scan_data
             SCAN_INFO = scan.info
+            # the frameworks an AI BOM page shows follow the team's declared profile, as the PDF and pack do (M3/M4)
+            AIBOM_PROFILE = None
+            if type == "ai_bom":
+                from backend.utilities.cbom_sources.regulated_entity import declared_team_profile
+
+                AIBOM_PROFILE = declared_team_profile(session, team_id)
 
 
         # STEP [ 2 ] : =================== Get the scan status from the celery worker if scan is not completed yet ======================
@@ -427,7 +435,14 @@ async def get_scan(
         else:
             dashboard_data = None
 
-        scan_metadata = get_scan_metadata(scan_type=type, scan=scan) # ✅ done for mcp , sbom_sca , llm , sast , iac 
+        scan_metadata = get_scan_metadata(scan_type=type, scan=scan, regulatory_profile=AIBOM_PROFILE) # ✅ done for mcp , sbom_sca , llm , sast , iac 
+        if type == "ai_bom" and isinstance(dashboard_data, dict) and isinstance(scan_metadata, dict):
+            # the Compliance Controls chart: only the frameworks that bind the team (review 6037909737 of #498, M3)
+            from backend.utilities.compliance.aibom_applicability import filter_controls
+
+            dashboard_data = {**dashboard_data, "compliance_controls": filter_controls(
+                dashboard_data.get("compliance_controls"), scan_metadata.get("ai_bom_compliance"),
+                scan_metadata.get("ai_bom_applicability"))}
 
         findings_list = get_findings_for_scan_type(scan_type=type, scan_id=scan_id) # ✅ done for iac , sbom_sca , mcp , llm , sast 
 
@@ -470,6 +485,10 @@ async def get_scan(
                     # the rows every backend counter reads (cbom_metrics: the PDF, the scan list): the page's
                     # readiness gauge counts them by the same rule (lab UI r1 F3)
                     scan_result = [page_row(row) for row in scan_result]
+        # the CBOM / SBOM compliance matrix shows the frameworks that bind the team (bom_applicability)
+        scan_metadata = bom_applicability.with_applicability(type, scan_metadata, engine, team_id)
+        # a scan that did not succeed has no score on its results page, on every product (CBOM included)
+        dashboard_data = risk_scale.gate_dashboard(type, dashboard_data, SCAN_STATUS)
         data = {
                 "title": scan.title,
                 "scan_metadata": scan_metadata,
@@ -957,6 +976,19 @@ def _build_scan_report(engine, team_id: int, type: str, scan_id: int, options) -
             subject = subject_name_for(scan.scan_metadata)
             scan_data = {**scan_data, SUBJECT_NAME_KEY: subject,
                          served_bom.SCAN_IDENTITY_KEY: served_bom.pdf_identity(type, scan_id, team_id, subject)}
+        elif type == "ai_bom" and isinstance(scan_data, dict):
+            # the regulatory checks the team's profile binds (QA round 2, Q2-08), as in the evidence pack
+            from backend.utilities.cbom_sources.regulated_entity import declared_team_profile
+            from backend.utilities.compliance.aibom_applicability import PROFILE_KEY
+
+            # None when the team declared no regulated entity: every in-scope framework, "regulated entity not set"
+            scan_data = {**scan_data, PROFILE_KEY: declared_team_profile(session, team_id)}
+        elif type == "cbom" and isinstance(scan_data, dict):
+            # the D3 compliance table lists the frameworks that bind the team (staging QA Q2-03, as D14 / #485)
+            from backend.utilities.cbom_sources.regulated_entity import team_profile
+            from backend.utilities.pdf.rbi_compliance_pdf import TEAM_PROFILE_KEY
+
+            scan_data = {**scan_data, TEAM_PROFILE_KEY: team_profile(session, team_id)}
         started_at, completed_at = scan.created_at, scan.last_updated
 
     if type not in TYPE_SECTIONS:  # leakage, agent discovery...: "not supported" (400) before any status read
@@ -970,6 +1002,9 @@ def _build_scan_report(engine, team_id: int, type: str, scan_id: int, options) -
 
     with Session(engine) as session:
         branding = load_report_branding(session, team_id)
+        if type == "sbom_sca" and isinstance(scan_data, dict):
+            # the SBOM PDF lists the frameworks that bind the team, as the SBOM page does (bom_applicability)
+            scan_data = bom_applicability.with_pdf_profile("sbom_sca", scan_data, session, team_id)
     ctx = ReportContext(options=options, branding=branding, row_statuses=row_statuses)
 
     temp_pdf_file = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)

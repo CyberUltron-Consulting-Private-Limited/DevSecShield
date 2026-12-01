@@ -16,6 +16,7 @@ import io
 import logging
 import os
 import re
+import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -514,6 +515,35 @@ def count_label(severity: str) -> str:
     return severity_label(severity).title()
 
 
+# Stored enum values (an algorithm type, a crypto strength, an AI asset type) in a reader's words: the PDFs printed
+# them through str.title() ("Quantum_Safe", "Ml_Framework", "Ae", "Pke"; staging QA Q2-10).
+_ENUM_LABELS = {
+    "quantum_safe": "Quantum-safe", "not-applicable": "Not applicable", "ae": "Authenticated encryption (AEAD)",
+    "pke": "Public-key encryption", "kdf": "Key derivation (KDF)", "mac": "Message authentication (MAC)",
+    "kem": "Key encapsulation (KEM)", "key-agree": "Key agreement", "xof": "Extendable-output function (XOF)",
+    "drbg": "Random bit generator (DRBG)", "block-cipher": "Block cipher", "stream-cipher": "Stream cipher",
+    "ml_framework": "ML framework", "llm": "LLM", "external_provider": "External provider",
+    "local_model_file": "Local model file", "huggingface_model": "Hugging Face model",
+}
+_ACRONYMS = {"ml", "ai", "llm", "api", "sdk", "kdf", "mac", "aead", "rsa", "tls", "ssh", "pqc", "jwt", "mcp", "rag",
+             "gpu", "url", "id"}
+
+
+def enum_label(value: Any) -> str:
+    """``quantum_safe`` -> "Quantum-safe", ``ml_framework`` -> "ML framework", ``vector_store`` -> "Vector store"."""
+    text = str(value or "").strip()
+    if not text:
+        return "—"
+    known = _ENUM_LABELS.get(text.lower())
+    if known:
+        return known
+    words = [w for w in re.split(r"[_\-\s]+", text) if w]
+    out = [w.upper() if w.lower() in _ACRONYMS else w.lower() for w in words]
+    if out and out[0] == out[0].lower():
+        out[0] = out[0][:1].upper() + out[0][1:]
+    return " ".join(out)
+
+
 def color_to_hex(color: colors.Color) -> str:
     """Return ``#rrggbb`` for Paragraph markup. ``Color.hexval()`` is ``0xRRGGBB``."""
     r, g, b = color.bitmap_rgb()
@@ -551,7 +581,10 @@ def mapping_rows(val: Any, *, label: str, limit: int = 6) -> List[List[str]]:
     entries = mapping_entries(val)
     rows: List[List[str]] = []
     for k, v in entries[:limit]:
-        text = f"{k}: {v}" if k else v
+        # a stored enum key (CRYPTOGRAPHIC_FAILURES, ISO27001_A10_CRYPTOGRAPHY) next to its own readable label
+        # ("A02:2021 - Cryptographic Failures") is not printed (staging QA Q2-10: raw enums in the PDF)
+        enum_key = bool(re.fullmatch(r"[A-Z0-9]+(?:_[A-Z0-9]+)+", str(k or ""))) and bool(v)
+        text = f"{k}: {v}" if k and not enum_key else v
         rows.append([label, text])
     leftover = len(entries) - limit
     if leftover > 0:
@@ -1399,6 +1432,14 @@ def _kpi_card(label: str, value: str, hint: str, accent: colors.Color, styles: D
     return card
 
 
+NOT_ASSESSED_HEADLINE = "Not assessed"
+# printed in place of the method line when there is no score to explain
+NOT_ASSESSED_METHOD = (
+    "Not assessed. {reason} A risk score and grade are given only when cryptographic assets were inventoried and "
+    "their findings can be read: with nothing to judge, a 0 / A would be an assurance this report cannot give."
+)
+
+
 def build_kpi_grid(
     *,
     total_issues: int,
@@ -1411,10 +1452,13 @@ def build_kpi_grid(
     risk_grade: Optional[str] = None,
     risk_band: Optional[str] = None,
     time_hint: str = "Completed successfully",
+    risk_not_assessed: Optional[str] = None,
 ) -> Table:
+    """``risk_not_assessed``: the reason a CBOM has no risk score (nothing was inventoried to judge): the card prints
+    "Not assessed" and the reason, with no grade letter and no band word (review 6108374811 of #505)."""
     gap = 6
     # Risk + 4 metrics — compress slightly when risk present
-    if risk_score is not None:
+    if risk_score is not None or risk_not_assessed is not None:
         widths_ratio = [1.25, 0.95, 0.85, 0.85, 0.95]
         total_ratio = sum(widths_ratio)
         card_widths = [(CONTENT_WIDTH - 4 * gap) * (r / total_ratio) for r in widths_ratio]
@@ -1426,6 +1470,10 @@ def build_kpi_grid(
             grade_bg, grade_fg = PILL_CRITICAL_BG, PILL_CRITICAL_FG
         elif grade == "C":
             grade_bg, grade_fg = PILL_MEDIUM_BG, PILL_MEDIUM_FG
+        elif grade not in ("A", "B"):
+            # no grade ("—": an incomplete or unscored scan or run): neutral grey, never the green of a good grade
+            # (review 6112258694 of #505)
+            grade_bg, grade_fg = colors.HexColor("#F4F4F5"), colors.HexColor("#71717A")
         grade_cell = Table(
             [[Paragraph(escape_html(grade), ParagraphStyle("Grade", fontName="Helvetica-Bold", fontSize=16, textColor=grade_fg, alignment=TA_CENTER, leading=18))]],
             colWidths=[28],
@@ -1447,7 +1495,9 @@ def build_kpi_grid(
                 [Paragraph(str(risk_score), styles["kpi_value"])],
                 [Paragraph(escape_html(risk_band or ""), styles["kpi_hint"])],
             ],
-            colWidths=[card_widths[0] - 40],
+            # inside the card (left padding 10, grade cell 32, gap 8, most of the right padding): a longer band
+            # ("Incomplete run: ...", "Moderate risk (unverified)") wraps instead of running off the card (6112258694)
+            colWidths=[card_widths[0] - 60],
         )
         risk_text.setStyle(
             TableStyle(
@@ -1459,7 +1509,7 @@ def build_kpi_grid(
                 ]
             )
         )
-        risk_row = Table([[grade_cell, risk_text]], colWidths=[32, card_widths[0] - 38])
+        risk_row = Table([[grade_cell, risk_text]], colWidths=[32, card_widths[0] - 52])
         risk_row.setStyle(
             TableStyle(
                 [
@@ -1470,6 +1520,27 @@ def build_kpi_grid(
                 ]
             )
         )
+        if risk_not_assessed is not None:
+            # no grade letter, no number, no band word: the words and why
+            said = ParagraphStyle("RiskNotAssessed", parent=styles["kpi_value"], fontSize=12, leading=15)
+            risk_row = Table(
+                [
+                    [Paragraph("Risk score", styles["kpi_label"])],
+                    [Paragraph(NOT_ASSESSED_HEADLINE, said)],
+                    [Paragraph(escape_html(risk_not_assessed), styles["kpi_hint"])],
+                ],
+                colWidths=[card_widths[0] - 24],
+            )
+            risk_row.setStyle(
+                TableStyle(
+                    [
+                        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                        ("TOPPADDING", (0, 0), (-1, -1), 0),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+                    ]
+                )
+            )
         # wrap risk as a fake kpi via accent card
         risk_pad = Table([[risk_row]], colWidths=[card_widths[0] - 6])
         risk_pad.setStyle(
@@ -1540,22 +1611,31 @@ def build_kpi_grid(
 
 
 def compute_risk_score(critical: int, high: int, medium: int, low: int) -> Tuple[int, str, str]:
-    weighted = critical * 10 + high * 5 + medium * 2 + low * 1
-    score = min(100, weighted * 4)
-    if score >= 70:
-        return score, "F", "Critical risk"
-    if score >= 50:
-        return score, "D", "High risk"
-    if score >= 30:
-        return score, "C", "Elevated risk"
-    if score >= 15:
-        return score, "B", "Moderate risk"
-    return score, "A", "Low risk"
+    """``(score, grade, words)`` of these counts: the shared posture (``compute_posture_risk_score``). It was the bare
+    ``min(100, 4 x (10C + 5H + 2M + 1L))``: one Critical graded 40 / C and fifteen Highs 100 / F on the reports that
+    still called it (the CBOM Board Report D14, the CBOM run PDF), against 70 / F and 69 / D everywhere else (review
+    6065663183 of #505, 3). One score, so a caller can no longer pick the unbounded one."""
+    return compute_posture_risk_score(critical, high, medium, low)
+
+
+# The method of compute_posture_risk_score (aibom/src/aibom/score/posture.py), printed under the headline.
+POSTURE_METHOD = (
+    "0 to 100 = 4 x (10 per Critical + 5 per High + 2 per Medium + 1 per Low), at most 100, set by the worst "
+    "severity found: any Critical scores at least 70 (F), any High at least 50 and at most 69 (D), any Medium at "
+    "least 15 and at most 49 (B, C), Low only at most 14 (A). Grades: A under 15, B 15-29, C 30-49, D 50-69, F 70 or more."
+)
+
+
+# The CBOM scan and run PDFs print this after the method (review 6066492618 of #505, 4): what the score leaves out.
+CBOM_METHOD_NOTE = (
+    "Findings in test, fixture or example code are listed but not scored; a setting no crypto call is proven to read "
+    "is unverified: its worst case is the score, marked unverified, only when nothing else was found."
+)
 
 
 def compute_posture_risk_score(critical: int, high: int, medium: int, low: int) -> Tuple[int, str, str]:
-    """The AI BOM grade: ``compute_risk_score`` bounded by the worst severity present (no Critical -> at most D, no
-    Critical/High -> at most C, Low only -> at most B, nothing -> A). Computed by the engine's own function and table
+    """The AI BOM grade: ``compute_risk_score`` kept in the worst severity's band (critical 70-100: F, high 50-69:
+    D, medium 15-49: B/C, low 0-14: A, nothing: A). Computed by the engine's own function and table
     (``aibom/src/aibom/score/posture.py``, loaded by ``aibom_posture``), so the PDF and the dashboard band agree."""
     from backend.utilities.pdf.aibom_posture import posture_risk
 
@@ -1563,16 +1643,21 @@ def compute_posture_risk_score(critical: int, high: int, medium: int, low: int) 
 
 
 def compute_risk_score_band(score: int) -> Tuple[int, str, str]:
-    """The grade and band of a 0-100 score (the bands of ``compute_risk_score``)."""
-    if score >= 70:
-        return score, "F", "Critical risk"
-    if score >= 50:
-        return score, "D", "High risk"
-    if score >= 30:
-        return score, "C", "Elevated risk"
-    if score >= 15:
-        return score, "B", "Moderate risk"
-    return score, "A", "Low risk"
+    """The grade and words of a 0-100 score, from the engine's one grade table (``POSTURE_GRADES``)."""
+    from backend.utilities.pdf.aibom_posture import engine_posture
+
+    engine = engine_posture()
+    grade, band = engine.posture_grade(score)
+    return score, str(grade), str(engine.posture_label(band))
+
+
+def _prints_method(posture_method: Optional[bool], risk_score_fn: Any) -> bool:
+    """Whether a headline is the shared posture and prints its method line: the explicit ``posture_method`` flag (a
+    caller passing its own function over the posture, as the CBOM scan PDF with #500); unset, when the function is the
+    shared posture or none (the default is the posture)."""
+    if posture_method is not None:
+        return bool(posture_method)
+    return risk_score_fn is None or risk_score_fn is compute_posture_risk_score
 
 
 def build_severity_bar(
@@ -1939,9 +2024,25 @@ def append_executive_summary(
     ctx: Any = None,
     risk_score_fn: Optional[Callable[[int, int, int, int], Tuple[int, str, str]]] = None,
     unverified: int = 0,
+    risk_override: Optional[Tuple[Any, str, str]] = None,
+    posture_method: Optional[bool] = None,
+    method_note: Optional[str] = None,
+    not_assessed: Optional[str] = None,
+    not_assessed_method: Optional[str] = None,
+    risk_note: Optional[str] = None,
 ) -> None:
     """``unverified``: findings listed in the catalogue but left out of the counts and the grade (an SBOM match on
-    a version read from a manifest range); the headline says how many, so it agrees with the catalogue."""
+    a version read from a manifest range); the headline says how many, so it agrees with the catalogue.
+    ``risk_override``: ``(score, grade, words)`` to print instead of ``risk_score_fn``'s: ``("—", "—", "Incomplete
+    scan")`` for a scan that cannot be scored, or an SBOM's worst-case score over its unverified matches, its words
+    marked "(unverified)" (``risk_scale`` statuses; review 6064315680 of #505).
+    ``not_assessed``: the reason a CBOM scan or run has no risk score (the roll-up's ``scan_not_assessed``: no
+    cryptographic asset inventoried, or only legacy rows without finding data). The headline card then prints "Not
+    assessed" and the reason, with no grade letter, number or band word, as the Board Report's card does (review
+    6108374811 of #505); it wins over ``risk_score_fn`` and ``risk_override``. ``not_assessed_method``: the method
+    line printed under it (``{reason}`` filled in), when the CBOM's ``NOT_ASSESSED_METHOD`` does not fit the product
+    (the AI BOM: no AI component; review 6114092591). ``risk_note``: the "Risk score:" line printed instead of the
+    method when the headline has no number (a run that is incomplete or did not finish; review of #512, nit)."""
     styles = styles or get_report_styles()
     meta = REPORT_META.get(report_key, REPORT_META["sast"])
     shaped = ctx is not None and ctx.options.shapes_content
@@ -1995,7 +2096,9 @@ def append_executive_summary(
                 time_label = str(value)
                 break
 
-    risk_score, risk_grade, risk_band = (risk_score_fn or compute_risk_score)(critical, high, medium, low)
+    risk_score, risk_grade, risk_band = (risk_score_fn or compute_posture_risk_score)(critical, high, medium, low)
+    if risk_override:
+        risk_score, risk_grade, risk_band = risk_override
 
     story.append(
         build_kpi_grid(
@@ -2013,6 +2116,7 @@ def append_executive_summary(
             risk_grade=risk_grade,
             risk_band=risk_band,
             time_hint=scan_time_hint,
+            risk_not_assessed=not_assessed,
         )
     )
     story.append(Spacer(1, 0.06 * inch))
@@ -2041,6 +2145,15 @@ def append_executive_summary(
     guide_bits: List[Any] = [
         Paragraph(intro, styles["body"]),
         Paragraph(f"<b>How to read:</b> {escape_html(how_to_read)}", styles["muted"]),
+        # the one 0-100 score's method, where the headline is it (every product's PDF but the CBOM board report)
+        *([Paragraph(f"<b>Risk score:</b> "
+                     f"{escape_html((not_assessed_method or NOT_ASSESSED_METHOD).format(reason=not_assessed))}",
+                     styles["muted"])]
+          if not_assessed is not None else
+          [Paragraph(f"<b>Risk score:</b> {escape_html(POSTURE_METHOD)}"
+                     + (f" {escape_html(method_note)}" if method_note else ""), styles["muted"])]
+          if _prints_method(posture_method, risk_score_fn) else
+          [Paragraph(f"<b>Risk score:</b> {escape_html(risk_note)}", styles["muted"])] if risk_note else []),
         Paragraph(
             f"<b>Platform:</b> {BRAND_NAME} · <font color='#0F766E'><b>{BRAND_URL}</b></font>",
             styles["muted"],
@@ -2175,6 +2288,69 @@ def append_findings_catalog(
             story.append(Spacer(1, 0.08 * inch))
 
 
+def _code_markup(text: str, style: ParagraphStyle) -> str:
+    """XPreformatted markup of a code window whose text Courier (Windows-1252) cannot draw in full: each other
+    character in the report's Noto Sans when it has the glyph (Turkish, Greek, Cyrillic comments), else written as a
+    visible ``\\uXXXX`` escape, never a black box (staging QA Q2-10)."""
+    from backend.utilities.pdf.report_options import is_cp1252
+
+    noto, glyphs = _evidence_font()
+    out: List[str] = []
+    for ch in text:
+        if ch in "\n\t" or is_cp1252(ch):
+            out.append(escape_html(ch) if ch not in "\n\t" else ch)
+        elif ord(ch) in glyphs and unicodedata.category(ch)[0] in "LNPSZ" and not 0x0900 <= ord(ch) <= 0x097F:
+            out.append(f'<font face="{noto}">{escape_html(ch)}</font>')
+        else:
+            out.append(f"\\u{ord(ch):04x}" if ord(ch) <= 0xFFFF else f"\\U{ord(ch):08x}")
+    return "".join(out)
+
+
+_EVIDENCE_FONT = "DssEvidenceNotoSans"
+
+
+def _evidence_font() -> Tuple[str, Any]:
+    """The font that draws non-cp1252 evidence: report_fonts' Latin face (vendored Noto Sans) when HarfBuzz is
+    installed, as in production and CI; otherwise the same file as a plain TrueType font under its own name.
+
+    Registering the plain font next to report_fonts' face (same file) broke report_fonts' registration in the same
+    process (CI backend job: test_report_fonts), so the plain font is only the fallback where report_fonts cannot
+    register at all. Returns (font name, its cmap)."""
+    import importlib.util
+
+    from reportlab.pdfbase import pdfmetrics
+
+    from backend.utilities.pdf import report_fonts
+
+    if importlib.util.find_spec("uharfbuzz") is not None:
+        report_fonts.ensure_registered()
+        name = report_fonts.FACES[(report_fonts.LATIN, False)]
+        return name, pdfmetrics.getFont(name).face.charToGlyph
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    if _EVIDENCE_FONT not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont(_EVIDENCE_FONT, str(report_fonts.FONT_DIR / "NotoSans-Regular.ttf")))
+    return _EVIDENCE_FONT, pdfmetrics.getFont(_EVIDENCE_FONT).face.charToGlyph
+
+
+def evidence_flowable(code_text: str, style: ParagraphStyle) -> Flowable:
+    """The evidence window: Preformatted (verbatim) when Courier draws every character, as before; otherwise an
+    XPreformatted of ``_code_markup`` with the same style, so the code keeps its lines and indentation."""
+    from backend.utilities.pdf.report_options import is_cp1252
+
+    if is_cp1252(code_text):
+        return Preformatted(code_text, style, maxLineLength=90)
+    from reportlab.platypus import XPreformatted
+
+    lines = []
+    for line in code_text.split("\n"):  # Preformatted's maxLineLength=90, kept
+        while len(line) > 90:
+            lines.append(line[:90])
+            line = line[90:]
+        lines.append(line)
+    return XPreformatted(_code_markup("\n".join(lines), style), style)
+
+
 def build_finding_section(
     *,
     index: int,
@@ -2262,7 +2438,7 @@ def build_finding_section(
         code_box = Table(
             # Preformatted draws its text verbatim (no markup is parsed), so the evidence goes in as written: escaping
             # it printed "&lt;redacted:21&gt;" (review of #491 m1), and unescaped text cannot inject markup here
-            [[Preformatted(code_text, styles["code"], maxLineLength=90)]],
+            [[evidence_flowable(code_text, styles["code"])]],
             colWidths=[CONTENT_WIDTH - 3.0 - 28],
         )
         code_box.setStyle(
