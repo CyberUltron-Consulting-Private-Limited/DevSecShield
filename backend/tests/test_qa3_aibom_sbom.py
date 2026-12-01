@@ -190,8 +190,9 @@ def test_n3_pdf_models_row_is_the_page_count(tmp_path):
 
 def test_q2_10_pdf_prints_the_ui_type_labels(tmp_path):
     text = _pdf_text(tmp_path, _payload())
-    for raw in ("External_Provider", "Local_Model_File", "Ml_Framework", "Local_Model_Server"):
-        assert raw not in text, raw
+    for raw in ("External_Provider", "Local_Model_File", "Ml_Framework", "Local_Model_Server", "ml_framework",
+                "local_model_file", "license_compliance_gap"):
+        assert raw not in text, raw  # the type table and every finding card
     for label in ("External provider", "Local model file", "ML framework", "Local model server"):
         assert label in text, label
 

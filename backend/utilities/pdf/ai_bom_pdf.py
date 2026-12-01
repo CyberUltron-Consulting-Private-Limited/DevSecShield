@@ -304,12 +304,13 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
                     detail_rows=[
                         ("Severity", impact),
                         ("Asset", _asset_name(v) or "—"),
-                        ("Type", _asset_type(v) or "—"),
+                        # the results page's words, never the stored enum (QA3 Q2-10)
+                        ("Type", enum_label(_asset_type(v))),
                         ("Provider", _provider(v) or "—"),
                         ("License", _license_type(v) or "—"),
                         ("Framework", str(v.get("framework") or "—")),
                         ("Version", str(v.get("version") or "—")),
-                        ("Risk category", str(v.get("risk_category") or "—")),
+                        ("Risk category", enum_label(v.get("risk_category"))),
                         ("Where it was found", finding_location(v)),
                         *([("Candidates", cands)] if (cands := candidates_text(v)) else []),
                     ],
