@@ -129,7 +129,9 @@ RULES: tuple[dict[str, str], ...] = (
     {"id": "R-TYPE", "applies_to": "node QUANTUM_VULNERABLE",
      "condition": "AWS KMS key (KMS offers post-quantum signature and key-establishment keys; the callers' code "
                   "changes) -> code-fixed; AWS ALB / NLB listener (opt-in post-quantum TLS security policy) and AWS "
-                  "Private CA (post-quantum CAs) -> configurable; SaaS IdP signing key, other cloud CA (RDS), IAM or "
+                  "Private CA (post-quantum CAs), a key the team generates (an EC2 key pair, a key file: public_key, private_key) "
+                  "and a certificate the team issues itself (self-signed, or imported with its own key) -> "
+                  "configurable; SaaS IdP signing key, other cloud CA (RDS), IAM or "
                   "ACM certificate, Classic Load Balancer, PKCS#11 software token -> vendor-fixed; node "
                   "SECRET_IN_CONFIG in a Lambda environment -> code-fixed", "result": "as stated (observed)"},
     {"id": "R-VENDOR", "applies_to": "every node code",
@@ -313,6 +315,18 @@ def _capability(code: str, asset_type: str, facts: dict[str, Any], ctx: dict[str
         if asset_type == "signing_key" and ctx.get("provider") in SAAS_IDP:
             return _result(code, "vendor-fixed", "R-TYPE", "the SaaS identity provider owns its signing keys",
                            capability=True, fact=f"identity provider {ctx['provider']}")
+        # pre-staging QA 3 N12: a key the team generated itself (an EC2 key pair, a key file) and a certificate the
+        # team issued itself (self-signed, or imported with its own key) are the team's to replace: no vendor decides
+        if asset_type in ("public_key", "private_key"):
+            return _result(code, "configurable", "R-TYPE", "a key the team generates: generate a replacement with the "
+                           "algorithm the platform that uses it accepts and swap it in", capability=True,
+                           fact=f"user-generated {asset_type.replace('_', ' ')}")
+        if asset_type in ("certificate", "k8s_certificate") and (
+                facts.get("self_signed") is True or facts.get("key_pair_origin") == "CUSTOMER_PROVIDED" or (
+                    facts.get("subject") and facts.get("subject") == facts.get("issuer"))):
+            how = "self-signed" if facts.get("key_pair_origin") != "CUSTOMER_PROVIDED" else "imported with its own key"
+            return _result(code, "configurable", "R-TYPE", "a certificate the team issues itself: issue and deploy the "
+                           "replacement", capability=True, fact=f"certificate {how}")
         if asset_type in ("cloud_ca", "iam_certificate") or (asset_type == "certificate" and service == "acm"):
             return _result(code, "vendor-fixed", "R-TYPE", "the cloud provider's certificate service decides which "
                            "algorithms it issues", capability=True, fact=f"asset type {asset_type}")

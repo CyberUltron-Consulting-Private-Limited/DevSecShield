@@ -57,6 +57,11 @@ class Population:
     register: Mapping[str, Any] | None = None  # risk_register.summary
     card_assets: int | None = None  # the dashboard's Crypto Assets card (the dashboard only)
     quantum: Mapping[str, int] | None = field(default=None)  # quantum_counts(): D13's population
+    # pre-staging QA 3 N8: the quantum-safe counts on their bases (the readiness population and its hybrid subset; the
+    # dashboard's strength chart, the dashboard only)
+    pqc_safe: int | None = None
+    pqc_hybrid: int = 0
+    strength_safe: int | None = None
 
 
 def _n(number: int, singular: str, plural: str | None = None) -> str:
@@ -109,7 +114,8 @@ def from_view(view: Any) -> Population:
         removed_collections=len(removed), removed_assets=sum(int(getattr(c, "asset_count", 0) or 0) for c in removed),
         removed_counted=removed_counted,
         register=summary if isinstance(summary, Mapping) and isinstance(summary.get("total"), int) else None,
-        quantum=quantum_counts(view))
+        quantum=quantum_counts(view), pqc_safe=int(getattr(view, "pqc_safe", 0) or 0),
+        pqc_hybrid=int(getattr(view, "pqc_hybrid", 0) or 0))
 
 
 def _total(value: Any) -> int:
@@ -235,6 +241,20 @@ def steps(pop: Population) -> list[dict[str, Any]]:
             f"{r[SC.DEPRECATED]} deprecated, {r[SC.WEAKENED]} weakened, {r[SC.SAFE]} quantum-safe), {r['q0']} Q0 "
             "Unknown, {} no grade (no public-key cryptography).".format(r["none"])
             + _unexplained("SOW classes", r["total"] - classes))
+    if pop.pqc_safe is not None:
+        # pre-staging QA 3 N8: three quantum-safe counts (143 / 89 / 83) were printed with no basis; each is named
+        text = (f"Quantum-safe, on each basis: {_n(pop.pqc_safe, 'occurrence')} with no quantum weakness and not "
+                f"broken today (the readiness figure's numerator: the dashboard's Quantum Readiness chart, D13 and D14), "
+                f"of which {pop.pqc_hybrid} hybrid")
+        if pop.register is not None:
+            text += (f"; {_n(register_numbers(pop.register)[SC.SAFE], 'distinct register asset')} in the quantum-safe "
+                     "class (D12: each collected estate asset once, code-scan occurrences outside the register)")
+        add("quantum_safe", pop.pqc_safe, text + ".")
+        if pop.strength_safe is not None:  # the dashboard only, as its Crypto Assets card step
+            add("strength_chart", pop.strength_safe,
+                f"The dashboard's Crypto Strength chart counts {_n(pop.strength_safe, 'occurrence')} as quantum-safe "
+                "by the strength label each row carries (the scan engine's own label), not by the readiness basis "
+                "above.")
     q = pop.quantum
     if q is not None:
         parts_q = [f"{q['code_planned']} code-scan algorithm{'' if q['code_planned'] == 1 else 's'}",
@@ -330,7 +350,7 @@ def team_view(team_id: int, scans: Any, sources: Any, now: Any = None) -> Any:
 
 
 def for_dashboard(view: Any, register_summary: Mapping[str, Any] | None, card_assets: int | None,
-                  sources: Any = None) -> dict[str, Any]:
+                  sources: Any = None, strength_safe: int | None = None) -> dict[str, Any]:
     """The dashboard's block: the documents' population of ``view`` (``team_view``), the register summary the
     Quantum risk tab reads, the dashboard's own Crypto Assets card and, from the Sources rows, D13's population
     (``waves.population_from_rows``: the quantum-vulnerable step, review 6038529822 M2). ``view`` is not changed."""
@@ -343,7 +363,7 @@ def for_dashboard(view: Any, register_summary: Mapping[str, Any] | None, card_as
     if sources is not None:
         shown.remediation = {"population": W.population_from_rows(sources.rows, view)}
     pop = from_view(shown)
-    return public(Population(**{**pop.__dict__, "card_assets": card_assets}))
+    return public(Population(**{**pop.__dict__, "card_assets": card_assets, "strength_safe": strength_safe}))
 
 
 __all__ = [

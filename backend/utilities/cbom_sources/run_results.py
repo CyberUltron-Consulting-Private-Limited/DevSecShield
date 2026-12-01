@@ -625,7 +625,8 @@ def _compute(session: Session, run: CbomCollectionRun, team_id: int, risk_model:
 
     fold = RI.run_fold(session, team_id, int(run.id or 0))  # one row per resource, as the posture and the list
     query = (select(CbomCollectedAsset)
-             .where(CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run.id, RI.kept_clause(fold))
+             .where(CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run.id,
+                    RI.counted_clause(fold, RI.history_jobs(session, team_id, [int(run.id or 0)])[int(run.id or 0)]))
              .order_by(CbomCollectedAsset.id)  # type: ignore[arg-type]
              .execution_options(yield_per=YIELD_PER))
     for row in session.exec(query):

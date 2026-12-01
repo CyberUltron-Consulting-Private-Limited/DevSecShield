@@ -807,6 +807,13 @@ class TeamCbomView:
     # the rows of each Sources source's latest completed collection, facts included, and the owner each source names
     # (``cbom_sources.cert_estate.EstateInputs``) for D7 / D8; None = not loaded. Not part of the fold.
     estate: Any = field(default=None, compare=False, repr=False)
+    # the configured CBOM Sources sources with no completed collection and their latest attempt
+    # (``collections_view.unread_sources``; pre-staging QA 3 Q1-02): D1 and D2 list them, D12 names them. Not folded.
+    unread_sources: tuple[dict[str, Any], ...] = field(default=(), compare=False, repr=False)
+    # collection key -> {the source (or "a code scan") an asset it read is counted under -> how many}: the assets a
+    # source read that "latest observation wins" counts once under another source (pre-staging QA 3 N11: D1 said
+    # "Assets 0" for a role whose 229 assets the other role read 30 s later). Not folded.
+    counted_elsewhere: dict[str, dict[str, int]] = field(default_factory=dict, compare=False, repr=False)
     # the vendor attestation register of SOW D10 (``cbom_sources.evidence.vendor_register``: the Evidence tab's vendor
     # questionnaires); empty = none recorded or not loaded. Not part of the fold, like ``remediation``.
     vendors: tuple[dict[str, Any], ...] = field(default=(), compare=False, repr=False)
@@ -3749,6 +3756,18 @@ def merge_collections(view: TeamCbomView, rows: Sequence[Any], collections: Sequ
     # the counted buckets of the population reconciliation (review 6038529822 B1): each from its own source
     from backend.utilities.cbom_sources.collections_view import dedup_counts
 
+    winners = {item.identity: item for item in resolution.sources_rows}
+    elsewhere: dict[str, dict[str, int]] = {}
+    for item in rows:
+        if id(item) in kept_ids or is_deleted_source(item.collection):
+            continue
+        held = winners.get(item.identity)
+        under = "a code scan" if held is None else str(held.collection.label)
+        if held is not None and held.collection.key == item.collection.key:
+            continue  # the same source at another place: one asset of this source
+        bucket = elsewhere.setdefault(item.collection.key, {})
+        bucket[under] = bucket.get(under, 0) + 1
+    merged.counted_elsewhere = elsewhere
     merged.cross_scope = {**view.cross_scope, "code_certs_superseded": len(dropped_certs),
                           **dedup_counts(rows, resolution)}
     return merged
@@ -3828,6 +3847,8 @@ def _load_core(session: Any, team_id: int, moment: datetime) -> tuple[TeamCbomVi
 
     found = load_sources_result(session, team_id, moment)
     view = merge_collections(view, found.rows, found.collections)
+    # pre-staging QA 3 Q1-02: the configured sources with no completed collection, with their latest attempt
+    view.unread_sources = tuple(found.unread)
     try:  # every latest-collection row with its facts, for D7 (network) and D8 (certificates)
         from backend.utilities.cbom_sources.cert_estate import load_inputs as estate_inputs
 

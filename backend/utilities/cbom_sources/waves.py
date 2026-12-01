@@ -336,7 +336,8 @@ def node_items(session: Session, team_id: int, run: CbomCollectionRun, *,
     else:
         # the whole run: one item per resource, the rows the run's assets API lists (review 6039899144 B1: the waves
         # and the run's tickets planned both jobs' rows, 458 for 229).  Ids a caller names are its own choice.
-        query = query.where(RI.kept_clause(fold))
+        query = query.where(RI.counted_clause(fold, RI.history_jobs(session, team_id, [int(run.id or 0)])[
+            int(run.id or 0)]))  # a deleted source's rows are history, never planned (pre-staging QA 3 Q1-01)
     from backend.utilities.cbom_sources.classify import shown
 
     items = []

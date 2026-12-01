@@ -107,6 +107,12 @@ _SOURCES_INTRO = (
     "repository branch, one uploaded archive, one uploaded CBOM file or one CBOM Sources source; "
     "its current state is its latest successful scan or collection."
 )
+# pre-staging QA 3 Q1-02: a configured source whose every attempt failed was not listed at all
+_SOURCES_UNREAD = (
+    "Configured sources with no completed CBOM Sources collection: {n} ({names}). They are listed after the "
+    "others with their latest attempt; they hold no asset, so no figure of this register counts them, and what they "
+    "could not read is graded Q0 Unknown (source not read) in the Quantum Risk Register (D12)."
+)
 _SOURCES_NONE = (
     "No sources have been assessed: no completed CBOM scan exists for this team, so there is "
     "nothing to list."
@@ -118,7 +124,8 @@ _SOURCES_LIMITS = (
 _ASSETS_LEGEND = (
     "Layer: the SOW scope layer of the source (L1 code, pipelines and images; L2 servers, Kubernetes "
     "and databases; L3 cloud keys, HSMs, PKI and identity; L4 network, TLS and appliances). Assets: "
-    "the asset occurrences in the source's current result."
+    "the asset occurrences in the source's current result counted under it; \"(+N also seen)\": N more it read are "
+    "counted under another source (the table above)."
 )
 _METADATA_INTRO = (
     "Source metadata held by the platform (the owner, application, data classification, data "
@@ -435,7 +442,59 @@ def _source_row(
         _attempt_cell(source, styles),
         status_chip("FULL" if full else "LEGACY", "low" if full else "medium"),
         _layer_text(source, view, by_source),
-        str(len(by_source.get(source.key, ()))),
+        assets_cell(len(by_source.get(source.key, ())), elsewhere_total(view, source.key)),
+    ]
+
+
+def elsewhere_total(view: TeamCbomView, key: str) -> int:
+    return sum(int(n) for n in (getattr(view, "counted_elsewhere", None) or {}).get(key, {}).values())
+
+
+def assets_cell(counted: int, elsewhere: int) -> str:
+    """Pre-staging QA 3 N11: "0" read as "this source found nothing" when another source counted all it read."""
+    return str(counted) if not elsewhere else f"{counted}\n(+{elsewhere} also seen)"
+
+
+_ELSEWHERE_INTRO = (
+    "Assets also seen by another source: an asset two sources read is counted once, under the source that read it "
+    "last (or the code scan that saw it as late or later). \"Read\" is what the source's latest collection listed; "
+    "\"Counted here\" is what this register counts under it; the rest is counted under the source named."
+)
+_ELSEWHERE_HEADERS = ("Source", "Read", "Counted here", "Also seen by (counted under)")
+
+
+def elsewhere_rows(view: TeamCbomView, by_source: Mapping[str, list]) -> list[list[str]]:
+    from backend.utilities.dashboard.cbom_team_rollup import current_collections
+
+    rows = []
+    for c in sorted(current_collections(view), key=lambda c: (str(c.label).casefold(), c.key)):
+        under = (getattr(view, "counted_elsewhere", None) or {}).get(c.key) or {}
+        if not under:
+            continue
+        rows.append([str(c.label), str(_num(c.asset_count)), str(len(by_source.get(c.key, ()))),
+                     "; ".join(f"{name} ({n})" for name, n in sorted(under.items(), key=lambda kv: (-kv[1], kv[0])))])
+    return rows
+
+
+def unread_row(index: int, unread: Mapping[str, object], styles: Styles) -> list[object]:
+    """A configured source with no completed collection (``collections_view.unread_sources``): its latest attempt,
+    "FAILED run #4: unreachable", and no figure (pre-staging QA 3 Q1-02)."""
+    from backend.utilities.cbom_sources.collections_view import unread_text
+
+    chip, detail = unread_text(unread)
+    at = unread.get("last_attempt_at")
+    return [
+        str(index),
+        f"{unread.get('name') or _DASH}\nCBOM Sources source",
+        _DASH,
+        "0",
+        _DASH,
+        "never completed",
+        [status_chip(chip, "critical" if chip == "FAILED" else "medium"), Spacer(1, 2),
+         Paragraph(pdf_text(detail + (f", {fmt_date_utc(at)}" if at else ""), limit=400), styles["dense_cell"])],
+        _DASH,
+        population.KIND_LAYER.get(str(unread.get("kind") or "")) or population.LAYER_UNKNOWN,
+        "0",
     ]
 
 
@@ -447,26 +506,30 @@ def _metadata_row(index: int, source: SourceAgg, view: TeamCbomView, by_source: 
 def _section_sources(view: TeamCbomView, styles: Styles, width: float) -> list[Flowable]:
     sources = list(view.sources)
     shown = sources[: max(0, MAX_SOURCE_ROWS)]
+    unread = list(getattr(view, "unread_sources", ()) or ())[: max(0, MAX_SOURCE_ROWS - len(shown))]
     intro = (
         _SOURCES_INTRO.format(sources=len(sources), included=_num(view.included))
         if sources
         else _SOURCES_NONE
     )
     by_source = population.current_assets_by_source(view)
-    table = dense_table(
-        _SOURCE_HEADERS,
-        [_source_row(i, source, view, styles, by_source) for i, source in enumerate(shown, start=1)],
-        _scaled(_SOURCE_WIDTHS, width),
-    )
+    rows = [_source_row(i, source, view, styles, by_source) for i, source in enumerate(shown, start=1)]
+    rows += [unread_row(i, u, styles) for i, u in enumerate(unread, start=len(shown) + 1)]
     story: list[Flowable] = [
         *section_heading("B. Sources assessed", styles, min_space=160),
         _para(intro, styles["muted"]),
-        table,
-        Spacer(1, 4),
     ]
+    if unread:
+        story.append(_para(_SOURCES_UNREAD.format(
+            n=len(unread), names=", ".join(str(u.get("name")) for u in unread)), styles["muted"]))
+    story += [dense_table(_SOURCE_HEADERS, rows, _scaled(_SOURCE_WIDTHS, width)), Spacer(1, 4)]
     if len(sources) > len(shown):
         story.append(_para(_notice_sources(len(sources) - len(shown)), styles["muted"]))
     notes = [_SOURCES_LIMITS, _ASSETS_LEGEND]
+    also = elsewhere_rows(view, by_source)
+    if also:
+        story += [_para(_ELSEWHERE_INTRO, styles["dense_muted"]),
+                  dense_table(_ELSEWHERE_HEADERS, also, _scaled((150, 50, 70, 270), width)), Spacer(1, 4)]
     if any(source.current_fidelity != FIDELITY_FULL for source in sources):
         notes.append(_LEGACY_LEGEND)
     story += [_para(note, styles["dense_muted"]) for note in notes]

@@ -1901,7 +1901,8 @@ def generate_cbom_dashboard_data(scans: list[Scan], sources: Any = None, *, team
 
     population = None
     try:  # the reconciliation never costs the dashboard its cards
-        population = RECON.for_dashboard(view, register_summary, view.asset_occurrences, sources)
+        population = RECON.for_dashboard(view, register_summary, view.asset_occurrences, sources,
+                                         strength_safe=int(summary.strengths.get("quantum_safe", 0)))
     except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive
         console.print(f"CBOM population reconciliation failed: {type(exc).__name__}", style="bold red")
     return _gate_cbom_tile(counted, sources, {

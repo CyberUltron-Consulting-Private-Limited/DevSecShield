@@ -413,7 +413,7 @@ def test_b1_the_dashboard_and_the_documents_print_the_same_block(tmp_path, monke
             list(s.exec(select(Scan).where(Scan.team_id == 1)).all()), load_sources_result(s, 1, now), team_id=1,
             register_summary=REG.summary(s, 1, now.replace(tzinfo=None)), now=now)
     dash = {s["key"]: s["text"].split(". ", 1)[1] for s in board["population"]["steps"]}
-    assert set(dash) == set(doc) | {"dashboard_card"}  # M2: the quantum-vulnerable step is there too
+    assert set(dash) == set(doc) | {"dashboard_card", "strength_chart"}  # M2; QA3 N8: the strength chart step
     for key, text in doc.items():
         assert dash[key] == text, key
     card = board["card_data"]  # M1: the cards are the view's headline

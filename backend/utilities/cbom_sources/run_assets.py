@@ -328,7 +328,8 @@ def findings_total(session: Session, team_id: int, run_id: int, changed: dict[in
     run read is one finding (``resource_identity.run_fold``, as the list)."""
     fold = RI.run_fold(session, team_id, run_id)
     query = select(func.count()).select_from(CbomCollectedAsset).where(
-        CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run_id, RI.kept_clause(fold),
+        CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run_id,
+        RI.counted_clause(fold, RI.history_jobs(session, team_id, [run_id])[int(run_id)]),  # QA3 Q1-01
         CbomCollectedAsset.asset_type != COVERAGE, CbomCollectedAsset.impact.in_(IMPACTS))  # type: ignore[union-attr]
     changed = {aid: view for aid, view in changed.items() if fold.keeps(aid)}
     if changed:
@@ -454,6 +455,7 @@ def run_item(session: Session, team_id: int, run: CbomCollectionRun, row: CbomCo
     item = INV.public_asset(row, names, job_names, None, grade, pqc)
     # the other sources of the run that read the same resource, as the list shows them (QA Q3-01)
     item["also_seen"] = list(RI.run_fold(session, team_id, int(run.id or 0)).also_seen.get(int(row.id or 0), ()))
+    item["source_deleted"] = row.job_id in RI.history_jobs(session, team_id, [int(run.id or 0)])[int(run.id or 0)]
     AGILITY.annotate_assets(session, team_id, jobs, [item])
     enrich_items(session, team_id, run, [item])
     return item
@@ -492,11 +494,16 @@ def list_run_assets(session: Session, *, team_id: int, run: CbomCollectionRun, p
     if q_grade is not None and not grades["available"]:
         raise QSTORE.Unavailable(grades["reason"])
     seen: dict[str, Any] = {}
+    # pre-staging QA 3 Q1-01: rows only a since-deleted source read are listed (view=all, badged "source_deleted")
+    # but they are no finding of the run: the findings view and its total leave them out
+    history = RI.history_jobs(session, team_id, [int(run.id or 0)])[int(run.id or 0)]
 
     def refine(query, changed: dict[int, dict[str, Any]]):
         seen["changed"] = changed
         if view == "findings":
             query = query.where(_findings_clause(changed))
+            if history:
+                query = query.where(CbomCollectedAsset.job_id.notin_(list(history)))  # type: ignore[union-attr]
         if status is not None:
             query = query.where(_status_clause(session, team_id, run, status))
         if codes:
@@ -521,6 +528,13 @@ def list_run_assets(session: Session, *, team_id: int, run: CbomCollectionRun, p
     out["pqc_group_filter"] = pqc_group
     out["clause_filter"] = ":".join(p for p in clause if p) if clause else None
     out["q_grade_filter"] = q_grade  # CB-19 PR-3 (facets.q_grade and grade_filter come from inventory.list_assets)
+    from backend.utilities.cbom_sources.posture import deleted_sources
+
+    gone = set(history)
+    for item in out["items"]:
+        item["source_deleted"] = item.get("job_id") in gone
+    out["deleted_sources"] = deleted_sources(session, team_id, int(run.id or 0),
+                                             RI.run_fold(session, team_id, int(run.id or 0)), history)
     enrich_items(session, team_id, run, out["items"])
     return out
 
