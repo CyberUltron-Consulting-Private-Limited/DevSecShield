@@ -60,10 +60,24 @@ def _p(text: Any, styles: dict, style: str = "table_cell") -> Paragraph:
 
 # The headline's words for a run whose status alone says it has no score (``cbom_metrics.run_risk_gate``): the list
 # row and the results card show "incomplete" and "—" for the same runs (review 6112258694 of #505)
+# short, so the risk card is no taller than the KPI cards beside it (review of #512, nit); the sentence below says why
 RUN_HEADLINE_WORDS = {
-    "incomplete": "Incomplete run: not every source was read in full, so no grade is given",
-    "not_scored": "Not scored: the run did not finish",
+    "incomplete": "Incomplete run: no grade",
+    "not_scored": "Not scored: run unfinished",
 }
+# printed in place of the scoring method under a "—" headline (the method explains a number; review of #512, nit)
+RUN_NO_SCORE_SENTENCE = {
+    "incomplete": "Not every source was read in full, so no score or grade is given for this run.",
+    "not_scored": "The run did not finish, so no score or grade is given.",
+}
+
+
+def _no_score_note(status: Any) -> str | None:
+    """The "Risk score:" line of a run whose status alone says it has no score (``cbom_metrics.run_risk_gate``)."""
+    from backend.utilities.cbom_sources.cbom_metrics import run_risk_gate  # noqa: PLC0415
+
+    gate = run_risk_gate(status)
+    return None if gate is None else RUN_NO_SCORE_SENTENCE[gate]
 
 
 def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture: dict[str, Any],
@@ -133,7 +147,9 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
     else:
         append_executive_summary(
             summary_part, report_key="cbom", overview_rows=overview,
-            posture_method=True, method_note=CBOM_METHOD_NOTE, not_assessed=not_assessed, risk_override=risk_override,
+            # the scoring method explains a number: none under a "—" headline (review of #512, nit)
+            posture_method=risk_override is None, method_note=CBOM_METHOD_NOTE,
+            not_assessed=not_assessed, risk_override=risk_override, risk_note=_no_score_note(run.get("status")),
             severity_counts={count_label(k): v for k, v in impacts.items() if v},
             styles=styles, extra_tables=extra_tables, project_name=f"Sources run #{run['id']}",
             scan_time=_duration(run), scan_time_hint="Still collecting" if as_of_note else f"Run {run['status']}",

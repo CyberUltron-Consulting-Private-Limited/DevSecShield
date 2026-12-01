@@ -307,7 +307,9 @@ def test_the_method_line_is_an_explicit_flag():
 @pytest.mark.parametrize("module", ["cbom_pdf", "cbom_run_pdf"])
 def test_the_cbom_scan_and_run_pdfs_ask_for_the_method_line(module):
     src = (Path(__file__).resolve().parents[1] / "utilities" / "pdf" / f"{module}.py").read_text(encoding="utf-8")
-    assert "posture_method=True" in src and "method_note=CBOM_METHOD_NOTE" in src
+    # the run PDF asks for it only when its headline has a number (review of #512, nit: no method under a "—")
+    flag = "posture_method=risk_override is None" if module == "cbom_run_pdf" else "posture_method=True"
+    assert flag in src and "method_note=CBOM_METHOD_NOTE" in src
 
 
 def test_the_cbom_scan_pdf_prints_the_method_and_the_exclusion(tmp_path):

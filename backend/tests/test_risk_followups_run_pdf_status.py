@@ -113,3 +113,43 @@ def test_run_risk_gate_is_the_one_status_rule():
     assert {s: run_risk_gate(s) for s in (*STATUSES, None, "")} == {
         "queued": "not_scored", "running": "not_scored", "done": None, "partial": "incomplete",
         "failed": "not_scored", "cancelled": "not_scored", None: "not_scored", "": "not_scored"}
+
+
+# --------------------------------------------------------------------------- review of #512, nits (follow-up PR)
+
+def _page_one(status, severity, assets) -> str:
+    from support.pdf_text import pdf_pages_text
+
+    from backend.utilities.pdf.cbom_run_pdf import build_run_pdf
+
+    raw = build_run_pdf(
+        run={"id": 9, "status": status, "created_at": "2026-11-14T09:00:00Z", "finished_at": "2026-11-14T09:05:00Z",
+             "last_updated": "2026-11-14T09:05:00Z"},
+        sources=[{"id": 1, "name": "edge", "kind": "tls_endpoint"}],
+        posture={"assets": assets, "impacts": {k.capitalize(): v for k, v in severity.items() if v}},
+        heatmap={}, head={}, findings=[], vex_states={}, provenance=[], at=AT, as_of_note=None,
+        findings_cap=100, export_cap=100, cbom_sha256="0" * 64)
+    return " ".join(pdf_pages_text(raw)[0].split())
+
+
+@pytest.mark.parametrize("status", ["partial", "running", "failed"])
+def test_an_unscored_run_prints_no_scoring_method_under_its_dash(status):
+    """The "Risk score: 0 to 100 = 4 x (…)" method explains a number; under a "—" headline it explained nothing."""
+    severity, assets = CASES["1-critical"]
+    page = _page_one(status, severity, assets)
+    assert "0 to 100 = 4 x" not in page
+    assert "no score or grade is given" in page  # one sentence says why instead
+
+
+def test_a_scored_run_still_prints_its_scoring_method():
+    severity, assets = CASES["1-critical"]
+    page = _page_one("done", severity, assets)
+    assert "0 to 100 = 4 x" in page and "no score or grade is given" not in page
+
+
+def test_the_headline_words_fit_the_kpi_row():
+    """"Incomplete run: not every source was read in full, so no grade is given" wrapped over 4 lines and made the risk
+    card about 25 pt taller than the KPI cards beside it; the short words fit in two, as "Critical risk" does."""
+    from backend.utilities.pdf.cbom_run_pdf import RUN_HEADLINE_WORDS
+
+    assert all(len(words) <= 26 for words in RUN_HEADLINE_WORDS.values()), RUN_HEADLINE_WORDS
