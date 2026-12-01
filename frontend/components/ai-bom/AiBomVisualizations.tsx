@@ -80,6 +80,7 @@ import type { BomGraph } from "@/components/bom/types";
 import {
   applicabilityNote,
   bandChip,
+  bandChipGrey,
   bindingCompliance,
   governanceSubtitle,
   headlineScoreText,
@@ -265,7 +266,7 @@ export function RiskHeatmap({ scores }: { scores?: Scores }) {
           ·{" "}
           <span
             className="rounded px-1.5 py-0.5 text-xs font-semibold text-white"
-            style={{ background: chip.withheld ? "#71717a" : bandColor(band) }}
+            style={{ background: bandChipGrey(scores) ? "#71717a" : bandColor(band) }}
             data-testid="aibom-risk-band"
           >
             {chip.label}

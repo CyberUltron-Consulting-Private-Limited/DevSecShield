@@ -116,6 +116,13 @@ export function postureScore(item: MaybePosture): number | null {
   return postureOf(item)?.score ?? null;
 }
 
+/** The score a tile is toned by (riskTone): null, so grey, when its grade is withheld ("0 · —", a partial scan) or
+ * nothing was assessed; a withheld score is no band (review 6127363316 of #516, m4). */
+export function toneScore(item: MaybePosture): number | null {
+  const p = postureOf(item);
+  return p && p.band !== "withheld" ? p.score : null;
+}
+
 /**
  * The posture the lists' risk filter and sort read: the shown one, or, when an SBOM also has matches on guessed
  * versions, their worst case (`risk_unverified.worst_case`: the confirmed and guessed findings together) when it is
