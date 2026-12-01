@@ -65,7 +65,9 @@ RUBRIC = (
                             "exchange it scores 80 (the < 2048 tier), the grade is capped at B and the endpoint says "
                             "'key exchange not recorded'.")),
     ("Cipher strength (40 %)", ("Average of the strongest and the weakest accepted suite: 0 bits (NULL) = 0, < 128 = 20, "
-                               "< 256 = 80, >= 256 = 100 (3DES counts 112 bits, RC4 128).")),
+                               "< 256 = 80, >= 256 = 100 (3DES counts 112 bits, RC4 128). Accepted suites are the "
+                               "enumerated ones, the negotiated one and those the weak-class probes found accepted; "
+                               "every cap below reads the same list.")),
     ("Letter", "A >= 80, B >= 65, C >= 50, D >= 35, E >= 20, else F; then the caps below (the lowest cap wins)."),
     ("Cap F", ("SSL 2 offered; SSL 3 the best protocol offered; a NULL, EXPORT or anonymous suite accepted; only RC4 "
               "suites; certificate RSA key < 1024 bits; key exchange < 1024 bits; an MD5 or MD2 signature in the "
@@ -87,7 +89,8 @@ RUBRIC = (
           "is shown beside it.")),
     ("T", ("Certificate not trusted: the leaf is expired or self-signed, the chain ends at a CA the scan node's trust "
           "store does not hold, or a certificate in the chain is signed with SHA-1 (2009n). The letter it would have "
-          "is shown beside it.")),
+          "is shown beside it. An endpoint that would get F is graded F, with the trust issues among its reasons (T "
+          "and M are for servers that are otherwise well configured).")),
     ("Provisional", ("A grade followed by * was computed on an incomplete suite enumeration (handshake budget used up "
                     "or a version not read); the endpoint may accept more suites than listed.")),
     ("Divergence", ("Not tested, so never a cap: Heartbleed, ROBOT, POODLE (TLS), DROWN, Ticketbleed, CVE-2014-0224, "
@@ -364,6 +367,11 @@ def grade_tls(facts: Mapping[str, Any], as_of: Any = None, chain: Sequence[Any] 
     names = [n for items in suites.values() for n in items] or [str(s) for s in facts.get("ciphers") or []]
     if not names and facts.get("negotiated_cipher"):
         names = [str(facts["negotiated_cipher"])]
+    # the suites the weak-class probes found accepted are accepted suites too: a light probe that enumerates nothing
+    # but finds an anonymous suite must not grade on the negotiated suite alone (pre-staging QA 3, N2: "T (if
+    # trusted: B)", score 97, for an endpoint accepting TLS_ECDH_anon_WITH_AES_128_CBC_SHA)
+    probed = weak_probe_suites(facts)
+    names += [n for n in probed if n not in names]
     if not offered or not names:
         return Grade("-", None, caps=("not enough handshake data to grade",))
     protocol = (PROTOCOL_SCORE[offered[-1]] + PROTOCOL_SCORE[offered[0]]) / 2
@@ -391,6 +399,8 @@ def grade_tls(facts: Mapping[str, Any], as_of: Any = None, chain: Sequence[Any] 
     by_reason = weak_by_name(names)
     modern = [v for v in ("TLSv1.1", "TLSv1.2", "TLSv1.3") if v in offered]
     modern_names = [n.upper() for v in modern for n in suites.get(v, [])] if suites else (upper if modern else [])
+    if suites and probed and str(facts.get("weak_cipher_probe_version") or "") in modern:
+        modern_names += [n.upper() for n in probed]
     issues = chain_issues(chain)
     key_alg = str(leaf.get("key_alg") or "").upper()
     # F
@@ -481,11 +491,18 @@ def grade_tls(facts: Mapping[str, Any], as_of: Any = None, chain: Sequence[Any] 
     if issues["sha1"] or ("SHA1" in str(leaf.get("sig_alg") or "").upper().replace("-", "")
                           and leaf.get("self_signed") is not True):
         trust.append("SHA-1 signature in the served chain")
+    if trust and letter == "F":
+        # T is the grade of a server that is otherwise well configured (Qualys, "New Grades for Trust (T) and Mismatch
+        # (M) Issues", 2014): an F stays F, and the trust issues are listed with its other reasons
+        return Grade("F", score, provisional, tuple(caps + trust), warnings=tuple(warnings))
     if trust:
         return Grade("T", score, provisional, tuple(caps + trust), untrusted_letter=letter, warnings=tuple(warnings))
     server_name = str(facts.get("sni") or facts.get("server_name") or "").strip()
     if server_name and not re.fullmatch(r"[0-9.:\[\]a-fA-F]+", server_name) and leaf:
         covered = _names_cover(server_name, leaf)
+        if covered is False and letter == "F":
+            return Grade("F", score, provisional, tuple(caps + [f"certificate does not name {server_name}"]),
+                         warnings=tuple(warnings))
         if covered is False:
             return Grade("M", score, provisional, tuple(caps + [f"certificate does not name {server_name}"]),
                          untrusted_letter=letter, warnings=tuple(warnings))
@@ -522,6 +539,17 @@ def norm_group(name: Any) -> str:
         found = algid.resolve(text)
         return found.name if found is not None and found.name else text
     return text
+
+
+def weak_probe_suites(facts: Mapping[str, Any]) -> list[str]:
+    """The suites the weak-class probes found accepted (``weak_ciphers_accepted``: class -> suite names), once each."""
+    weak = facts.get("weak_ciphers_accepted") if isinstance(facts.get("weak_ciphers_accepted"), Mapping) else {}
+    out: list[str] = []
+    for items in weak.values():
+        for name in items if isinstance(items, (list, tuple)) else ():
+            if name and str(name) not in out:
+                out.append(str(name))
+    return out
 
 
 def accepted_suites(facts: Mapping[str, Any]) -> dict[str, list[str]]:
