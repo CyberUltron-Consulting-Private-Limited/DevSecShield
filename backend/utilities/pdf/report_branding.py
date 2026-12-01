@@ -1235,6 +1235,67 @@ def severity_badge(severity: str, styles: Dict[str, ParagraphStyle], *, width: f
     return badge
 
 
+#: The tallest a table row may be, in points. A reportlab table splits between rows, never inside one, so a row taller
+#: than the frame (672 pt on a letter page with these reports' margins) stops the whole PDF with a ``LayoutError``. A
+#: row of at most a third of a page can always be placed; a longer one is split into continuation rows.
+MAX_ROW_HEIGHT = 220.0
+_TALL = 1_000_000.0
+
+
+def _paragraph_parts(cell: Paragraph, width: float, budget: float) -> List[Any]:
+    """``cell`` cut, at line breaks, into pieces of at most ``budget`` points high (one piece when it fits)."""
+    parts: List[Any] = []
+    rest: Any = cell
+    while rest.wrap(width, _TALL)[1] > budget:
+        pieces = rest.split(width, budget)
+        if len(pieces) < 2:  # not one line fits (cannot happen at these sizes): keep what is left whole
+            break
+        parts.append(pieces[0])
+        rest = pieces[1]
+    parts.append(rest)
+    return parts
+
+
+def bound_row_heights(
+    rows: Sequence[Sequence[Any]],
+    col_widths: Sequence[float],
+    *,
+    h_pad: float,
+    v_pad: float,
+    max_height: float = MAX_ROW_HEIGHT,
+    continued_style: Optional[ParagraphStyle] = None,
+) -> List[List[Any]]:
+    """``rows`` with every row whose text would be taller than ``max_height`` split into continuation rows.
+
+    A long list in one cell (the model calls of every AI sub-project, every unreadable notebook) is cut at line breaks
+    into consecutive rows of the same table, so the table continues on the next page under its repeated header and
+    no text is lost or shrunk. Only ``Paragraph`` cells are cut; other cells (a badge, a nested table) stay on the
+    first row. A first-column cell with nothing left reads "(continued)". ``h_pad`` / ``v_pad`` are the table's
+    left+right / top+bottom cell padding, each side. Rows that fit are returned as they are (the same objects)."""
+    out: List[List[Any]] = []
+    budget = max_height - 2 * v_pad
+    for row in rows:
+        cells = list(row)
+        widths = [max(float(w) - 2 * h_pad, 1.0) for w in col_widths]
+        heights = [c.wrap(w, _TALL)[1] if isinstance(c, Paragraph) else 0.0 for c, w in zip(cells, widths)]
+        if not heights or max(heights) <= budget:
+            out.append(row)  # type: ignore[arg-type]
+            continue
+        parts = [_paragraph_parts(c, w, budget) if isinstance(c, Paragraph) else [c] for c, w in zip(cells, widths)]
+        for k in range(max(len(p) for p in parts)):
+            new_row: List[Any] = []
+            for i, p in enumerate(parts):
+                if k < len(p):
+                    new_row.append(p[k])
+                elif i == 0 and k > 0:
+                    style = continued_style or (cells[0].style if isinstance(cells[0], Paragraph) else None)
+                    new_row.append(Paragraph("(continued)", style) if style is not None else "(continued)")
+                else:
+                    new_row.append("")
+            out.append(new_row)
+    return out
+
+
 def _base_table_style() -> List[Any]:
     """Premium table: soft header, bottom borders only (HTML-like)."""
     return [
@@ -1277,6 +1338,7 @@ def key_value_table(
         )
     if not data:
         data = [[Paragraph("—", styles["muted"]), Paragraph("—", styles["muted"])]]
+    data = bound_row_heights(data, [label_width, value_width], h_pad=8, v_pad=5)
     table = Table(data, colWidths=[label_width, value_width])
     table.setStyle(
         TableStyle(
@@ -1316,6 +1378,8 @@ def styled_data_table(
             else:
                 cells.append(Paragraph(escape_html(str(cell)), styles["table_cell"]))
         body.append(cells)
+    if col_widths:  # no row taller than MAX_ROW_HEIGHT (paddings: _base_table_style)
+        body = [body[0], *bound_row_heights(body[1:], col_widths, h_pad=8, v_pad=7)]
     table = Table(body, colWidths=col_widths, repeatRows=1)
     style_cmds = _base_table_style()
     if severity_col is not None:
@@ -2474,7 +2538,9 @@ def build_finding_section(
                     ]
                 )
         if mapped:
-            map_table = Table(mapped, colWidths=[1.35 * inch, CONTENT_WIDTH - 3.0 - 1.35 * inch - 24])
+            map_widths = [1.35 * inch, CONTENT_WIDTH - 3.0 - 1.35 * inch - 24]
+            mapped = bound_row_heights(mapped, map_widths, h_pad=6, v_pad=4)
+            map_table = Table(mapped, colWidths=map_widths)
             map_table.setStyle(
                 TableStyle(
                     [
