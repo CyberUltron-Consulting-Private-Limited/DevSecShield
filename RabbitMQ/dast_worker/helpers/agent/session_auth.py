@@ -479,22 +479,89 @@ def enable_assistive_login_surface(page: Any, *, timeout_ms: int = 3_000) -> boo
     return clicked
 
 
+# Flutter web often exposes the OTP control as flt-semantics role=group with an
+# accessible name ("Please enter OTP…"), not as <input aria-label=…>. Configured
+# xpaths that require //input[…] then time out even when SMS has fired.
+_FLUTTER_OTP_FALLBACK_SELECTORS: tuple[str, ...] = (
+    'xpath=//*[@aria-label and contains(translate(@aria-label,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"otp")]',
+    'xpath=//*[@role="group" and @aria-label and contains(translate(@aria-label,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"otp")]',
+    'xpath=//*[@role="textbox" and @aria-label and contains(translate(@aria-label,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"otp")]',
+    'flt-semantics[aria-label*="OTP" i]',
+    'flt-semantics[aria-label*="otp" i]',
+)
+
+
+def _otp_locator_candidates(page: Any, xpath: str) -> list[Any]:
+    """Configured xpath first, then Flutter semantics accessible-name fallbacks."""
+    locs: list[Any] = []
+    raw = (xpath or "").strip()
+    if raw:
+        locs.append(page.locator(f"xpath={raw}"))
+    for sel in _FLUTTER_OTP_FALLBACK_SELECTORS:
+        try:
+            locs.append(page.locator(sel))
+        except Exception:
+            continue
+    return locs
+
+
+def _wait_for_otp_field(page: Any, xpath: str, *, timeout_ms: int) -> Any:
+    """Wait until an OTP control is attached/visible (input OR Flutter semantics group)."""
+    deadline = time.monotonic() + max(500, int(timeout_ms)) / 1000.0
+    last_exc: Exception | None = None
+    while time.monotonic() < deadline:
+        remaining = max(100, int((deadline - time.monotonic()) * 1000))
+        per = max(150, min(remaining // max(1, len(_otp_locator_candidates(page, xpath))), 1_500))
+        for loc in _otp_locator_candidates(page, xpath):
+            try:
+                target = loc.first
+                if target.count() == 0:
+                    continue
+                try:
+                    target.wait_for(state="attached", timeout=per)
+                except Exception:
+                    target.wait_for(state="visible", timeout=per)
+                return loc
+            except Exception as exc:
+                last_exc = exc
+                continue
+        try:
+            page.wait_for_timeout(150)
+        except Exception:
+            pass
+    raise DastAuthError(
+        "OTP field not visible after Get OTP "
+        "(Flutter may expose a semantics group with aria-label 'Please enter OTP…', not an <input>): "
+        f"{type(last_exc).__name__ if last_exc else 'Timeout'}: {str(last_exc or '')[:160]}"
+    )
+
+
 def _fill_otp_or_pin(page: Any, xpath: str, value: str, timeout_ms: int = 15_000) -> None:
-    """Fill a single OTP/MPIN box OR split multi-digit OTP inputs."""
-    locator = page.locator(f"xpath={xpath}")
-    locator.first.wait_for(state="visible", timeout=timeout_ms)
+    """Fill a single OTP/MPIN box, split digit inputs, or Flutter semantics group via keyboard."""
+    locator = _wait_for_otp_field(page, xpath, timeout_ms=timeout_ms)
     count = locator.count()
     if count > 1 and count >= len(value):
         for idx, ch in enumerate(value):
             locator.nth(idx).click()
-            locator.nth(idx).fill(ch)
+            try:
+                locator.nth(idx).fill(ch)
+            except Exception:
+                page.keyboard.type(ch, delay=40)
         return
 
     first = locator.first
-    tag = (first.evaluate("el => el.tagName.toLowerCase()") or "").strip()
+    tag = ""
+    try:
+        tag = (first.evaluate("el => el.tagName.toLowerCase()") or "").strip()
+    except Exception:
+        tag = ""
+
     if tag != "input":
         nested = first.locator("input")
-        ncount = nested.count()
+        try:
+            ncount = nested.count()
+        except Exception:
+            ncount = 0
         if ncount >= len(value) and ncount > 1:
             for idx, ch in enumerate(value):
                 nested.nth(idx).click()
@@ -502,6 +569,21 @@ def _fill_otp_or_pin(page: Any, xpath: str, value: str, timeout_ms: int = 15_000
             return
         if ncount == 1:
             first = nested.first
+            tag = "input"
+        else:
+            # Flutter flt-semantics group / textbox: focus then type (no nested <input>).
+            try:
+                first.click(timeout=min(timeout_ms, 3_000))
+            except Exception:
+                try:
+                    first.click(force=True, timeout=min(timeout_ms, 3_000))
+                except Exception:
+                    try:
+                        first.evaluate("el => { el.focus && el.focus(); el.click && el.click(); }")
+                    except Exception:
+                        pass
+            page.keyboard.type(value, delay=40)
+            return
 
     max_len = first.get_attribute("maxlength")
     first.click()
@@ -509,7 +591,10 @@ def _fill_otp_or_pin(page: Any, xpath: str, value: str, timeout_ms: int = 15_000
         # Many React/Next OTP widgets auto-advance focus on each keystroke when maxlength="1"
         page.keyboard.type(value, delay=40)
     else:
-        first.fill(value)
+        try:
+            first.fill(value)
+        except Exception:
+            page.keyboard.type(value, delay=40)
 
 
 def _wait_after_submit(page: Any, prev_url: str, *, timeout_ms: int = 8_000) -> None:
@@ -629,8 +714,12 @@ def login_with_otp_form(
                         page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 5_000))
                     except Exception:
                         page.wait_for_timeout(400)
-                    otp_ready = page.locator(f"xpath={auth.xpath_of_otp_field or ''}").first
-                    otp_ready.wait_for(state="visible", timeout=min(timeout_ms, 20_000))
+                    # Flutter may surface OTP as a semantics group, not //input[…].
+                    _wait_for_otp_field(
+                        page,
+                        auth.xpath_of_otp_field or "",
+                        timeout_ms=min(timeout_ms, 20_000),
+                    )
 
                 # Step 3: Resolve OTP as late as possible (TOTP), fill, and submit
                 if auth.otp_source == "totp":

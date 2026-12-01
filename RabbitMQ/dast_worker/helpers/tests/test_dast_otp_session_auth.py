@@ -17,6 +17,8 @@ from helpers.agent.session_auth import (
     CapturedSession,
     DastAuthError,
     _bounding_box_actionable,
+    _fill_otp_or_pin,
+    _wait_for_otp_field,
     build_session_nuclei_template,
     enable_assistive_login_surface,
     establish_session,
@@ -126,6 +128,57 @@ def _make_otp_server():
                   this.remove();
                   document.getElementById('a11y-form').style.display = 'block';
                 });
+                </script>
+                </body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html)
+                return
+
+            if path == "/flutter-otp-semantics":
+                # Chola One: after Get OTP, OTP aria is on flt-semantics role=group
+                # "Please enter OTP…", not on <input>. Configured //input[…] must fall back.
+                html = b"""<!doctype html><html><body>
+                <flt-semantics-placeholder role="button" tabindex="0" id="enable-a11y"
+                  aria-label="Enable accessibility">Enable accessibility</flt-semantics-placeholder>
+                <div id="a11y-form" style="display:none">
+                  <input aria-label="Please enter your Mobile Number" id="mobile" type="text" />
+                  <button id="send-otp" type="button">Get OTP</button>
+                </div>
+                <div id="step2" style="display:none">
+                  <flt-semantics role="group" tabindex="0" id="otp-group"
+                    aria-label="Please enter OTP">Please enter OTP</flt-semantics>
+                  <button id="verify-otp" type="button">Verify OTP</button>
+                </div>
+                <script>
+                window.__otpTyped = '';
+                document.getElementById('enable-a11y').onclick = function () {
+                  this.remove();
+                  document.getElementById('a11y-form').style.display = 'block';
+                };
+                document.getElementById('send-otp').onclick = function () {
+                  fetch('/api/send-otp', {method: 'POST'}).then(function () {
+                    document.getElementById('step2').style.display = 'block';
+                    var g = document.getElementById('otp-group');
+                    g.addEventListener('keydown', function (ev) {
+                      if (ev.key && ev.key.length === 1) window.__otpTyped += ev.key;
+                    });
+                    g.focus();
+                  });
+                };
+                document.getElementById('verify-otp').onclick = function () {
+                  fetch('/api/verify-otp', {
+                    method: 'POST',
+                    body: JSON.stringify({otp: window.__otpTyped || ''})
+                  }).then(function (r) { return r.json(); }).then(function (d) {
+                    if (d.ok) {
+                      localStorage.setItem('portal_token', 'jwt-from-flutter-sem');
+                      document.cookie = 'sid=valid-session-991; Path=/';
+                      window.location.href = '/dashboard';
+                    }
+                  });
+                };
                 </script>
                 </body></html>"""
                 self.send_response(200)
@@ -1034,6 +1087,81 @@ def test_establish_session_pins_auth_cdn_before_otp(monkeypatch: pytest.MonkeyPa
         timeout_seconds=5,
     )
     assert calls and calls[0] == set(AUTH_LOGIN_CDN_HOSTS)
+
+
+def test_wait_for_otp_field_finds_flutter_semantics_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Configured //input[OTP] xpath misses; Flutter role=group aria-label still resolves."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    srv, port, _state, _cookie, _bearer = _make_otp_server()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.goto(f"{base}/flutter-otp-semantics", wait_until="domcontentloaded")
+                enable_assistive_login_surface(page, timeout_ms=3_000)
+                page.locator("#mobile").fill("7011554991")
+                page.locator("#send-otp").click()
+                page.locator("#otp-group").wait_for(state="attached", timeout=5_000)
+                assert page.locator("xpath=//input[contains(@aria-label,'OTP')]").count() == 0
+                loc = _wait_for_otp_field(
+                    page,
+                    "//input[contains(@aria-label,'OTP') or contains(@placeholder,'OTP')]",
+                    timeout_ms=5_000,
+                )
+                assert loc.first.get_attribute("aria-label") == "Please enter OTP"
+                _fill_otp_or_pin(
+                    page,
+                    "//input[contains(@aria-label,'OTP')]",
+                    "123456",
+                    timeout_ms=5_000,
+                )
+                assert page.evaluate("window.__otpTyped") == "123456"
+            finally:
+                browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_flutter_semantics_otp_login_with_input_xpath(monkeypatch: pytest.MonkeyPatch) -> None:
+    """End-to-end: otp_form succeeds when OTP is a Flutter semantics group, not an <input>."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    srv, port, state, valid_cookie, _bearer = _make_otp_server()
+    base = f"http://127.0.0.1:{port}"
+    egress = ScanEgress([f"{base}/flutter-otp-semantics", f"{base}/dashboard"])
+    proxy = EgressProxy(egress)
+    try:
+        auth = AuthRequirements(
+            auth_type="otp_form",
+            login_url=f"{base}/flutter-otp-semantics",
+            username="7011554991",
+            xpath_of_username_field='//*[@aria-label="Please enter your Mobile Number"]',
+            xpath_of_send_otp_button="//button[@id='send-otp']",
+            # Same shape as staging QA config — requires <input>, which Flutter does not emit.
+            xpath_of_otp_field="//input[contains(@aria-label,'OTP') or contains(@placeholder,'OTP')]",
+            xpath_of_submit_button="//button[@id='verify-otp']",
+            otp_source="static",
+            otp_code="123456",
+            session_check_url=f"{base}/dashboard",
+            logged_in_indicator="Welcome Authenticated User",
+        )
+        sess = login_with_otp_form(f"{base}/dashboard", auth, egress_proxy=proxy.url, timeout_seconds=30)
+        assert state["otp_sent"] == 1
+        assert valid_cookie in sess.cookie_header
+        assert sess.local_storage.get("portal_token") == "jwt-from-flutter-sem"
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_estimate_credits_establishes_otp_session_like_run() -> None:
