@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.units import inch
-from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, TableStyle
+from reportlab.platypus import Flowable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 
 from backend.utilities.dashboard.risk_scale import (
     POSTURE_KEY,
@@ -36,6 +36,7 @@ from backend.utilities.pdf.report_branding import (
     append_executive_summary,
     compute_posture_risk_score,
     append_findings_catalog,
+    bound_row_heights,
     build_finding_section,
     count_label,
     escape_html,
@@ -178,7 +179,8 @@ def _package_chunks(cells: List[List[Any]], widths: List[float]) -> List[tuple]:
     out: List[tuple] = []
     start, height = 0, 0.0
     for i, row in enumerate(cells):
-        h = max(cell.wrap(w - _CELL_PADDING_PT, 10_000)[1] for cell, w in zip(row, widths)) + _CELL_PADDING_PT
+        h = max(cell.wrap(w - _CELL_PADDING_PT, 10_000)[1] if isinstance(cell, Flowable) else 0.0
+                for cell, w in zip(row, widths)) + _CELL_PADDING_PT
         if i > start and (i - start >= _PACKAGE_ROWS_PER_PANEL or height + h > _PANEL_BUDGET_PT):
             out.append((start, cells[start:i]))
             start, height = i, 0.0
@@ -200,10 +202,18 @@ def _append_package_panels(
         [Paragraph(escape_html(c or "—"), styles["mono_cell" if i < 2 else "table_cell"]) for i, c in enumerate(row)]
         for row in lines
     ]
-    for offset, cells in _package_chunks(all_cells, widths):
-        chunk = cells
-        end = offset + len(chunk)
-        meta = f"{len(lines)} packages" if offset == 0 else f"{offset + 1}–{end} of {len(lines)}"
+    # a package line taller than MAX_ROW_HEIGHT (a very long name or licence list) is split into continuation rows
+    # first, so a panel never holds one row taller than a page (LayoutError, review 6131653658 m2); ``numbers`` keeps
+    # the package each row belongs to, for the panel's "a–b of N"
+    rows: List[List[Any]] = []
+    numbers: List[int] = []
+    for number, cells in enumerate(all_cells, start=1):
+        parts = bound_row_heights([cells], widths, h_pad=8, v_pad=7, continued_suffix="(cont.)")
+        rows.extend(parts)
+        numbers.extend([number] * len(parts))
+    for offset, cells in _package_chunks(rows, widths):
+        first, last = numbers[offset], numbers[offset + len(cells) - 1]
+        meta = f"{len(lines)} packages" if offset == 0 else f"{first}–{last} of {len(lines)}"
         heading = title if offset == 0 else f"{title} (cont.)"
         table = styled_data_table(headers, cells, styles=styles, col_widths=widths)
         table.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0, COLOR_WHITE)]))  # the panel draws the box

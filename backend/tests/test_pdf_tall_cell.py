@@ -131,20 +131,42 @@ def _inflate(value, n, key=None):
     return value
 
 
-@pytest.mark.parametrize("scan_type", ("cbom", "sbom_sca", "sast", "dast", "iac", "mcp", "llm", "ai_bom"))
-def test_code_lane_pdf_builds_with_huge_fields(tmp_path, scan_type):
-    """dev: LayoutError for cbom, sast, dast, iac and ai_bom (a finding card, a catalog panel or the masthead taller
-    than a page)."""
+#: the payload shape whose findings survive ``prepare_pdf_export_payload`` for each builder: the smoke "typical"
+#: payload of sbom_sca, mcp and llm is reduced to "0 issues" by it (review 6131653658 m2), so those three use the
+#: shape the Celery worker stores (``_worker_persist_payload``), whose findings are drawn
+_WORKER_SHAPED = ("sbom_sca", "mcp", "llm")
+#: a finding title each builder prints, before inflation (``_inflate`` makes it "<title> item0; <title> item1; ...")
+_TITLE = {"cbom": "3DES-CBC", "sbom_sca": "ReDoS in lodash-es", "sast": "SQL injection",
+          "dast": "Reflected XSS", "iac": "Public S3 bucket", "mcp": "Tool exposes secrets",
+          "llm": "Malware Evasion vulnerability", "ai_bom": "openai_api_key"}
+
+
+def huge_payload(scan_type: str, n: int = 200) -> dict:
     import copy
 
     import test_pdf_export_smoke as smoke
 
+    shape = smoke._worker_persist_payload if scan_type in _WORKER_SHAPED else smoke._typical_payload
+    return _inflate(copy.deepcopy(shape(scan_type)), n)
+
+
+@pytest.mark.parametrize("scan_type", ("cbom", "sbom_sca", "sast", "dast", "iac", "mcp", "llm", "ai_bom"))
+def test_code_lane_pdf_builds_with_huge_fields(tmp_path, scan_type):
+    """dev 34e4323fa: LayoutError for every builder (a finding card, a catalog panel or the masthead taller than a
+    page). A finding is drawn: its inflated title is in the text, first and last item, so the case tests a card."""
     from backend.utilities.pdf.combined import generate_pdf_for_type, prepare_pdf_export_payload
 
-    payload = _inflate(copy.deepcopy(smoke._typical_payload(scan_type)), 200)
     out = tmp_path / f"{scan_type}.pdf"
-    generate_pdf_for_type(scan_type, prepare_pdf_export_payload(scan_type, payload), str(out))
+    generate_pdf_for_type(scan_type, prepare_pdf_export_payload(scan_type, huge_payload(scan_type)), str(out))
     assert out.read_bytes()[:5] == b"%PDF-"
+    text = _text(out)
+    assert "0 issues" not in text
+    flat = "".join(text.split())
+    title = "".join(_TITLE[scan_type].split())
+    if scan_type in ("cbom", "ai_bom"):  # the title is a kept field (a component name), printed as it is
+        assert title in flat, scan_type
+    else:
+        assert f"{title}item0;" in flat and f"{title}item199" in flat, scan_type
 
 
 def test_sources_run_pdf_builds_with_200_sources():
