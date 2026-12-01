@@ -162,7 +162,7 @@ export function RbiCsfRollup({
             <YAxis dataKey="name" type="category" width={narrow ? 104 : 200} tickLine={false} axisLine={false} className="text-xs" />
             <ChartTooltip content={<ChartTooltipContent />} />
             {/* what each colour means and how many: the bars alone said neither (pre-staging QA round 3, N18) */}
-            <ChartLegend content={<ChartLegendContent />} />
+            <ChartLegend content={<ChartLegendContent className="flex-wrap gap-x-3 gap-y-1 text-xs [&>div]:whitespace-nowrap" />} />
             {(["pass", "pass_with_evidence", "fail", "out_of_scope", "not_bom_evidenceable", "na"] as const).map(
               (k, i, arr) => (
                 <Bar

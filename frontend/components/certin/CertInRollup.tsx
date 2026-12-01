@@ -166,7 +166,7 @@ export function CertInRollup({
               />
               <ChartTooltip content={<ChartTooltipContent />} />
               {/* what each colour means and how many: the bars alone said neither (pre-staging QA round 3, N18) */}
-              <ChartLegend content={<ChartLegendContent />} />
+              <ChartLegend content={<ChartLegendContent className="flex-wrap gap-x-3 gap-y-1 text-xs [&>div]:whitespace-nowrap" />} />
               {(
                 [
                   "pass",
