@@ -17,6 +17,7 @@ from helpers.agent.session_auth import (
     CapturedSession,
     DastAuthError,
     build_session_nuclei_template,
+    enable_assistive_login_surface,
     establish_session,
     generate_totp,
     login_with_otp_form,
@@ -48,6 +49,64 @@ def _make_otp_server():
         def do_GET(self):
             state["headers_seen"].append((self.path, dict(self.headers.items())))
             path = urllib.parse.urlparse(self.path).path
+            if path == "/flutter-login":
+                # Mimics Flutter web: aria-label mobile field is absent until
+                # "Enable accessibility" (flt-semantics-placeholder) is clicked.
+                # Consent banner covers the a11y control until dismissed.
+                html = b"""<!doctype html><html><body>
+                <div id="consent" role="dialog" style="position:fixed;inset:0;background:#fff;z-index:9">
+                  <p>We use cookies</p>
+                  <button type="button" id="accept-all">Accept all</button>
+                </div>
+                <flt-semantics-placeholder role="button" tabindex="0" id="enable-a11y"
+                  aria-label="Enable accessibility">Enable accessibility</flt-semantics-placeholder>
+                <div id="a11y-form" style="display:none">
+                  <input aria-label="Please enter your Mobile Number" id="mobile" type="text" />
+                  <button id="send-otp" type="button">Get OTP</button>
+                </div>
+                <div id="step2" style="display:none">
+                  <div id="otp-boxes">
+                    <input class="otp" maxlength="1" /><input class="otp" maxlength="1" />
+                    <input class="otp" maxlength="1" /><input class="otp" maxlength="1" />
+                    <input class="otp" maxlength="1" /><input class="otp" maxlength="1" />
+                  </div>
+                  <button id="verify-otp" type="button">Verify OTP</button>
+                </div>
+                <script>
+                document.getElementById('accept-all').onclick = function () {
+                  document.getElementById('consent').remove();
+                };
+                document.getElementById('enable-a11y').onclick = function () {
+                  this.remove();
+                  document.getElementById('a11y-form').style.display = 'block';
+                };
+                document.getElementById('send-otp').onclick = function () {
+                  fetch('/api/send-otp', {method: 'POST'}).then(function () {
+                    document.getElementById('step2').style.display = 'block';
+                  });
+                };
+                document.getElementById('verify-otp').onclick = function () {
+                  var code = Array.from(document.querySelectorAll('.otp')).map(function (i) {
+                    return i.value;
+                  }).join('');
+                  fetch('/api/verify-otp', {method: 'POST', body: JSON.stringify({otp: code})})
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                      if (d.ok) {
+                        localStorage.setItem('portal_token', 'jwt-from-flutter');
+                        document.cookie = 'sid=valid-session-991; Path=/';
+                        window.location.href = '/dashboard';
+                      }
+                    });
+                };
+                </script>
+                </body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html)
+                return
+
             if path == "/login":
                 html = b"""<!doctype html><html><body>
                 <h1>Portal Login</h1>
@@ -560,6 +619,146 @@ def test_otp_login_captures_target_origin_cookies_only() -> None:
     src = inspect.getsource(sa.login_with_otp_form)
     assert "context.cookies([origin])" in src
     assert "context.cookies(cookie_urls)" not in src
+
+
+def test_otp_login_enables_assistive_surface_before_username_fill() -> None:
+    """Regression lock (DOLH-5): Flutter a11y prep must run before the mobile xpath wait."""
+    import inspect
+
+    from helpers.agent import session_auth as sa
+
+    src = inspect.getsource(sa.login_with_otp_form)
+    prep_idx = src.index("enable_assistive_login_surface(")
+    user_wait_idx = src.index("xpath_of_username_field")
+    assert prep_idx < user_wait_idx
+    assert "Enable accessibility" in inspect.getsource(sa.enable_assistive_login_surface)
+    assert "flt-semantics-placeholder" in inspect.getsource(sa)
+
+
+def test_consent_selectors_never_match_generic_agree_ctas() -> None:
+    """Consent prep must stay cookie/CMP-scoped — never page-wide I Agree / bare Accept."""
+    from helpers.agent import session_auth as sa
+
+    joined = "\n".join(sa._CONSENT_SURFACE_SELECTORS).lower()
+    assert "i agree" not in joined
+    assert "i agree" not in joined.replace(" ", "")
+    # Unscoped CSS button:has-text Accept* would false-click login CTAs.
+    for sel in sa._CONSENT_SURFACE_SELECTORS:
+        assert "button:has-text" not in sel
+        assert "cookie" in sel.lower() or "consent" in sel.lower() or "dialog" in sel.lower()
+
+
+def _chromium_available(playwright, monkeypatch: pytest.MonkeyPatch) -> bool:
+    import os
+
+    launch_kw = {"headless": True}
+    override = (os.environ.get("DAST_CHROMIUM_PATH") or "").strip()
+    if override and os.path.isfile(override):
+        launch_kw["executable_path"] = override
+    try:
+        with playwright.sync_playwright() as p:
+            b = p.chromium.launch(**launch_kw)
+            b.close()
+        return True
+    except Exception:
+        return False
+
+
+def test_flutter_a11y_and_consent_gate_before_otp_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Playwright: consent + Enable accessibility unlock aria-label mobile before Get OTP."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    srv, port, state, valid_cookie, _bearer = _make_otp_server()
+    base = f"http://127.0.0.1:{port}"
+    egress = ScanEgress([f"{base}/flutter-login", f"{base}/dashboard"])
+    proxy = EgressProxy(egress)
+    try:
+        auth = AuthRequirements(
+            auth_type="otp_form",
+            login_url=f"{base}/flutter-login",
+            username="7011554991",
+            xpath_of_username_field='//*[@aria-label="Please enter your Mobile Number"]',
+            xpath_of_send_otp_button="//button[@id='send-otp']",
+            xpath_of_otp_field="//div[@id='otp-boxes']",
+            xpath_of_submit_button="//button[@id='verify-otp']",
+            otp_source="static",
+            otp_code="123456",
+            session_check_url=f"{base}/dashboard",
+            logged_in_indicator="Welcome Authenticated User",
+        )
+        sess = login_with_otp_form(f"{base}/dashboard", auth, egress_proxy=proxy.url, timeout_seconds=30)
+        assert state["otp_sent"] == 1
+        assert valid_cookie in sess.cookie_header
+        assert sess.local_storage.get("portal_token") == "jwt-from-flutter"
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_otp_username_missing_after_a11y_prep_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail-closed: a11y prep is best-effort; missing username xpath still raises DastAuthError."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    srv, port, _state, _cookie, _bearer = _make_otp_server()
+    base = f"http://127.0.0.1:{port}"
+    egress = ScanEgress([f"{base}/flutter-login", f"{base}/dashboard"])
+    proxy = EgressProxy(egress)
+    try:
+        auth = AuthRequirements(
+            auth_type="otp_form",
+            login_url=f"{base}/flutter-login",
+            username="7011554991",
+            # Intentionally wrong — even after Enable accessibility this never appears.
+            xpath_of_username_field='//*[@aria-label="This Field Does Not Exist"]',
+            xpath_of_send_otp_button="//button[@id='send-otp']",
+            xpath_of_otp_field="//div[@id='otp-boxes']",
+            xpath_of_submit_button="//button[@id='verify-otp']",
+            otp_source="static",
+            otp_code="123456",
+            session_check_url=f"{base}/dashboard",
+            logged_in_indicator="Welcome Authenticated User",
+        )
+        with pytest.raises(DastAuthError, match="username field not visible|OTP login failed"):
+            login_with_otp_form(f"{base}/dashboard", auth, egress_proxy=proxy.url, timeout_seconds=8)
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_enable_assistive_login_surface_clicks_flutter_control(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unit-level: enable_assistive_login_surface clicks flt-semantics-placeholder."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    srv, port, _state, _cookie, _bearer = _make_otp_server()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.goto(f"{base}/flutter-login", wait_until="domcontentloaded")
+                assert page.locator("#mobile").is_visible() is False
+                clicked = enable_assistive_login_surface(page, timeout_ms=3_000)
+                assert clicked is True
+                page.locator("#mobile").wait_for(state="visible", timeout=3_000)
+                assert page.locator(
+                    'xpath=//*[@aria-label="Please enter your Mobile Number"]'
+                ).is_visible()
+            finally:
+                browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_estimate_credits_establishes_otp_session_like_run() -> None:
