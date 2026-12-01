@@ -202,6 +202,20 @@ def _cyclonedx_components(path: str):
     for c in d.get("components", []):
         props = {p.get("name"): p.get("value") for p in (c.get("properties") or [])}
         yield c.get("name", ""), c.get("type", ""), props
+    # a model name the scan found only in a catalog / document / example / test is in
+    # OUR BOM as a declared-model metadata property, not a component (QA round 3, N3):
+    # found all the same, so it is no true miss of the discovery gate
+    for p in (d.get("metadata") or {}).get("properties") or []:
+        if p.get("name") != "aibom:modelMention":
+            continue
+        try:
+            mention = json.loads(p.get("value") or "{}")
+        except ValueError:
+            continue
+        if isinstance(mention, dict) and mention.get("name"):
+            yield mention["name"], "machine-learning-model", {
+                "model:reference_type": str(mention.get("reference_type") or "")
+            }
 
 
 def _cisco_components(path: str):
