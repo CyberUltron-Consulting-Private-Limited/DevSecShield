@@ -13,6 +13,8 @@ import {
   unnamedModelHint,
   completenessNotice,
   bandChip,
+  cardRiskText,
+  headlineScoreText,
   scannersNotFinished,
   candidateList,
 } from "./aibomDisplay";
@@ -120,6 +122,17 @@ assert.deepEqual(bandChip({ risk_band: "withheld", completeness: "partial" }), {
 assert.deepEqual(bandChip({ risk_band: "low", completeness: "partial" }), { label: "GRADE WITHHELD", withheld: true });
 assert.deepEqual(bandChip({ risk_band: "low" }), { label: "LOW", withheld: false });
 assert.deepEqual(bandChip({}), { label: "—", withheld: false });
+// review 6114092591: nothing to judge reads NOT ASSESSED; a failed scan's headline (nulled, m2) has no number
+assert.deepEqual(bandChip({ risk_band: "not_assessed" }), { label: "NOT ASSESSED", withheld: false });
+assert.equal(headlineScoreText({ risk_normalized: 42 }), "42/100");
+assert.equal(headlineScoreText({ risk_normalized: null }), "—");
+assert.equal(headlineScoreText({}), "—");
+assert.equal(headlineScoreText({ risk_normalized: 0, risk_band: "not_assessed" }), "—");
+// the results card: "Not assessed" with nothing to judge, never 0 · A or N/A
+assert.equal(cardRiskText({ risk_posture_status: "not_assessed", risk_score: null, risk_grade: null }), "Not assessed");
+assert.equal(cardRiskText({ risk_posture_status: "scored", risk_score: 70, risk_grade: "F" }), "70 · F");
+assert.equal(cardRiskText({ risk_posture_status: "not_scored", risk_score: null }), "N/A");
+assert.equal(cardRiskText({ risk_score: 12 }), "12");
 assert.equal(scannersNotFinished("net-env: RuntimeError (unexpected)"), "the network/endpoint scanner did not finish");
 assert.equal(
   scannersNotFinished("net-env: RuntimeError (unexpected); docker: OSError"),

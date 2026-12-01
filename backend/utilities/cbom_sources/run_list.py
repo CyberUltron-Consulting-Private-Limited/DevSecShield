@@ -33,10 +33,9 @@ from sqlmodel import Session, select
 from backend.new_models import CbomCollectedAsset, CbomCollectionJob, CbomCollectionRun, CbomCollectionSource, User
 from backend.utilities.cbom_sources.run_status import status_reason
 from backend.utilities.cbom_sources.cbom_metrics import (
-    RUN_SCORED_STATUSES,
     average_risk,
-    risk_fields,
     risk_posture,
+    run_risk_fields,
 )
 from backend.utilities.cbom_sources.collections_view import NETWORK_TYPES, REMEDIATION_BUCKET
 from backend.utilities.build_info import utc_timestamp
@@ -357,8 +356,8 @@ def run_row(run: CbomCollectionRun, counts: dict[str, Any], jobs: dict[str, Any]
         # a partial run is "incomplete", as #505 (re-review 6066152368)
         # a finished run that inventoried nothing is "not_assessed", never "0 · A" (#505, review 6108374811): its
         # judged rows are the findings and the clean inventory (``coverage`` rows are in neither)
-        **_gated(risk_fields(risk_posture(severity), judged=str(run.status or "") in RUN_SCORED_STATUSES,
-                             incomplete=str(run.status or "") == "partial"),
+        # (``run_risk_gate``: the run's status, the one rule of the row, the card and the run PDF headline)
+        **_gated(run_risk_fields(risk_posture(severity), run.status),
                  sum(severity.values()) + int(risk.get("total_informational") or 0), sum(severity.values())),
         "sources": [{"id": s["id"], "name": s["name"], "kind": s["kind"]} for s in sources],
         "repo_url": None,

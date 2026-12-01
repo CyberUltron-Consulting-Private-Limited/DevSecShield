@@ -350,11 +350,14 @@ def test_a_sources_run_that_inventoried_nothing_is_not_assessed(fields, assets, 
 def test_the_run_row_and_the_run_card_ask_the_same_rule():
     sources = REPO / "backend" / "utilities" / "cbom_sources"
     assert "cbom_run_risk(fields, assets, findings)" in (sources / "run_list.py").read_text(encoding="utf-8")
-    assert "**_gated(risk_fields(risk_posture(severity)" in (sources / "run_list.py").read_text(encoding="utf-8")
+    assert "**_gated(run_risk_fields(risk_posture(severity), run.status)" in (
+        sources / "run_list.py").read_text(encoding="utf-8")
     assert "**_run_risk(risk_fields(risk_posture(severity)), assets, findings)" in (
         sources / "run_results.py").read_text(encoding="utf-8")
     pdf = (REPO / "backend" / "utilities" / "pdf" / "cbom_run_pdf.py").read_text(encoding="utf-8")
-    assert "not_assessed=headline_not_assessed(posture)" in pdf and "run_not_assessed(" in pdf
+    # the run's status first (``run_headline``: review 6112258694), then the roll-up's rule over its counts
+    assert "return headline_not_assessed(posture), None" in pdf and "run_not_assessed(" in pdf
+    assert "not_assessed=not_assessed, risk_override=risk_override" in pdf
 
 
 def test_the_cbom_tile_says_what_it_counted():

@@ -82,6 +82,7 @@ import {
   bandChip,
   bindingCompliance,
   governanceSubtitle,
+  headlineScoreText,
   type AiBomApplicability,
 } from "@/components/ai-bom/aibomDisplay";
 
@@ -139,7 +140,7 @@ export interface Graph {
   };
 }
 export interface Scores {
-  risk_normalized?: number;
+  risk_normalized?: number | null;
   risk_band?: string;
   /** "partial" when a scanner did not finish: grade and band withheld (review 6063929550 of #498, R5-M2) */
   completeness?: string;
@@ -259,7 +260,7 @@ export function RiskHeatmap({ scores }: { scores?: Scores }) {
         <CardDescription>
           Normalized risk{" "}
           <span className="font-semibold text-zinc-700 dark:text-zinc-300">
-            {scores?.risk_normalized ?? 0}/100{chip.withheld ? " (provisional)" : ""}
+            {headlineScoreText(scores)}{chip.withheld ? " (provisional)" : ""}
           </span>{" "}
           ·{" "}
           <span

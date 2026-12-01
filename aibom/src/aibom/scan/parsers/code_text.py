@@ -118,6 +118,20 @@ _TEMPLATE_FIELD = re.compile(r"\$?\{\s*[A-Za-z_$][\w.$]*\s*\}")
 _TEMPLATE_TEXT = re.compile(r"[A-Za-z0-9._:/-]{1,6}")
 _FSTRING_PREFIX = re.compile(r"(?<![A-Za-z0-9_])(?:[fF][rR]?|[rR][fF])$")
 _SNIPPET_QUOTES = "'\"`"
+#: what may come right before a JavaScript regex literal ``/…/flags`` (anywhere
+#: else a ``/`` divides; Python has no ``/`` after these, review 6114092591 m3)
+_REGEX_AFTER = "(,=:?[!&|{};"
+_REGEX_FLAGS = re.compile(r"[a-z]*")
+_RETURN_END = re.compile(r"(?<![\w$])return$")
+#: a run of token characters long enough to carry a credential (review 6114092591, m3)
+_LONG_RUN = re.compile(r"[A-Za-z0-9_-]{16,}")
+#: one ``_``-separated part of a plain identifier: a word or camelCase words
+#: (``Auto``, ``ModelForCausalLM``, ``OPENAI``, ``getOpenAICallback``), a short
+#: number (``3``) or a letter, a few digits at its end at most
+_PLAIN_PART = re.compile(
+    r"(?:[A-Z]{0,4}[a-z]{2,})*[A-Z]{0,4}\d{0,3}"
+    r"|[A-Z]+\d{0,3}|[a-z]+\d{0,3}|[A-Za-z]?\d{0,3}"
+)
 
 
 def _literal_end(text: str, start: int, template: bool = False) -> tuple[int, int, int]:
@@ -185,12 +199,79 @@ def _template(body: str, dollar: bool) -> str:
     return "".join(shown)
 
 
+def _regex_end(text: str, start: int) -> tuple[int | None, int]:
+    """``(closing slash, literal end)`` of the JavaScript regex literal whose
+    opening ``/`` is at ``start`` (its end after its flags); an unterminated one is
+    ``(None, len(text))``. A ``/`` inside a character class or after a backslash
+    does not end it."""
+    j = start + 1
+    n = len(text)
+    in_class = False
+    while j < n:
+        ch = text[j]
+        if ch == "\\":
+            j += 2
+            continue
+        if ch == "[":
+            in_class = True
+        elif ch == "]":
+            in_class = False
+        elif ch == "/" and not in_class:
+            return j, j + 1 + len(_REGEX_FLAGS.match(text, j + 1).group(0))
+        j += 1
+    return None, n
+
+
+def _starts_regex(text: str, i: int, out: list[str]) -> bool:
+    """Whether the ``/`` at ``i`` opens a regex literal: it follows an operator or
+    an opening bracket (or starts the text), and it is no ``//`` or ``/*`` comment."""
+    if text.startswith(("//", "/*"), i):
+        return False
+    if not out:
+        return True
+    # whitespace is collapsed: the last token is in the tail
+    before = "".join(out[-12:]).rstrip()
+    if not before:
+        return len(out) <= 12
+    return before[-1] in _REGEX_AFTER or bool(_RETURN_END.search(before))
+
+
+def _plain_identifier(run: str) -> bool:
+    """A run of token characters that is a NAME (``AutoModelForCausalLM``,
+    ``OPENAI_API_KEY_SECONDARY``, ``default_model_name``): no ``-``, no credential
+    prefix, every ``_`` part a word, camelCase words or a short number."""
+    if "-" in run or run[0].isdigit() or _TOKEN_SHAPE.match(run):
+        return False
+    return all(_PLAIN_PART.fullmatch(part) for part in run.split("_"))
+
+
+def _mask_runs(text: str) -> str:
+    """Every run of 16 or more token characters that is not a plain identifier reads
+    as :data:`MASKED`: whatever literal shape carries a credential (a regex, a
+    subscript key, a setting name, bare text), no 8-character fragment of it reaches
+    a snippet (review 6114092591, m3)."""
+    def one(m: re.Match[str]) -> str:
+        return m.group(0) if _plain_identifier(m.group(0)) else MASKED
+
+    return _LONG_RUN.sub(one, text)
+
+
 def _mask_literals(text: str) -> str:
+    return _mask_runs(_mask_quoted(text))
+
+
+def _mask_quoted(text: str) -> str:
     out: list[str] = []
     i = 0
     n = len(text)
     while i < n:
         c = text[i]
+        if c == "/" and _starts_regex(text, i, out):
+            close, end = _regex_end(text, i)
+            flags = "" if close is None else f"/{text[close + 1 : end]}"
+            out.append(f"/{MASKED}{flags}")
+            i = end
+            continue
         if c not in _SNIPPET_QUOTES:
             out.append(c)
             i += 1

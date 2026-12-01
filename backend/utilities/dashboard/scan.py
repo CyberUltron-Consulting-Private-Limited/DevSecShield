@@ -1508,14 +1508,20 @@ def generate_scan_dashboard(
 
 def _ai_bom_card_risk(scan, results) -> dict:
     """The AI BOM results card's one risk score: ``risk_posture`` / ``risk_posture_status`` and the flat
-    ``risk_score`` / ``risk_grade`` / ``risk_label`` (#500), the same as its list row (``ai_bom_posture_field``)."""
-    from backend.utilities.pdf.aibom_posture import impact_counts, is_partial, withhold_posture
+    ``risk_score`` / ``risk_grade`` / ``risk_label`` (#500), the same as its list row (``ai_bom_posture_field``).
+    A complete scan that found no AI component has nothing to judge: "Not assessed" with the reason, the flat fields
+    null, never "0 · A" (review 6114092591)."""
+    from backend.utilities.pdf.aibom_posture import impact_counts, is_partial, not_assessed, nothing_to_judge, withhold_posture
 
     data = getattr(scan, "scan_data", None) if scan is not None else None
     bom = data.get("ai_bom_json") if isinstance(data, dict) else None
     scores = data.get("ai_bom_scores") if isinstance(data, dict) else None
+    counts = impact_counts(results)
+    partial = is_partial(scores, bom)
+    if _succeeded(scan) and not partial and nothing_to_judge(counts):
+        return not_assessed(flat=True)
     # a scan that did not succeed is gated by the route (risk_scale.gate_dashboard), as every product's card
-    field = withhold_posture(_risk_posture(impact_counts(results)), is_partial(scores, bom))
+    field = withhold_posture(_risk_posture(counts), partial)
     p = field.get("risk_posture") or {}
     return {**field, "risk_score": p.get("score"), "risk_grade": p.get("grade"), "risk_label": p.get("label")}
 

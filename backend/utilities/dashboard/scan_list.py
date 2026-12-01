@@ -1764,8 +1764,9 @@ def _gate_cbom_tile(counted: list, sources: Any, out: dict, rows: Any, view: Any
 
     A judged team nothing can be graded on is "not_assessed" with the reason (review 6108374811 of #505): the
     roll-up's ``view_not_assessed`` over ``view``, the very view and rule of the Board Report's card. A scan that
-    inventoried no cryptographic asset adds nothing to that view, so it is left out of the tile; when no scan with
-    assets is left, the tile reads "Not assessed", never "0 · A"."""
+    inventoried no cryptographic asset adds nothing to that view, so it does not move the score; when no scan with
+    assets is left, the tile reads "Not assessed", never "0 · A". It is still one of the scans the tile looked at, so
+    ``risk_posture_scope`` (``targets`` / ``names``, "latest scan of N targets") counts it."""
     from backend.utilities.dashboard.cbom_team_rollup import TEAM_NOT_ASSESSED_REASONS, view_not_assessed
     from backend.utilities.db.scan_list_item import gate_judged
 
@@ -1954,10 +1955,23 @@ def _ai_bom_results(scan: Scan) -> list:
 
 
 def _ai_bom_team_posture(scans: list[Scan]) -> dict:
-    from backend.utilities.pdf.aibom_posture import partial_ai_bom_scan, withhold_posture
+    """The AI BOM tile: the posture over the latest successful scan of each target, grade withheld when one of them is
+    partial. A scan that found no AI component adds nothing to the counts; when every current scan is such a scan the
+    tile reads "Not assessed" with the reason, never "0 · A", and ``risk_posture_scope`` still names what it read
+    (the CBOM tile's rule; review 6114092591)."""
+    from backend.utilities.pdf.aibom_posture import (
+        TEAM_NOTHING_TO_JUDGE_REASON,
+        not_assessed,
+        partial_ai_bom_scan,
+        scan_has_nothing_to_judge,
+        withhold_posture,
+    )
 
     current = risk_rollup.latest_successful("ai_bom", scans)
-    return withhold_posture(risk_rollup.team_posture("ai_bom", scans), any(partial_ai_bom_scan(s) for s in current))
+    field = withhold_posture(risk_rollup.team_posture("ai_bom", scans), any(partial_ai_bom_scan(s) for s in current))
+    if current and all(scan_has_nothing_to_judge(s) for s in current):
+        return {**not_assessed(TEAM_NOTHING_TO_JUDGE_REASON), "risk_posture_scope": field.get("risk_posture_scope")}
+    return field
 
 
 def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:

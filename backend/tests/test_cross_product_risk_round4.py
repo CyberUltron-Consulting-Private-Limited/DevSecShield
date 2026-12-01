@@ -307,7 +307,9 @@ def test_the_method_line_is_an_explicit_flag():
 @pytest.mark.parametrize("module", ["cbom_pdf", "cbom_run_pdf"])
 def test_the_cbom_scan_and_run_pdfs_ask_for_the_method_line(module):
     src = (Path(__file__).resolve().parents[1] / "utilities" / "pdf" / f"{module}.py").read_text(encoding="utf-8")
-    assert "posture_method=True" in src and "method_note=CBOM_METHOD_NOTE" in src
+    # the run PDF asks for it only when its headline has a number (review of #512, nit: no method under a "—")
+    flag = "posture_method=risk_override is None" if module == "cbom_run_pdf" else "posture_method=True"
+    assert flag in src and "method_note=CBOM_METHOD_NOTE" in src
 
 
 def test_the_cbom_scan_pdf_prints_the_method_and_the_exclusion(tmp_path):
@@ -375,9 +377,10 @@ def test_the_cbom_scan_pdf_headline_is_the_rows_score(case, tmp_path):
         assert f"Risk score: Not assessed. {row['risk_not_assessed_reason']}" in flat
         assert "0 to 100 = 4 x" not in flat
         return
-    head = re.search(r"\n(\S+)\nRisk score\n(\d+)\n([^\n]+)\nTotal Issues\n", page)
+    # the band words wrap inside the card ("Critical risk (unverified)" takes two lines: review 6112258694)
+    head = re.search(r"\n(\S+)\nRisk score\n(\d+)\n(.+?)\nTotal Issues\n", page, re.DOTALL)
     assert head, page[:600]
-    letter, score, words = head.group(1), int(head.group(2)), head.group(3).strip()
+    letter, score, words = head.group(1), int(head.group(2)), " ".join(head.group(3).split())
     assert (score, letter) == _sg(row) == _sg(tile) == (grade.score, grade.grade)
     assert words == grade.band  # "High risk", or "High risk (unverified)" when unconfirmed settings are all there is
     assert words.endswith("(unverified)") == (row[S] == "unverified") == (tile[S] == "unverified")

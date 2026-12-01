@@ -474,12 +474,13 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan, regulatory_profile: dic
                 # stored before a posture change reads on the page what its card, list row and PDF say (review
                 # 6037909737 of #498, M5; review 6065663183 of #505, 3). ``risk_scale.ai_bom_scores_now`` is this
                 # same function.
-                from backend.utilities.pdf.aibom_posture import current_scores
+                from backend.utilities.pdf.aibom_posture import current_scores, scan_succeeded
 
                 # a partial scan, by its scores or its BOM's metadata, has grade and band withheld (review 6063929550 of
-                # #498, R5-M2)
+                # #498, R5-M2); a scan that did not succeed has no headline, as gate_dashboard leaves its card without
+                # one (review 6114092591, m2)
                 ai_bom_scores = current_scores(scan.scan_data["ai_bom_scores"], ai_bom_json,
-                                               scan.scan_data.get("results"))
+                                               scan.scan_data.get("results"), succeeded=scan_succeeded(scan))
 
         # the frameworks that bind the team (the PDF and the evidence pack show the same; review 6037909737 of #498, M3)
         from backend.utilities.compliance.aibom_applicability import page_view

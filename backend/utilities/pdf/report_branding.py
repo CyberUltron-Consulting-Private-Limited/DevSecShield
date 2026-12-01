@@ -1470,6 +1470,10 @@ def build_kpi_grid(
             grade_bg, grade_fg = PILL_CRITICAL_BG, PILL_CRITICAL_FG
         elif grade == "C":
             grade_bg, grade_fg = PILL_MEDIUM_BG, PILL_MEDIUM_FG
+        elif grade not in ("A", "B"):
+            # no grade ("—": an incomplete or unscored scan or run): neutral grey, never the green of a good grade
+            # (review 6112258694 of #505)
+            grade_bg, grade_fg = colors.HexColor("#F4F4F5"), colors.HexColor("#71717A")
         grade_cell = Table(
             [[Paragraph(escape_html(grade), ParagraphStyle("Grade", fontName="Helvetica-Bold", fontSize=16, textColor=grade_fg, alignment=TA_CENTER, leading=18))]],
             colWidths=[28],
@@ -1491,7 +1495,9 @@ def build_kpi_grid(
                 [Paragraph(str(risk_score), styles["kpi_value"])],
                 [Paragraph(escape_html(risk_band or ""), styles["kpi_hint"])],
             ],
-            colWidths=[card_widths[0] - 40],
+            # inside the card (left padding 10, grade cell 32, gap 8, most of the right padding): a longer band
+            # ("Incomplete run: ...", "Moderate risk (unverified)") wraps instead of running off the card (6112258694)
+            colWidths=[card_widths[0] - 60],
         )
         risk_text.setStyle(
             TableStyle(
@@ -1503,7 +1509,7 @@ def build_kpi_grid(
                 ]
             )
         )
-        risk_row = Table([[grade_cell, risk_text]], colWidths=[32, card_widths[0] - 38])
+        risk_row = Table([[grade_cell, risk_text]], colWidths=[32, card_widths[0] - 52])
         risk_row.setStyle(
             TableStyle(
                 [
@@ -2022,6 +2028,8 @@ def append_executive_summary(
     posture_method: Optional[bool] = None,
     method_note: Optional[str] = None,
     not_assessed: Optional[str] = None,
+    not_assessed_method: Optional[str] = None,
+    risk_note: Optional[str] = None,
 ) -> None:
     """``unverified``: findings listed in the catalogue but left out of the counts and the grade (an SBOM match on
     a version read from a manifest range); the headline says how many, so it agrees with the catalogue.
@@ -2031,7 +2039,10 @@ def append_executive_summary(
     ``not_assessed``: the reason a CBOM scan or run has no risk score (the roll-up's ``scan_not_assessed``: no
     cryptographic asset inventoried, or only legacy rows without finding data). The headline card then prints "Not
     assessed" and the reason, with no grade letter, number or band word, as the Board Report's card does (review
-    6108374811 of #505); it wins over ``risk_score_fn`` and ``risk_override``."""
+    6108374811 of #505); it wins over ``risk_score_fn`` and ``risk_override``. ``not_assessed_method``: the method
+    line printed under it (``{reason}`` filled in), when the CBOM's ``NOT_ASSESSED_METHOD`` does not fit the product
+    (the AI BOM: no AI component; review 6114092591). ``risk_note``: the "Risk score:" line printed instead of the
+    method when the headline has no number (a run that is incomplete or did not finish; review of #512, nit)."""
     styles = styles or get_report_styles()
     meta = REPORT_META.get(report_key, REPORT_META["sast"])
     shaped = ctx is not None and ctx.options.shapes_content
@@ -2135,12 +2146,14 @@ def append_executive_summary(
         Paragraph(intro, styles["body"]),
         Paragraph(f"<b>How to read:</b> {escape_html(how_to_read)}", styles["muted"]),
         # the one 0-100 score's method, where the headline is it (every product's PDF but the CBOM board report)
-        *([Paragraph(f"<b>Risk score:</b> {escape_html(NOT_ASSESSED_METHOD.format(reason=not_assessed))}",
+        *([Paragraph(f"<b>Risk score:</b> "
+                     f"{escape_html((not_assessed_method or NOT_ASSESSED_METHOD).format(reason=not_assessed))}",
                      styles["muted"])]
           if not_assessed is not None else
           [Paragraph(f"<b>Risk score:</b> {escape_html(POSTURE_METHOD)}"
                      + (f" {escape_html(method_note)}" if method_note else ""), styles["muted"])]
-          if _prints_method(posture_method, risk_score_fn) else []),
+          if _prints_method(posture_method, risk_score_fn) else
+          [Paragraph(f"<b>Risk score:</b> {escape_html(risk_note)}", styles["muted"])] if risk_note else []),
         Paragraph(
             f"<b>Platform:</b> {BRAND_NAME} · <font color='#0F766E'><b>{BRAND_URL}</b></font>",
             styles["muted"],
