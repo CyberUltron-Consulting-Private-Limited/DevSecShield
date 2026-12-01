@@ -1470,6 +1470,10 @@ def build_kpi_grid(
             grade_bg, grade_fg = PILL_CRITICAL_BG, PILL_CRITICAL_FG
         elif grade == "C":
             grade_bg, grade_fg = PILL_MEDIUM_BG, PILL_MEDIUM_FG
+        elif grade not in ("A", "B"):
+            # no grade ("—": an incomplete or unscored scan or run): neutral grey, never the green of a good grade
+            # (review 6112258694 of #505)
+            grade_bg, grade_fg = colors.HexColor("#F4F4F5"), colors.HexColor("#71717A")
         grade_cell = Table(
             [[Paragraph(escape_html(grade), ParagraphStyle("Grade", fontName="Helvetica-Bold", fontSize=16, textColor=grade_fg, alignment=TA_CENTER, leading=18))]],
             colWidths=[28],
@@ -1491,7 +1495,9 @@ def build_kpi_grid(
                 [Paragraph(str(risk_score), styles["kpi_value"])],
                 [Paragraph(escape_html(risk_band or ""), styles["kpi_hint"])],
             ],
-            colWidths=[card_widths[0] - 40],
+            # inside the card (left padding 10, grade cell 32, gap 8, most of the right padding): a longer band
+            # ("Incomplete run: ...", "Moderate risk (unverified)") wraps instead of running off the card (6112258694)
+            colWidths=[card_widths[0] - 60],
         )
         risk_text.setStyle(
             TableStyle(
@@ -1503,7 +1509,7 @@ def build_kpi_grid(
                 ]
             )
         )
-        risk_row = Table([[grade_cell, risk_text]], colWidths=[32, card_widths[0] - 38])
+        risk_row = Table([[grade_cell, risk_text]], colWidths=[32, card_widths[0] - 52])
         risk_row.setStyle(
             TableStyle(
                 [

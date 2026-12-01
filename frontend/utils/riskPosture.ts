@@ -231,10 +231,22 @@ export function riskScoreHint(p: RiskPosture | null): string | null {
   return p ? `of 100 · ${p.label}` : null;
 }
 
-/** Tile tones: red from D (50), amber from C (30), green below (the CBOM tile's tones). */
-export function riskTone(score: number | null | undefined): { box: string; icon: string; fill: string } {
-  const s = score ?? 0;
-  if (s >= 50) return { box: "bg-red-500/15 dark:bg-red-500/10", icon: "text-red-500", fill: "#dc2626" };
-  if (s >= 30) return { box: "bg-amber-500/15 dark:bg-amber-500/10", icon: "text-amber-500", fill: "#ea580c" };
-  return { box: "bg-green-500/15 dark:bg-green-500/10", icon: "text-green-500", fill: "#22c55e" };
+export type RiskTone = { box: string; icon: string; fill: string };
+
+/** The tile tones, one per band of the one band table (RISK_TIER_LABELS, matchesRiskTier): Low (A, 0-14) green,
+ * Medium (B-C, 15-49) amber, High (D, 50-69) orange, Critical (F, 70-100) red; no score ("incomplete", "—", "N/A",
+ * "Not assessed") neutral grey, never green (review 6112258694 of #505). */
+export const RISK_TONES: Readonly<Record<Exclude<RiskTier, "all"> | "none", RiskTone>> = {
+  critical: { box: "bg-red-500/15 dark:bg-red-500/10", icon: "text-red-500", fill: "#dc2626" },
+  high: { box: "bg-orange-500/15 dark:bg-orange-500/10", icon: "text-orange-500", fill: "#ea580c" },
+  medium: { box: "bg-amber-500/15 dark:bg-amber-500/10", icon: "text-amber-500", fill: "#f59e0b" },
+  low: { box: "bg-green-500/15 dark:bg-green-500/10", icon: "text-green-500", fill: "#22c55e" },
+  none: { box: "bg-zinc-500/15 dark:bg-zinc-500/10", icon: "text-zinc-500", fill: "#71717a" },
+};
+
+/** A tile's tone for a 0-100 score (the band it falls in); grey for no score. */
+export function riskTone(score: number | null | undefined): RiskTone {
+  if (typeof score !== "number" || !Number.isFinite(score)) return RISK_TONES.none;
+  const tier = (["critical", "high", "medium", "low"] as const).find((t) => matchesRiskTier(score, t)) ?? "low";
+  return RISK_TONES[tier];
 }

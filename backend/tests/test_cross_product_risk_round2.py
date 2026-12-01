@@ -297,7 +297,8 @@ def test_the_sbom_pdf_flags_unverified_matches(tmp_path, monkeypatch):
     out = str(tmp_path / "b.pdf")
     sbom_sca_pdf.generate_pdf(_sbom([], ["Critical"] * 10).scan_data, out)
     assert seen["Risk score"].startswith("100 / 100 · grade F · Critical risk (unverified")
-    assert "F\nRisk score\n100\nCritical risk (unverified)" in pdf_pages_text(Path(out).read_bytes())[0]
+    # the band words may wrap inside the card (review 6112258694): compare them with whitespace collapsed
+    assert "F Risk score 100 Critical risk (unverified)" in " ".join(pdf_pages_text(Path(out).read_bytes())[0].split())
 
 
 # ------------------------------------------------------------------------------------------------- 6. SBOM PDF frameworks

@@ -157,6 +157,22 @@ UNVERIFIED_KEY = "risk_unverified"
 RUN_SCORED_STATUSES = frozenset({"done", "partial"})
 
 
+def run_risk_gate(status: Any) -> str | None:
+    """What a CBOM Sources run's status alone says of its risk score, for every surface (list row, results card,
+    run PDF headline): "not_scored" for a run that did not finish (queued, running, failed, cancelled), "incomplete"
+    for a partial run, None for a done run (scored, or "not_assessed" when it inventoried nothing)."""
+    status = str(status or "")
+    if status not in RUN_SCORED_STATUSES:
+        return "not_scored"
+    return "incomplete" if status == "partial" else None
+
+
+def run_risk_fields(risk: dict[str, Any], status: Any) -> dict[str, Any]:
+    """``risk_fields`` gated by ``run_risk_gate(status)``: the one call the run row and the run card make."""
+    gate = run_risk_gate(status)
+    return risk_fields(risk, judged=gate != "not_scored", incomplete=gate == "incomplete")
+
+
 def risk_fields(risk: dict[str, Any], *, judged: bool = True, incomplete: bool = False) -> dict[str, Any]:
     """The risk fields a list row or a card spreads, with ``risk_posture_status`` (#505's
     ``risk_scale.posture_field``): "scored" with the posture numbers, or, for a scan or run that did not succeed
