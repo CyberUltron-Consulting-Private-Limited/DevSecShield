@@ -544,7 +544,7 @@ def _setup_sentence(view: TeamCbomView) -> str:
 
 def _unread_sentence(view: TeamCbomView) -> str:
     """Pre-staging QA 3 Q1-02: the configured sources the coverage holds nothing of, with their latest attempt."""
-    from backend.utilities.cbom_sources.collections_view import unread_text
+    from backend.utilities.dashboard.cbom_team_rollup import unread_text
 
     unread = list(getattr(view, "unread_sources", ()) or ())
     if not unread:
@@ -1097,7 +1097,7 @@ UNREAD_INTRO = ("Configured sources with no completed collection: the run covera
 
 def _unread_table(view: TeamCbomView, styles: Styles, local: dict[str, ParagraphStyle]) -> list[Flowable]:
     """Pre-staging QA 3 Q1-02: a source whose every attempt failed was missing from the run coverage."""
-    from backend.utilities.cbom_sources.collections_view import unread_text
+    from backend.utilities.dashboard.cbom_team_rollup import unread_text
 
     unread = list(getattr(view, "unread_sources", ()) or ())[: max(0, int(MAX_SCAN_ROWS))]
     if not unread:

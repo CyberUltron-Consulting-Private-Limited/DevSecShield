@@ -323,7 +323,7 @@ def failed_sources(view: Any) -> dict[str, str]:
     """Source name -> "latest collection FAILED, run #4: unreachable" for each source whose latest attempt did not
     complete: one with no completed collection (``view.unread_sources``) or one whose newer attempt failed after its
     last completed one (D1's "Last attempt"). Pre-staging QA 3 Q1-02: D12 listed their Q0 items without saying so."""
-    from backend.utilities.cbom_sources.collections_view import unread_text
+    from backend.utilities.dashboard.cbom_team_rollup import unread_text
     from backend.utilities.dashboard.cbom_team_rollup import SOURCE_SOURCES, STATUS_SUCCESS
 
     out: dict[str, str] = {}

@@ -50,7 +50,7 @@ export function heroFigures(posture: CbomPostureWithExposure | null): { key: str
   ];
 }
 
-/** Pre-staging QA 3 Q1-01: what since-deleted sources read in this run is listed but counted in no figure. */
+/** Pre-staging QA 3 Q101: what since-deleted sources read in this run is listed but counted in no figure. */
 export function deletedSourcesNote(posture: Pick<CbomPostureWithExposure, "deleted_sources"> | null): string | null {
   const gone = (posture?.deleted_sources ?? []).filter((d) => d.assets > 0);
   if (!gone.length) return null;

@@ -2478,7 +2478,7 @@ export interface RunListRow {
   risk_unverified?: RiskUnverified | null
   /** why the status is "not_assessed" (nothing to judge: the Board Report's rule, #505) */
   risk_not_assessed_reason?: string | null
-  /** ``deleted``: the source was deleted since; its rows are counted in no figure of the run (pre-staging QA 3 Q1-01) */
+  /** ``deleted``: the source was deleted since; its rows are counted in no figure of the run (pre-staging QA 3 Q101) */
   sources: { id: number | null; name: string; kind: string; deleted?: boolean }[]
   repo_url: null
   branch: null
@@ -4732,7 +4732,7 @@ export interface CbomRunPosture {
     assets: number
     /** the run's asset rows, coverage aside: the one count the list row and the header show (pre-staging QA 3 N10) */
     asset_rows?: number
-    /** what since-deleted sources read in this run: listed, counted in no figure (pre-staging QA 3 Q1-01) */
+    /** what since-deleted sources read in this run: listed, counted in no figure (pre-staging QA 3 Q101) */
     deleted_sources?: { name: string; assets: number }[]
     pqc_classes: Record<CbomPqcClass, number>
     pqc_class_bases?: Record<string, number>
@@ -5373,7 +5373,7 @@ export interface CbomRunAssetItem extends CbomAsset {
     /** Staging QA round 2 (D7 grade, item 5): a probed TLS endpoint's grade, exactly as D7 prints it (network_estate.grade_tls); null otherwise */
     tls_grade?: CbomTlsGrade | null
     /** Staging QA round 2 (one resource once, item 1): the other sources of the run that read the same resource (the row is the newest read) */
-    /** a row only a since-deleted source read: listed, counted in no figure (pre-staging QA 3 Q1-01) */
+    /** a row only a since-deleted source read: listed, counted in no figure (pre-staging QA 3 Q101) */
     source_deleted?: boolean
     also_seen?: string[]
     /** W2b (PARITY.md S13): the code page's finding fields for a run asset */

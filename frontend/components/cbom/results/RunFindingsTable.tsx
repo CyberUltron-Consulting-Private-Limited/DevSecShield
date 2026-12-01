@@ -453,7 +453,7 @@ export function RunFindingsTable({
                         {show("source") && (
                           <TableCell data-col="source" className="max-w-[160px]">
                             <Truncate text={item.source_name} className="text-sm text-zinc-600 dark:text-zinc-400" />
-                            {/* pre-staging QA 3 Q1-01: read by a source deleted since: listed, counted in no figure */}
+                            {/* pre-staging QA 3 Q101: read by a source deleted since: listed, counted in no figure */}
                             {item.source_deleted && (
                               <span className="mt-0.5 inline-flex rounded-full border border-zinc-300 px-1.5 text-[11px] font-medium text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
                                     data-testid={`run-asset-deleted-${item.id}`} title="This source was deleted since: the asset is listed for the record and counted in no figure of this run.">

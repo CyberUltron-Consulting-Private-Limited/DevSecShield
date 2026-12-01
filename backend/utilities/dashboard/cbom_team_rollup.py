@@ -3524,6 +3524,21 @@ def _collection_source_row(agg: CollectionAgg, asset_counts: dict[str, int], imp
         asset_counts=asset_counts, impact_counts=impact_counts)
 
 
+def unread_text(source: Any) -> tuple[str, str]:
+    """``(status, detail)`` of an unread source's latest attempt as every document prints it: ("FAILED",
+    "run #4: unreachable"), ("NOT COMPLETED", "run #9: waiting") or ("NEVER RUN", "no collection attempted")."""
+    run_id, status = source.get("last_attempt_run_id"), str(source.get("last_attempt_status") or "")
+    if run_id is None:
+        return "NEVER RUN", "no collection attempted"
+    reason = source.get("last_attempt_reason")
+    detail = f"run #{run_id}" + (f": {reason}" if reason else "")
+    if status in ("failure", "expired", "cancelled"):
+        return ("FAILED" if status == "failure" else status.upper()), detail
+    if status == "success":  # a collection that read nothing (``read_nothing``)
+        return "NOTHING READ", detail
+    return "NOT COMPLETED", detail
+
+
 def current_collections(view: Any) -> tuple[Any, ...]:
     """The view's CBOM Sources collections whose source still exists: the population every count reads. A deleted
     source's last collection stays in ``view.collections`` (documents name it as left out) but is never counted

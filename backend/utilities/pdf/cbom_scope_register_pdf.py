@@ -479,7 +479,7 @@ def elsewhere_rows(view: TeamCbomView, by_source: Mapping[str, list]) -> list[li
 def unread_row(index: int, unread: Mapping[str, object], styles: Styles) -> list[object]:
     """A configured source with no completed collection (``collections_view.unread_sources``): its latest attempt,
     "FAILED run #4: unreachable", and no figure (pre-staging QA 3 Q1-02)."""
-    from backend.utilities.cbom_sources.collections_view import unread_text
+    from backend.utilities.dashboard.cbom_team_rollup import unread_text
 
     chip, detail = unread_text(unread)
     at = unread.get("last_attempt_at")

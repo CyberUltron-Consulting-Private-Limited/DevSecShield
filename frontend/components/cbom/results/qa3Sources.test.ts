@@ -1,6 +1,6 @@
 /**
  * Pre-staging QA 3 (qa/local3/report.md): the run pages' tones (N9), one asset count (N10), the deleted-source badges
- * (Q1-01) and the register's reason words (N13).
+ * (Q101) and the register's reason words (N13).
  * Run (frontend/): npx --yes tsx@4.23.15 --test components/cbom/results/qa3Sources.test.ts
  */
 import "./__tests__/cssStub";
@@ -56,7 +56,7 @@ test("N10: the header counts the run's asset rows, the number the Scans table ro
   assert.equal(runAssetCount({ assets: 5 } as Posture), 5);  // an older backend
 });
 
-test("Q1-01: a deleted source is badged on the run row and named on the run page, counted nowhere", () => {
+test("Q101: a deleted source is badged on the run row and named on the run page, counted nowhere", () => {
   const row = runRow({ kind: "run", id: 1, title: "Sources run #1", scan_status: "success", run_status: "done",
     sources: [{ id: 3, name: "Linux web server", kind: "linux_servers" },
               { id: null, name: "Legacy DMZ appliance", kind: "appliance", deleted: true }] } as never);

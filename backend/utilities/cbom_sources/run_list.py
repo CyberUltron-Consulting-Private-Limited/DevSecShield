@@ -184,7 +184,7 @@ def grouped_counts(session: Session, team_id: int, run_ids: Iterable[int]) -> di
         return out
     dropped = folded_out(session, team_id, ids)  # one resource counted once, as the run's list (B1)
     history = history_out(session, team_id, ids)  # a deleted source's rows: history, never a figure (QA3 Q1-01)
-    for run_id, count in asset_counts(session, team_id, ids, dropped).items():  # the one count function (issue #159)
+    for run_id, count in asset_counts(session, team_id, ids).items():  # the one count function (issue #159)
         out[run_id]["asset_count"] = count
     net = case((CbomCollectedAsset.asset_type.in_(sorted(NETWORK_TYPES)), 1), else_=0)  # type: ignore[union-attr]
     cov = case((CbomCollectedAsset.asset_type == COVERAGE, 1), else_=0)

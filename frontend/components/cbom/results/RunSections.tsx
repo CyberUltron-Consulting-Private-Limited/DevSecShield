@@ -109,7 +109,7 @@ export function RunHeaderMeta({ teamId, run, sources }: { teamId: number; run: C
             <Badge variant="outline" className="border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-400 max-w-[260px] truncate">
               <Network className="h-3 w-3 mr-1" /> {s.name}
             </Badge>
-            {/* pre-staging QA 3 Q1-01: a source deleted since (its jobs have no source any more), outside the badge's
+            {/* pre-staging QA 3 Q101: a source deleted since (its jobs have no source any more), outside the badge's
                 truncation so it is always read */}
             {s.id == null && (
               <span className="whitespace-nowrap rounded-full border border-zinc-300 px-1.5 text-[11px] font-medium text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"

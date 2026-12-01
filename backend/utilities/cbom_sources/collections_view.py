@@ -582,21 +582,6 @@ def unread_sources(sources: Iterable[Any], collected: set[str], history: Mapping
     return sorted(out, key=lambda u: (str(u["name"]).casefold(), u["source_ref"]))
 
 
-def unread_text(source: Mapping[str, Any]) -> tuple[str, str]:
-    """``(status, detail)`` of an unread source's latest attempt as every document prints it: ("FAILED",
-    "run #4: unreachable"), ("NOT COMPLETED", "run #9: waiting") or ("NEVER RUN", "no collection attempted")."""
-    run_id, status = source.get("last_attempt_run_id"), str(source.get("last_attempt_status") or "")
-    if run_id is None:
-        return "NEVER RUN", "no collection attempted"
-    reason = source.get("last_attempt_reason")
-    detail = f"run #{run_id}" + (f": {reason}" if reason else "")
-    if status in ("failure", "expired", "cancelled"):
-        return ("FAILED" if status == "failure" else status.upper()), detail
-    if status == "success":  # a collection that read nothing (``read_nothing``)
-        return "NOTHING READ", detail
-    return "NOT COMPLETED", detail
-
-
 def remediation_statuses(session: Any, team_id: int, rows: list[SourcesRow]) -> None:
     """Each row's ``remediation_status`` (open / in_progress / done / accepted_risk): the assignment of its RESOURCE,
     ``remediation_group.resolve`` over the group key and every copy's key of the rows that share its identity, the
@@ -913,7 +898,6 @@ __all__ = [
     "SourcesRow",
     "attempt_reason",
     "unread_sources",
-    "unread_text",
     "cert_identity",
     "code_cert_identities",
     "code_row_identity",

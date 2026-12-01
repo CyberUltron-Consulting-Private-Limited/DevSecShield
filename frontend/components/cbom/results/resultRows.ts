@@ -452,7 +452,7 @@ export function runsLoadedNote(loaded: number, total: number | null | undefined)
   return `${loaded} newest runs loaded · ${total} runs in total`;
 }
 
-/** Pre-staging QA 3 Q1-01: the run's sources deleted since (their rows count in no figure of the run). */
+/** Pre-staging QA 3 Q101: the run's sources deleted since (their rows count in no figure of the run). */
 export function deletedSourceNames(row: Pick<RunResultRow, "sources">): string[] {
   return row.sources.filter((s) => s.deleted).map((s) => s.name);
 }
