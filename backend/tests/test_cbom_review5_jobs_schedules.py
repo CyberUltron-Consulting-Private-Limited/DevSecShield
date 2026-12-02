@@ -134,9 +134,7 @@ class _Clock:
 
 def _frozen(monkeypatch, start: dt.datetime) -> _Clock:
     clock = _Clock(start)
-    # the node routes too: a registration token made at the frozen time was checked against the real clock at
-    # enrolment, so these tests failed once the real date passed the token's lifetime after 2026-12-01
-    for module in (cbom_sources, cbom_ops, cbom_node):
+    for module in (cbom_node, cbom_sources, cbom_ops):
         monkeypatch.setattr(module, "utcnow", clock)
     return clock
 

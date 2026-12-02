@@ -91,10 +91,38 @@ def _mcp_failure(text: str) -> HTTPException:
                          detail="The URL answered, but not as an MCP server (the MCP handshake failed)." + _MCP_CHECK)
 
 
+def _dast_estimation_failure(err: object, text: str) -> HTTPException | None:
+    """Map worker DastAuthError / DastSsrfError (deserialized by Celery as dynamic exception classes) to 400."""
+    from backend.utilities.log_redaction import redact
+
+    exc_name = type(err).__name__ if err is not None else ""
+    lowered = text.lower()
+    if exc_name in ("DastAuthError", "DastSsrfError") or any(
+        token in lowered
+        for token in (
+            "session verification failed",
+            "otp login",
+            "otp verification failed",
+            "address not allowed",
+            "metadata/link-local",
+            "private or reserved address",
+            "target login url could not be reached",
+        )
+    ):
+        first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), text.strip())
+        safe = redact(first_line)[:400] or "DAST authentication or target validation failed."
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=safe)
+    return None
+
+
 def _estimation_failure(task_result, scan_type: str | None = None) -> HTTPException:
-    """Zip-safety rejects are bad input. Everything else stays a credit-estimation failure."""
+    """Zip-safety rejects and DAST/MCP auth/input errors are 400. Everything else stays a 500."""
     err = task_result.result
     text = str(err or "")
+    if scan_type == "dast":
+        dast_err = _dast_estimation_failure(err, text)
+        if dast_err is not None:
+            return dast_err
     if scan_type == "mcp":
         both = f"{text} {err!r}"
         # the new worker's sentence, or an older worker's TaskGroup of httpx errors; anything else stays a 500

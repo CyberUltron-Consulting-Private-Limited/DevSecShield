@@ -37,7 +37,6 @@ import {
   validateDastAuthForm,
   type DastAuthFormState,
 } from "@/utils/dastAuthForm";
-import { showErrorToast } from "@/utils/error-handler";
 import { toast } from "@/utils/toast";
 
 function onceAtToIso(local: string): string | null {
@@ -62,18 +61,26 @@ const EMPTY_SCHEDULE: DastScheduleState = {
 };
 
 const EMPTY_FORM = {
-  title: "Altoro testfire",
-  target_url: "https://demo.testfire.net/index.jsp",
+  title: "",
+  target_url: "",
   auth: {
     ...EMPTY_DAST_AUTH_FORM,
-    loginUrl: "https://demo.testfire.net/login.jsp",
   } as DastAuthFormState,
-  scan_speed: "fast" as "fast" | "medium" | "slow",
-  max_urls: 1,
+  scan_speed: "medium" as "fast" | "medium" | "slow",
+  max_urls: 20,
   schedule: EMPTY_SCHEDULE,
   enabled: true,
   consent_ok: false,
 };
+
+function authBadgeLabel(profile: DastScanProfile): string {
+  const t = profile.auth?.auth_type || "password";
+  if (t === "session") return "Session Import";
+  if (t === "otp_form") {
+    return profile.auth?.otp_source === "totp" ? "OTP (TOTP)" : "OTP (Static)";
+  }
+  return "Password";
+}
 
 function scheduleFromProfile(profile: DastScanProfile): DastScheduleState {
   const cfg = profile.schedule_config || {};
@@ -94,6 +101,9 @@ export function DastProfilesTab() {
   const teamId = Number(params.team_id);
   const queryClient = useQueryClient();
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [originalAuthType, setOriginalAuthType] = useState<string | null>(null);
+  const [originalOtpSource, setOriginalOtpSource] = useState<string | null>(null);
+  const [runningProfileId, setRunningProfileId] = useState<number | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
 
   const query = useQuery({
@@ -105,11 +115,14 @@ export function DastProfilesTab() {
   const profiles = query.data ?? [];
 
   const fillFrom = (profile: DastScanProfile) => {
+    const hydratedAuth = authFormFromPublic(profile.auth);
     setEditingId(profile.id);
+    setOriginalAuthType(hydratedAuth.authType);
+    setOriginalOtpSource(hydratedAuth.otpSource);
     setForm({
       title: profile.title,
       target_url: profile.target_url,
-      auth: authFormFromPublic(profile.auth),
+      auth: hydratedAuth,
       scan_speed: profile.scan_speed,
       max_urls: profile.max_urls,
       schedule: scheduleFromProfile(profile),
@@ -120,27 +133,32 @@ export function DastProfilesTab() {
 
   const resetForm = () => {
     setEditingId(null);
+    setOriginalAuthType(null);
+    setOriginalOtpSource(null);
     setForm(EMPTY_FORM);
   };
 
+  // Secrets stay optional ONLY while editing the same auth mode (and same OTP source).
+  const canKeepSavedSecrets = Boolean(
+    editingId &&
+      form.auth.authType === originalAuthType &&
+      (form.auth.authType !== "otp_form" || form.auth.otpSource === originalOtpSource)
+  );
+
   const authPayload = useMemo(
-    () => buildDastAuthPayload(form.auth, { omitBlankSecrets: Boolean(editingId) }),
-    [form.auth, editingId]
+    () => buildDastAuthPayload(form.auth, { omitBlankSecrets: canKeepSavedSecrets }),
+    [form.auth, canKeepSavedSecrets]
   );
 
   const saveMutation = useMutation({
-    mutationFn: async () => {
-      const authCheck = validateDastAuthForm(form.auth, { requireSecrets: !editingId });
-      if (!authCheck.valid) {
-        throw new Error(authCheck.message);
-      }
+    mutationFn: async (targetEditId: number | null) => {
       const schedule = form.schedule;
       const body = {
-        title: form.title,
-        target_url: form.target_url,
+        title: form.title.trim(),
+        target_url: form.target_url.trim(),
         auth: authPayload,
         scan_speed: form.scan_speed,
-        max_urls: Number(form.max_urls) || 1,
+        max_urls: Math.min(10000, Math.max(1, Number(form.max_urls) || 1)),
         schedule_kind: schedule.kind,
         schedule_time: schedule.kind === "off" ? null : schedule.times[0] || "09:00",
         schedule_weekday: schedule.kind === "weekly" ? schedule.weekday : null,
@@ -156,23 +174,40 @@ export function DastProfilesTab() {
         enabled: form.enabled,
         consent_ok: form.consent_ok,
       };
-      if (editingId) {
-        return updateDASTProfile(teamId, editingId, body);
+      if (targetEditId) {
+        return updateDASTProfile(teamId, targetEditId, body);
       }
       return createDASTProfile(teamId, body);
     },
     onSuccess: () => {
+      // createDASTProfile / updateDASTProfile already toast success and error once.
       queryClient.invalidateQueries({ queryKey: ["dast-profiles", teamId] });
-      toast.success(editingId ? "Profile saved" : "Profile created");
       resetForm();
-    },
-    onError: (err) => {
-      showErrorToast(err, "Failed to save DAST profile");
     },
   });
 
+  const handleSave = () => {
+    if (!form.title.trim()) {
+      toast.error("Profile title is required.");
+      return;
+    }
+    if (!form.target_url.trim()) {
+      toast.error("Target URL is required.");
+      return;
+    }
+    const authCheck = validateDastAuthForm(form.auth, { requireSecrets: !canKeepSavedSecrets });
+    if (!authCheck.valid) {
+      toast.error(authCheck.message);
+      return;
+    }
+    saveMutation.mutate(editingId);
+  };
+
   const runMutation = useMutation({
-    mutationFn: (profileId: number) => runDASTProfile(teamId, profileId),
+    mutationFn: (profileId: number) => {
+      setRunningProfileId(profileId);
+      return runDASTProfile(teamId, profileId);
+    },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["dast-profiles", teamId] });
       queryClient.invalidateQueries({ queryKey: ["dast-scans", String(teamId)] });
@@ -182,6 +217,7 @@ export function DastProfilesTab() {
     },
     // a run is a DAST dispatch: it charges the team, or refunds a failed dispatch (#13)
     onSettled: () => {
+      setRunningProfileId(null);
       refreshCredits(queryClient);
       return refreshCreditBalance(queryClient);
     },
@@ -189,9 +225,11 @@ export function DastProfilesTab() {
 
   const deleteMutation = useMutation({
     mutationFn: (profileId: number) => deleteDASTProfile(teamId, profileId),
-    onSuccess: () => {
+    onSuccess: (_data, deletedId) => {
       queryClient.invalidateQueries({ queryKey: ["dast-profiles", teamId] });
-      resetForm();
+      if (editingId === deletedId) {
+        resetForm();
+      }
     },
   });
 
@@ -205,25 +243,26 @@ export function DastProfilesTab() {
         <CardHeader>
           <CardTitle className="flex items-center gap-1">{editingId ? "Edit profile" : "New DAST profile"} <InfoTip id="dast.profile.form" /></CardTitle>
           <CardDescription>
-            Save target, login, and schedule once. Times are IST. Password is write-only and never shown after save.
+            Save target, login, and schedule once. Times are IST. Passwords, session tokens, OTP codes, and TOTP secrets are write-only and never shown after save.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <FieldLabel htmlFor="dast-profile-title" infoId="dast.profile.title">Title</FieldLabel>
-              <Input id="dast-profile-title" value={form.title} onChange={(e) => set("title", e.target.value)} />
+              <FieldLabel htmlFor="dast-profile-title" infoId="dast.profile.title" required>Title</FieldLabel>
+              <Input id="dast-profile-title" placeholder="e.g. Staging Customer Portal" value={form.title} onChange={(e) => set("title", e.target.value)} />
             </div>
             <div className="space-y-1.5">
-              <FieldLabel htmlFor="dast-profile-target" infoId="dast.cfg.target_url">Target URL</FieldLabel>
-              <Input id="dast-profile-target" value={form.target_url} onChange={(e) => set("target_url", e.target.value)} />
+              <FieldLabel htmlFor="dast-profile-target" infoId="dast.cfg.target_url" required>Target URL</FieldLabel>
+              <Input id="dast-profile-target" placeholder="https://app.example.com" value={form.target_url} onChange={(e) => set("target_url", e.target.value)} />
             </div>
             <div className="space-y-1.5 sm:col-span-2">
               <DastAuthFields
                 value={form.auth}
                 onChange={(auth) => setForm((prev) => ({ ...prev, auth }))}
                 variant="card"
-                isEditing={Boolean(editingId)}
+                isEditing={canKeepSavedSecrets}
+                allowInteractive={false}
                 idPrefix="dast-profile"
               />
             </div>
@@ -242,7 +281,17 @@ export function DastProfilesTab() {
             </div>
             <div className="space-y-1.5">
               <FieldLabel htmlFor="dast-profile-max-urls" infoId="dast.profile.max_urls">Max URLs</FieldLabel>
-              <Input id="dast-profile-max-urls" type="number" min={1} value={form.max_urls} onChange={(e) => set("max_urls", Number(e.target.value))} />
+              <Input
+                id="dast-profile-max-urls"
+                type="number"
+                min={1}
+                max={10000}
+                value={Number.isFinite(form.max_urls) && form.max_urls > 0 ? form.max_urls : ""}
+                onChange={(e) => {
+                  const parsed = parseInt(e.target.value, 10);
+                  set("max_urls", Number.isFinite(parsed) && parsed >= 1 ? Math.min(10000, parsed) : 1);
+                }}
+              />
             </div>
             <DastScheduleFields value={form.schedule} onChange={(schedule) => setForm((prev) => ({ ...prev, schedule }))} />
           </div>
@@ -256,7 +305,7 @@ export function DastProfilesTab() {
           <div className="flex gap-2">
             <Button
               className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
-              onClick={() => saveMutation.mutate()}
+              onClick={handleSave}
               disabled={saveMutation.isPending || !form.consent_ok}
             >
               {saveMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
@@ -288,7 +337,12 @@ export function DastProfilesTab() {
               <div key={profile.id} className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-3 space-y-2">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <p className="font-medium text-zinc-900 dark:text-white">{profile.title}</p>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p className="font-medium text-zinc-900 dark:text-white">{profile.title}</p>
+                      <span className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
+                        {authBadgeLabel(profile)}
+                      </span>
+                    </div>
                     <p className="text-xs text-zinc-500 break-all">{profile.target_url}</p>
                     <p className="text-xs text-zinc-500 mt-1">
                       {profile.schedule_kind === "off"
@@ -307,12 +361,22 @@ export function DastProfilesTab() {
                     size="sm"
                     className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
                     onClick={() => runMutation.mutate(profile.id)}
-                    disabled={runMutation.isPending || !profile.consent_ok}
+                    disabled={runningProfileId === profile.id || !profile.consent_ok}
                   >
-                    {runMutation.isPending ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Play className="h-3 w-3 mr-1" />}
+                    {runningProfileId === profile.id ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Play className="h-3 w-3 mr-1" />}
                     Run now
                   </Button>
-                  <Button size="sm" variant="ghost" className="text-red-600 cursor-pointer" onClick={() => deleteMutation.mutate(profile.id)}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="text-red-600 cursor-pointer"
+                    disabled={deleteMutation.isPending}
+                    onClick={() => {
+                      if (window.confirm(`Delete DAST profile "${profile.title}"?`)) {
+                        deleteMutation.mutate(profile.id);
+                      }
+                    }}
+                  >
                     <Trash2 className="h-3 w-3 mr-1" />
                     Delete
                   </Button>

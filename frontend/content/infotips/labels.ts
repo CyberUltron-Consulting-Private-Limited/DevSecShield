@@ -129,6 +129,8 @@ export const INFO_TIP_LABELS = {
   "dast.cfg.xpath_send_otp": "Send OTP button XPath",
   "dast.cfg.xpath_otp": "OTP input XPath",
   "dast.cfg.otp_source": "OTP source",
+  "dast.live_otp.card": "Live OTP Verification",
+  "dast.live_otp.code": "One-Time Passcode (OTP)",
   "dast.cfg.otp_code": "Static OTP code",
   "dast.cfg.totp_secret": "TOTP secret",
   "dast.cfg.mpin": "MPIN (optional)",

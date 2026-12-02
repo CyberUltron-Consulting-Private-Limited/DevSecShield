@@ -44,20 +44,35 @@ def _require_mutate(user, profile, engine) -> None:
 
 def _auth_from_write(auth: DastAuthWrite, existing: dict | None = None) -> dict:
     payload = auth.model_dump()
+    clear_fields = set(payload.pop("clear_session_fields", None) or []) & {
+        "session_cookie",
+        "auth_header_value",
+        "local_storage_json",
+        "session_storage_json",
+    }
     # Always enforce OTP source exclusivity on create and update (not only when editing).
     if payload.get("auth_type") == "otp_form":
-        if (payload.get("otp_source") or "static") == "totp":
+        src = (payload.get("otp_source") or "static").strip().lower()
+        if src == "totp":
             payload["otp_code"] = None
+        elif src == "interactive":
+            payload["otp_code"] = None
+            payload["totp_secret"] = None
         else:
             payload["totp_secret"] = None
     if existing:
         existing_type = existing.get("auth_type") or "password"
         if existing_type == payload.get("auth_type"):
             decrypted = decrypt_auth(existing)
-            skip_restore: set[str] = set()
+            skip_restore: set[str] = set(clear_fields)
+            for cf in clear_fields:
+                payload[cf] = None
             if payload.get("auth_type") == "otp_form":
-                if (payload.get("otp_source") or "static") == "totp":
+                src = (payload.get("otp_source") or "static").strip().lower()
+                if src == "totp":
                     skip_restore.add("otp_code")
+                elif src == "interactive":
+                    skip_restore.update(("otp_code", "totp_secret"))
                 else:
                     skip_restore.add("totp_secret")
                 if not (payload.get("xpath_of_mpin_field") or "").strip():
@@ -90,6 +105,7 @@ def _auth_from_write(auth: DastAuthWrite, existing: dict | None = None) -> dict:
             xpath_of_mpin_field=payload.get("xpath_of_mpin_field"),
             logged_in_indicator=payload.get("logged_in_indicator"),
             require_secrets=True,
+            allow_interactive=False,
         )
     except ValueError as exc:
         raise HTTPException(
