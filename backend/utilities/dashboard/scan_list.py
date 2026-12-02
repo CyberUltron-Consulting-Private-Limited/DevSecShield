@@ -142,7 +142,7 @@ def generate_dashboard_data_for_scan_list(scans: list[Scan], scan_type: scan_typ
         elif scan_type == "cbom":
             return generate_cbom_dashboard_data(scans=scans, sources=sources, **cbom)
         elif scan_type == "ai_bom":
-            return generate_ai_bom_dashboard_data(scans=scans)
+            return generate_ai_bom_dashboard_data(scans=scans, profile=cbom.get("aibom_profile"))
     except Exception as e:
         console.print(f"Error in generating dashboard data for scan list: {e}", style="bold red")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error in generating dashboard data for scan list, please try again later")
@@ -1711,11 +1711,15 @@ def generate_llm_dashboard_data(scans: list[Scan]) -> dict:
 
 
 from backend.utilities.dashboard.aibom_license import (
-    is_governance_license,
-    is_unlicensed_library_gap,
     resolve_aibom_license,
+    unlicensed_reason,
 )
-from backend.utilities.dashboard.aibom_provider import is_model_asset, is_service_asset, resolve_aibom_provider
+from backend.utilities.dashboard.aibom_provider import (
+    is_flagged_finding,
+    is_model_asset,
+    is_service_asset,
+    resolve_aibom_provider,
+)
 from backend.utilities.dashboard.bom_risk_score import cbom_finding_risk_score
 
 CBOM_RISK_SCORE_FOR_IMPACT = {"critical": 9, "high": 7, "medium": 5, "low": 2}
@@ -1975,8 +1979,10 @@ def _ai_bom_team_posture(scans: list[Scan]) -> dict:
     return field
 
 
-def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
-    """Aggregate AI-BOM dashboard data across all scans for the scan-list page."""
+def generate_ai_bom_dashboard_data(scans: list[Scan], profile: Any = None) -> dict:
+    """Aggregate AI-BOM dashboard data across all scans for the scan-list page. ``profile``: the team's declared
+    regulatory profile (``regulated_entity.declared_team_profile``), for the governance readiness."""
+    from backend.utilities.compliance.aibom_applicability import READINESS_BASIS, add_readiness, readiness
     from backend.utilities.pdf.aibom_posture import partial_ai_bom_scan, scan_succeeded
 
     severity_distribution = {"critical": 0, "high": 0, "medium": 0, "low": 0}
@@ -2000,7 +2006,8 @@ def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
     distinct_datasets: set = set()
     total_high_risk_assets = 0
     total_unlicensed_assets = 0
-    assets_with_license_and_card = 0
+    unlicensed_reasons: dict[str, int] = defaultdict(int)
+    team_readiness: dict[str, Any] = add_readiness(None, {})
 
     for scan in scans:
         if not scan_succeeded(scan):  # any case (review 6065595627 of #498, m5)
@@ -2054,19 +2061,12 @@ def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
             if impact_lower in ("critical", "high"):
                 total_high_risk_assets += 1
 
-            # unlicensed assets = libraries still lacking a usable SPDX license
-            if (
-                not is_model_asset(asset)
-                and not is_service_asset(component_type)
-                and is_unlicensed_library_gap(license_type)
-            ):
+            # unlicensed assets: the results card's and the PDF's rule (aibom_license.unlicensed_reason; QA3 N4)
+            reason = unlicensed_reason(license_type, model=is_model_asset(asset),
+                                       service=is_service_asset(component_type))
+            if reason:
                 total_unlicensed_assets += 1
-
-            # governance readiness: assets with both declared license and model card
-            has_license = is_governance_license(license_type)
-            has_card = bool(asset.get("model_card") or asset.get("card"))
-            if has_license and has_card:
-                assets_with_license_and_card += 1
+                unlicensed_reasons[reason] += 1
 
             # owasp top 10 llm — aggregate by short LLM0x code (key)
             owasp_llm = asset.get("owasp_top_10_llm") or {}
@@ -2100,6 +2100,8 @@ def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
             if isinstance(scan.scan_data, dict)
             else None
         )
+        # governance readiness: the scans' regulatory checks summed, the results card's and the PDF's basis (QA3 N4)
+        team_readiness = add_readiness(team_readiness, readiness(_ai_bom_compliance, profile))
         if isinstance(_ai_bom_compliance, dict):
             for _fw_key, _fw in _ai_bom_compliance.items():
                 if _fw_key == "disclaimer" or not isinstance(_fw, dict):
@@ -2116,10 +2118,6 @@ def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
     total_datasets = len(distinct_datasets)
     total_external_providers = len(distinct_external_providers)
 
-    # governance readiness score
-    governance_readiness_score = 0.0
-    if total_ai_assets > 0:
-        governance_readiness_score = round((assets_with_license_and_card / total_ai_assets) * 100, 1)
 
     # Average risk score (normalized 0-10 scale, same as cbom)
     total_findings = sum(severity_distribution.values())
@@ -2145,7 +2143,8 @@ def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
     for scan in scans:
         if not scan_succeeded(scan):  # any case (review 6065595627 of #498, m5)
             continue
-        findings = get_findings_for_scan_id(scan_id=scan.id)
+        # the flagged rows only, as the results card counts them (QA3 N19)
+        findings = [f for f in get_findings_for_scan_id(scan_id=scan.id) if is_flagged_finding(f.get("finding_data"))]
         all_findings.extend(findings)
         all_findings_count += len(findings)
         metrics = get_issue_status_metrics(findings)
@@ -2165,7 +2164,9 @@ def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
             "total_external_providers": total_external_providers,
             "total_high_risk_assets": total_high_risk_assets,
             "total_unlicensed_assets": total_unlicensed_assets,
-            "governance_readiness_score": governance_readiness_score,
+            "governance_readiness_score": team_readiness["score"],
+            "governance_readiness": {**team_readiness, "basis": READINESS_BASIS},
+            "unlicensed_reasons": dict(unlicensed_reasons),
             "average_risk_score": round(average_risk_score * 10) / 10,
             "partial_scans": len(partial_scan_ids),
             # the one 0-100 risk score over the latest successful scan of each target, as every product's tile;

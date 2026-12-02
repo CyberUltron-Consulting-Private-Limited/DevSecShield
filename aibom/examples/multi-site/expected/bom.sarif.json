@@ -33,6 +33,17 @@
               "helpUri": "https://zeroshield.ai#model_eu_ai_act_high_risk"
             },
             {
+              "id": "MODEL_FILE_NO_LICENSE",
+              "name": "WeightFileLicenceMissing",
+              "shortDescription": {
+                "text": "Model weight file has no licence: no model card or licence in the repository covers it, so its terms of use are unknown."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "helpUri": "https://zeroshield.ai#model_file_no_license"
+            },
+            {
               "id": "MODEL_NO_LICENSE",
               "name": "ConcludedLicenseMissing",
               "shortDescription": {
@@ -87,7 +98,7 @@
         },
         {
           "ruleId": "MODEL_PHI_AT_INFERENCE",
-          "ruleIndex": 3,
+          "ruleIndex": 4,
           "level": "warning",
           "message": {
             "text": "Model 'chestxr-triage-multisite' uses sensitive personal information (PHI) at inference; HIPAA BAA + \u00a7524B risk analysis required."

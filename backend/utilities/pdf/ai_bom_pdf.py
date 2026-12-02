@@ -14,10 +14,10 @@ from reportlab.platypus import CondPageBreak, KeepTogether, PageBreak, Paragraph
 
 from backend.utilities.compliance import aibom_applicability as APPLICABILITY
 from backend.utilities.dashboard.aibom_license import (
-    is_unlicensed_library_gap,
     resolve_aibom_license,
+    unlicensed_reason,
 )
-from backend.utilities.dashboard.aibom_provider import resolve_aibom_provider
+from backend.utilities.dashboard.aibom_provider import is_model_asset, is_service_asset, resolve_aibom_provider
 from backend.utilities.dashboard.rbi_posture import build_rbi_csf_rollup
 from backend.utilities.pdf.report_context import ReportContext, details_note, join_parts
 from backend.utilities.pdf import aibom_posture as AIBOM_POSTURE
@@ -29,6 +29,7 @@ from backend.utilities.pdf.report_branding import (
     append_findings_catalog,
     build_finding_section,
     compute_posture_risk_score,
+    enum_label,
     styled_data_table,
     wrap_at_separators,
     count_label,
@@ -139,6 +140,7 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
     by_type: Dict[str, int] = {}
     by_risk_category: Dict[str, int] = {}
     unlicensed = 0
+    unlicensed_why: Dict[str, int] = {}
 
     for v in assets:
         impact_raw = (v.get("impact") or "unknown").strip().lower()
@@ -154,13 +156,12 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         risk_cat = (v.get("risk_category") or "unknown").strip().lower()
         by_risk_category[risk_cat] = by_risk_category.get(risk_cat, 0) + 1
 
-        lic = _license_type(v)
-        if (
-            asset_type not in ("local_model_file", "huggingface_model", "embedding_model", "external_provider",
-                               "self_hosted_model", "local_model_server", "self_hosted_model_server")
-            and is_unlicensed_library_gap(lic)
-        ):
+        # the results card's rule (aibom_license.unlicensed_reason; QA3 N4): a model or weight file without a declared
+        # or determinable licence counts, with the reason, as a library without one; a serving surface never
+        reason = unlicensed_reason(_license_type(v), model=is_model_asset(v), service=is_service_asset(asset_type))
+        if reason:
             unlicensed += 1
+            unlicensed_why[reason] = unlicensed_why.get(reason, 0) + 1
 
     # The one risk score (PR #500 takeover): the engine's posture function over the findings by severity, the same
     # number, grade and words as the headline tile (compute_posture_risk_score), never a second 0-10 average.
@@ -192,20 +193,25 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
             (
                 "Asset type distribution",
                 ["Asset type", "Count"],
-                [[asset_type.title(), str(cnt)] for asset_type, cnt in sorted(by_type.items(), key=lambda x: -x[1])],
+                # the results page's words, never the stored enum ("External_Provider"; QA3 Q2-10)
+                [[enum_label(asset_type), str(cnt)] for asset_type, cnt in sorted(by_type.items(), key=lambda x: -x[1])],
                 [4.0 * inch, 1.5 * inch],
             )
         )
 
+    unlicensed_text = str(unlicensed) + (" (" + ", ".join(f"{n} {why}" for why, n in sorted(unlicensed_why.items()))
+                                         + ")" if unlicensed_why else "")
     scope_rows = [
         ("Risk score", risk_text),
+        # the results card's "Unlicensed" with why each counts (QA3 N4)
+        ("Unlicensed assets", unlicensed_text),
         *_bom_scope_rows(scope_payload),
     ]
 
     overview = [
         ("Scan type", "AI Bill of Materials (AI BOM)"),
         ("Total AI assets", str(total)),
-        ("Unlicensed assets", str(unlicensed)),
+        ("Unlicensed assets", unlicensed_text),
         ("External providers", str(len(by_provider))),
         ("Risk score", risk_text),
         ("Report generated", report_generated(long=True)),
@@ -298,12 +304,13 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
                     detail_rows=[
                         ("Severity", impact),
                         ("Asset", _asset_name(v) or "—"),
-                        ("Type", _asset_type(v) or "—"),
+                        # the results page's words, never the stored enum (QA3 Q2-10)
+                        ("Type", enum_label(_asset_type(v))),
                         ("Provider", _provider(v) or "—"),
                         ("License", _license_type(v) or "—"),
                         ("Framework", str(v.get("framework") or "—")),
                         ("Version", str(v.get("version") or "—")),
-                        ("Risk category", str(v.get("risk_category") or "—")),
+                        ("Risk category", enum_label(v.get("risk_category"))),
                         ("Where it was found", finding_location(v)),
                         *([("Candidates", cands)] if (cands := candidates_text(v)) else []),
                     ],
@@ -356,13 +363,19 @@ def _bom_scope_rows(payload: Any) -> List[tuple]:
     if isinstance(bom, dict):
         comps = [c for c in bom.get("components") or [] if isinstance(c, dict)]
         kinds = [_model_kind(c) for c in comps if c.get("type") == "machine-learning-model"]
-        # the models the compliance checks assess ("all N model(s)"): weight files and catalog / test mentions apart
+        # ONE model count (QA3 N3): the models the code uses and the weight files, as the results page's "Models"
+        # card and the CycloneDX / SPDX files count them; a model name only in a catalog or a test is no model (the
+        # rows below count those names). An older BOM that still lists such names as components: not counted here.
         in_use = kinds.count("model")
+        weights = kinds.count("weights")
         unidentified = sum(1 for c in comps if c.get("type") == "machine-learning-model"
                            and _model_kind(c) == "model" and _model_props(c).get("model:identified") == "false")
         # "N identified + M not identified" (#498 round 4, m1): the same split as the results page
-        rows.append(("Models in use", f"{in_use}" + (f" ({in_use - unidentified} identified, {unidentified} not "
-                                                      "identified)" if unidentified else "")))
+        parts = [f"{in_use} in use" + (f" ({in_use - unidentified} identified, {unidentified} not identified)"
+                                       if unidentified else "")]
+        if weights:
+            parts.append(f"{weights} weight file{'' if weights == 1 else 's'}")
+        rows.append(("Models", f"{in_use + weights} ({', '.join(parts)})"))
         unnamed = _bom_props(payload).get("aibom:model_unnamed_calls")
         if unnamed:
             # a call whose model is not named: the library default, or a model from configuration (#498 rounds 3-4)
@@ -370,8 +383,6 @@ def _bom_scope_rows(payload: Any) -> List[tuple]:
             detail = _bom_props(payload).get("aibom:model_unnamed_detail", "")
             rows.append(("Model calls whose model is not identified (library default or configuration)",
                          f"{unnamed}" + (f" ({library})" if library else "") + (f": {detail}" if detail else "")))
-        if kinds.count("weights"):
-            rows.append(("Model weight files", str(kinds.count("weights"))))
         rows.append(("AI services and endpoints", str(len(bom.get("services") or []))))
     props = _bom_props(payload)
     # Scan completeness first: a scanner that did not finish, or notebooks read as raw text (R4-M2)
@@ -598,6 +609,14 @@ def append_aibom_regulatory_checks(story: List[Any], payload: Any, styles: Dict[
     story.append(styled_data_table(["Framework", "Pass", "Fail", "Needs evidence", "Coverage"], summary,
                                    styles=styles, col_widths=[3.2 * inch, 0.8 * inch, 0.8 * inch, 1.1 * inch,
                                                               0.9 * inch]))
+    # the results page's "Governance readiness" card: the same sums, the same basis (QA3 N4)
+    ready = APPLICABILITY.readiness(compliance, team)
+    score = "n/a" if ready["score"] is None else f"{ready['score']:g}%"
+    story.append(Spacer(1, 0.06 * inch))
+    story.append(Paragraph(escape_html(
+        f"Governance readiness: {score} ({ready['pass']} pass, {ready['fail']} fail across the frameworks above; "
+        f"{ready['needs_evidence']} need evidence and are not counted). The results page's Governance readiness "
+        "card shows this number."), styles["muted"]))
     for key, label in shown:
         rows = _framework_rows(compliance[key], styles)
         if not rows:

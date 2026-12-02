@@ -77,6 +77,7 @@ import {
   YAxis,
 } from "recharts";
 import { IfAllowed } from "@/components/rbac/team-access";
+import { readinessHint, readinessText, readinessTone, unlicensedHint } from "@/components/ai-bom/aibomCards";
 
 type ScanStatus = "pending" | "started" | "retry" | "failure" | "success" | "not_started" | "cancelled";
 
@@ -258,6 +259,7 @@ function AIBOMScanListDashboard({ dashboardData }: { dashboardData: AiBomScanDas
               <div>
                 <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Unlicensed <InfoTip id="aibom.kpi.unlicensed" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_unlicensed_assets}</p>
+                {unlicensedHint(card) && <p className="text-[11px] text-zinc-500">{unlicensedHint(card)}</p>}
               </div>
             </div>
           </CardContent>
@@ -265,12 +267,14 @@ function AIBOMScanListDashboard({ dashboardData }: { dashboardData: AiBomScanDas
         <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
           <CardContent className="p-0">
             <div className="flex flex-col items-start gap-2">
-              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${card.governance_readiness_score >= 70 ? "bg-green-500/15 dark:bg-green-500/10" : card.governance_readiness_score >= 40 ? "bg-amber-500/15 dark:bg-amber-500/10" : "bg-red-500/15 dark:bg-red-500/10"}`}>
-                <Shield className={`h-4 w-4 ${card.governance_readiness_score >= 70 ? "text-green-500" : card.governance_readiness_score >= 40 ? "text-amber-500" : "text-red-500"}`} />
+              {/* the regulatory checks of the scans, the PDF's basis: never green while a check fails (QA3 N4) */}
+              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${readinessTone(card).box}`}>
+                <Shield className={`h-4 w-4 ${readinessTone(card).icon}`} />
               </div>
               <div>
                 <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Governance Readiness <InfoTip id="aibom.kpi.governance" /></p>
-                <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.governance_readiness_score}%</p>
+                <p className="text-xl font-bold text-zinc-900 dark:text-white" data-testid="aibom-kpi-governance">{readinessText(card)}</p>
+                {readinessHint(card) && <p className="text-[11px] text-zinc-500">{readinessHint(card)}</p>}
               </div>
             </div>
           </CardContent>

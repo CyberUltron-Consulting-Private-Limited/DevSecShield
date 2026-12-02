@@ -76,11 +76,21 @@ def _write(root: pathlib.Path, files: dict[str, str]) -> pathlib.Path:
 
 
 def _models(bom: dict) -> dict[str, dict[str, str]]:
-    return {
+    """The models (components) and, since QA round 3 N3, the model names only listed in
+    a catalog / doc / test, which the BOM keeps as ``aibom:modelMention`` metadata
+    properties (``model:reference_type`` / ``discovery:source`` as before)."""
+    out = {
         c["name"]: {p["name"]: p["value"] for p in c.get("properties", [])}
         for c in bom["components"]
         if c["type"] == "machine-learning-model"
     }
+    for p in bom["metadata"].get("properties") or []:
+        if p["name"] == "aibom:modelMention":
+            m = json.loads(p["value"])
+            assert m["name"] not in out  # a mention is never also a component
+            out[m["name"]] = {"model:reference_type": m["reference_type"],
+                              "discovery:source": m["location"]}
+    return out
 
 
 @pytest.fixture(scope="module")

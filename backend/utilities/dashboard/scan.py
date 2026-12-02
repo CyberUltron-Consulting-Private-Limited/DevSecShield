@@ -10,10 +10,9 @@ from backend.utilities.dashboard.remediation_metrics import get_remediation_metr
 from backend.utilities.dashboard.finding_metrics import get_average_resolution_time, get_issue_address_metrics, get_issue_status_metrics
 from backend.utilities.dashboard.garak_probes import GARAK_PROBES_DESCRIPTION
 from backend.utilities.dashboard.aibom_license import (
-    is_governance_license,
     is_unknown_license,
-    is_unlicensed_library_gap,
     resolve_aibom_license,
+    unlicensed_reason,
 )
 from backend.utilities.dashboard.aibom_provider import is_model_asset, is_service_asset, resolve_aibom_provider
 from backend.utilities.dashboard.sbom_license import (
@@ -1319,7 +1318,7 @@ def generate_scan_dashboard(
             total_unlicensed_assets = 0
             # library licences the offline manifest did not resolve: unknown / partial, not unlicensed (M7)
             total_licence_unknown_assets = 0
-            assets_with_license_and_card = 0
+            unlicensed_reasons: dict = defaultdict(int)
 
             for asset in results:
                 # severity distribution
@@ -1368,27 +1367,19 @@ def generate_scan_dashboard(
                 if impact_lower in ("critical", "high"):
                     total_high_risk_assets += 1
 
-                # unlicensed assets = LIBRARIES still lacking a usable SPDX license.
-                # Excluded: models + external_provider. Placeholder LicenseRefs
-                # (not-applicable / not-declared) do not count as a library gap
-                # when applied to non-libraries; for frameworks, not-declared does.
-                if (
-                    not is_model_asset(asset)
-                    and not is_service_asset(component_type)
-                    and is_unlicensed_library_gap(license_type)
-                ):
+                # unlicensed assets: one rule with the PDF (aibom_license.unlicensed_reason; QA3 N4): a model or weight
+                # file with no declared or determinable licence, a library still lacking one; never a serving surface
+                reason = unlicensed_reason(license_type, model=is_model_asset(asset),
+                                           service=is_service_asset(component_type))
+                if reason:
                     total_unlicensed_assets += 1
+                    unlicensed_reasons[reason] += 1
                 # the libraries among them, as the PDF's "Library licences resolved" row and the BOM's
                 # aibom:licence_unknown count them (a model with no known licence is MODEL_LICENSE_UNKNOWN)
                 if not is_model_asset(asset) and not is_service_asset(component_type) and is_unknown_license(
                         license_type):
                     total_licence_unknown_assets += 1
 
-                # governance readiness: assets with both declared license and model card
-                has_license = is_governance_license(license_type)
-                has_card = bool(asset.get("model_card") or asset.get("card"))
-                if has_license and has_card:
-                    assets_with_license_and_card += 1
 
                 # owasp top 10 llm metrics — aggregate by short LLM0x code (key),
                 # not the full label (value), so FE resolves via OWASP_LLM_KEY_TO_LABEL.
@@ -1440,10 +1431,12 @@ def generate_scan_dashboard(
             total_datasets = len(distinct_datasets)
             total_external_providers = len(distinct_external_providers)
 
-            # Governance readiness score
-            governance_readiness_score = 0.0
-            if total_ai_assets > 0:
-                governance_readiness_score = round((assets_with_license_and_card / total_ai_assets) * 100, 1)
+            # Governance readiness: the regulatory checks' pass / (pass + fail) over the frameworks that bind the team,
+            # the basis of the PDF's "AI BOM regulatory checks" (one number on both; QA3 N4). The route passes the team's
+            # profile (scans.py); without one every framework in the scan's scope counts, as the PDF without a profile.
+            from backend.utilities.compliance.aibom_applicability import readiness_fields
+
+            readiness = readiness_fields(_ai_bom_compliance, None)
 
             # Average risk score: the app's one 0-10 scale (risk_scale), the same number the AI BOM PDF prints
             from backend.utilities.dashboard.risk_scale import average_risk as _average_risk
@@ -1457,13 +1450,19 @@ def generate_scan_dashboard(
                 reverse=True,
             )[:10]
 
-            # Remediation metrics
-            findings = get_findings_for_scan_id(scan_id=scan_id)
+            # Remediation metrics: the FLAGGED rows only (QA3 N19: "0/17 findings resolved" with no flag raised); an
+            # inventory row with nothing flagged is no finding to resolve
+            from backend.utilities.dashboard.aibom_provider import is_flagged_finding
+
+            findings = [f for f in get_findings_for_scan_id(scan_id=scan_id)
+                        if is_flagged_finding(f.get("finding_data"))]
             remediation_metrics = get_remediation_metrics(findings)
             status_metrics = get_issue_status_metrics(findings)
 
             remediation_actions_required = {
                 "total_findings": len(findings),
+                # what the card says next to "0 flagged": the inventory it read
+                "total_inventoried": total_ai_assets,
                 "total_fixed": status_metrics.get("fixed", 0),
                 "total_in_progress": status_metrics.get("in_progress", 0),
                 "total_not_started": status_metrics.get("not_started", 0),
@@ -1481,7 +1480,9 @@ def generate_scan_dashboard(
                     "total_high_risk_assets": total_high_risk_assets,
                     "total_unlicensed_assets": total_unlicensed_assets,
                     "total_licence_unknown_assets": total_licence_unknown_assets,
-                    "governance_readiness_score": governance_readiness_score,
+                    **readiness,
+                    # why each unlicensed row counts ({"no licence declared": 4}), printed beside the count (QA3 N4)
+                    "unlicensed_reasons": dict(unlicensed_reasons),
                     "average_risk_score": round(average_risk_score * 10) / 10,
                     # the one risk score (the engine's posture function, as the AI BOM PDF headline and summary),
                     # shown by the results tile instead of the 0-10 average (PR #500 takeover)

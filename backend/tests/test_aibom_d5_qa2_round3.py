@@ -49,7 +49,9 @@ def test_a_local_ollama_server_is_no_external_provider(page, tmp_path):
     assert card["total_unlicensed_assets"] == 0
     assert card["total_licence_unknown_assets"] == 0
     text = PROFILE._pdf_text(http.get(f"{base}/export", headers=AUTH).content)
-    assert "local_model_server" in text and "LicenseRef-proprietary" not in text
+    # the type in the results page's words (QA3 Q2-10), never the raw enum
+    assert "Local model server" in text and "local_model_server" not in text
+    assert "LicenseRef-proprietary" not in text
 
 
 def test_the_pdf_states_model_calls_that_name_no_model(page, tmp_path):
@@ -68,7 +70,7 @@ def test_the_pdf_states_model_calls_that_name_no_model(page, tmp_path):
     text = PROFILE._pdf_text(http.get(f"{base}/export", headers=AUTH).content)
     assert "Model calls whose model is not identified (library default or configuration)" in text
     assert "2 (langchain 0.0.184): ChatOpenAI() in app.py; OpenAIEmbeddings() in app.py" in text
-    assert "Models in use 2 (0 identified, 2 not identified)" in text
+    assert "Models 2 (2 in use (0 identified, 2 not identified))" in text  # one count (QA3 N3)
     assert body["dashboard"]["card_data"]["total_unidentified_models"] == 2
     assert "unidentified model (ChatOpenAI)" in text
     assert "no AI models detected" not in text

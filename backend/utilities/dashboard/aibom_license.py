@@ -102,6 +102,30 @@ def is_unlicensed_library_gap(lic: str) -> bool:
     )
 
 
+#: why a row counts as unlicensed (QA round 3, N4): the words the results card and the PDF print beside the count
+UNLICENSED_NOT_DECLARED = "no licence declared"
+UNLICENSED_UNKNOWN = "model licence unknown"
+
+
+def unlicensed_reason(lic: str, *, model: bool, service: bool) -> str | None:
+    """Why an AI BOM row counts as unlicensed, else None: the ONE rule of the results card, the team dashboard and the
+    PDF (Rule P; QA round 3, N4: four weight files read "LicenseRef-not-declared" and the card said "Unlicensed 0").
+
+    * a model or a weight file with no licence declared, or whose licence nobody could determine (``NOASSERTION``);
+    * a library (or any other non-serving row) still lacking a usable licence (``is_unlicensed_library_gap``; an
+      unresolved library licence stays "licence unknown", counted apart: review 6037909737 of #498, M7);
+    * a serving surface (a hosted provider, a model server) is never unlicensed: it runs under its provider's terms."""
+    if model:
+        if is_unknown_license(lic):
+            return UNLICENSED_UNKNOWN
+        if not _is_concrete(lic) or lic.strip().lower() == LICENSE_NOT_DECLARED.lower():
+            return UNLICENSED_NOT_DECLARED
+        return None
+    if service:
+        return None
+    return UNLICENSED_NOT_DECLARED if is_unlicensed_library_gap(lic) else None
+
+
 def infer_aibom_license(
     *,
     name: str = "",

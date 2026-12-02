@@ -2811,7 +2811,14 @@ export interface AiBomScanDashboardData {
     total_licence_unknown_assets?: number
     /** Models the code uses without naming them (ChatOpenAI(), a model from configuration): #498 round 4 */
     total_unidentified_models?: number
-    governance_readiness_score: number
+    /** the regulatory checks' pass / (pass + fail) over the frameworks that bind the team, the PDF's basis; null when
+     * nothing was decided (pre-staging QA round 3, N4) */
+    governance_readiness_score: number | null
+    /** its sums and basis (absent: older backend) */
+    governance_readiness?: { score?: number | null; pass?: number; fail?: number; needs_evidence?: number;
+                             frameworks?: string[]; basis?: string } | null
+    /** why each unlicensed asset counts: {"no licence declared": 4} (absent: older backend) */
+    unlicensed_reasons?: Record<string, number> | null
     average_risk_score: number
     /** scans a scanner did not finish (review 6063929550 of #498, R5-M2); absent: older backend */
     partial_scans?: number
@@ -2839,11 +2846,14 @@ export interface AiBomScanDashboardData {
     high_priority_backlog: number
   }
   remediation_actions_required: {
+    /** the flagged findings only (pre-staging QA round 3, N19) */
     total_findings: number
     total_fixed: number
     total_in_progress: number
     total_not_started: number
     total_ignored: number
+    /** the inventory read beside them (absent: older backend) */
+    total_inventoried?: number
   }
   severity_distribution: { critical: number; high: number; medium: number; low: number }
   asset_type_distribution: Record<string, number>

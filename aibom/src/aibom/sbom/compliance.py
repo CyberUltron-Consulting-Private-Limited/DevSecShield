@@ -318,10 +318,24 @@ def bom_to_scan_result(
     # (dss:dependency_graph = declared | partial | none, with CycloneDX compositions).
     # A graph that does not reach every component is "partial" evidence, not a pass.
     declared = _meta_prop(meta, "dss:dependency_graph")
-    if declared:
+    # QA round 3, N20: every component hangs off the subject and none has relationships
+    # of its own (no entry in `dependencies`): the transitive graph was never resolved.
+    # Read off the document itself, so a BOM a worker stamped "declared" before the
+    # rule reads the same here as downloaded (backend sbom_minimum_elements.flat_graph)
+    refs = [c.bom_ref for c in components]
+    flat = (
+        graph_state == "complete"
+        and len(refs) > 1
+        and bool(graph.get(subject_ref))
+        and not any(kids for ref, kids in graph.items() if ref != subject_ref)
+        and any(r not in graph for r in refs)
+    ) or declared == "flat"
+    if declared or flat:
         bom_props["sbom:dependency_graph_source"] = "declared"
-        if declared != "declared" and graph_state == "complete":
+        if (declared != "declared" or flat) and graph_state == "complete":
             bom_props["sbom:dependency_graph"] = "partial"
+        if flat:
+            bom_props["sbom:dependency_graph_flat"] = "true"
     if any(authors):
         bom_props["sbom:author"] = ", ".join(a for a in authors if a)
     if meta.get("timestamp"):

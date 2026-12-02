@@ -57,17 +57,17 @@ const TEXT = {
     why: "These AI components need review first.",
     example: "A model downloaded without a pinned revision, rated High.",
   },
-  // src: backend/utilities/dashboard/scan_list.py:1898-1904, backend/utilities/dashboard/aibom_license.py:83-92 — libraries without a usable license
+  // src: backend/utilities/dashboard/aibom_license.py:110-132 — unlicensed_reason, the rule the results card and the PDF share
   "aibom.kpi.unlicensed": {
-    what: "AI libraries with no usable open-source license declared. Models and external providers are not counted here.",
-    why: "Using code without a clear license is a legal risk.",
-    example: "An internal AI package with no license field.",
+    what: "AI assets with no usable licence: a model or weight file with no licence declared or one nobody could determine, or an AI library with none. Hosted providers and model servers run under their provider's terms and are not counted. The line below says why each counts.",
+    why: "Using a model or code without a clear licence is a legal risk.",
+    example: "Four weight files no model card covers: 4 (no licence declared).",
   },
-  // src: backend/utilities/dashboard/scan_list.py:1906-1910, backend/utilities/dashboard/scan_list.py:1960-1963 — assets with a declared license and a model card / total
+  // src: backend/utilities/compliance/aibom_applicability.py:139-151 — readiness, the PDF's "AI BOM regulatory checks" basis
   "aibom.kpi.governance": {
-    what: "Share of AI asset detections that have both a declared license and a model card: the documentation an AI governance review asks for.",
-    why: "Regulations such as the EU AI Act expect licenses and model documentation.",
-    example: "10 assets, 4 with license and model card: 40%.",
+    what: "The AI BOM regulatory checks (CERT-In AIBOM, RBI FREE-AI, NIST AI RMF, EU AI Act Annex IV and the others that bind your team) that pass, out of those the BOM could decide: pass / (pass + fail). Requirements that need process evidence are not counted. The PDF prints the same number.",
+    why: "Shows how much of the AI governance evidence the regulators ask for your BOM already holds.",
+    example: "3 pass and 27 fail across the frameworks: 10%. Green only when no check fails.",
   },
   // src: backend/utilities/dashboard/scan_list.py:1956, backend/utilities/pdf/aibom_posture.py:195 — posture over the latest scan per target
   "aibom.kpi.avg_risk": {

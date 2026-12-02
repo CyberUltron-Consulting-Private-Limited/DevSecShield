@@ -579,7 +579,7 @@ def assemble_cyclonedx(
 def graph_completeness(
     root_ref: str, refs: list[str], dependencies: list[dict[str, Any]]
 ) -> tuple[str, list[dict[str, Any]]]:
-    """``(declared | partial | none, compositions)`` for a graph that holds only declared edges.
+    """``(declared | flat | partial | none, compositions)`` for a graph that holds only declared edges.
 
     ``declared``: every component is reachable from the subject. Otherwise the subject's dependency list is
     ``incomplete`` and the components without an entry of their own have ``unknown`` dependencies (CycloneDX 1.6
@@ -597,6 +597,14 @@ def graph_completeness(
     reached = sum(1 for r in refs if r in seen)
     if not refs:
         return "none", []
+    own = [d for d in dependencies if isinstance(d, dict) and str(d.get("ref") or "") not in ("", root_ref)]
+    if reached == len(refs) and len(refs) > 1 and not any(d.get("dependsOn") for d in own):
+        # flat (QA round 3, N20): every component hangs off the subject and none has relationships of its own;
+        # the transitive graph was never resolved (the backend's sbom_minimum_elements.flat_graph says the same)
+        known = {str(d.get("ref")) for d in own}  # an entry of its own, even empty: its relationships are known
+        unknown = [r for r in refs if r not in known]
+        if unknown:
+            return "flat", [{"aggregate": "unknown", "dependencies": unknown}]
     if reached == len(refs):
         return "declared", []
     state = "partial" if reached else "none"

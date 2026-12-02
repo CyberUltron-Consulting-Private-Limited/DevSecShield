@@ -29,6 +29,7 @@ from backend.utilities.dashboard.sbom_rows import (
 )
 from backend.utilities.pdf.report_context import ReportContext, details_note, join_parts
 from backend.utilities.pdf.report_branding import (
+    SBOM_UNVERIFIED_METHOD,
     report_generated,
     append_report_masthead,
     COLOR_WHITE,
@@ -52,6 +53,7 @@ from backend.utilities.pdf.report_branding import (
     severity_color,
     split_scan_payload,
     styled_data_table,
+    unverified_headline,
 )
 
 _INVENTORY_FIX_PLACEHOLDERS = {
@@ -368,7 +370,11 @@ def _append_sbom_elements_section(story: List[Any], raw: Dict[str, Any], styles:
         "publishes one; a version guessed from a range gets none."), styles["muted"]))
     facts = [f"SBOM file: serial {bom.get('serialNumber') or '—'}, SHA-256 (canonical JSON) {bom_sha256(bom)}"]
     graph = _meta_prop(bom, "dss:dependency_graph")
-    if graph and graph != "declared":
+    if graph == "flat":  # QA3 N20: every component hangs off the subject; the transitive graph was not resolved
+        facts.append("Dependency graph: flat — every component is listed as a direct dependency of the subject and "
+                     "none has relationships of its own (no lock file resolved them), so the dependency relationship "
+                     "is partial (CycloneDX compositions: unknown).")
+    elif graph and graph != "declared":
         facts.append(f"Dependency graph: {graph} — only edges the inventory tools declared are listed; the "
                      "relationships of the other components are unknown (CycloneDX compositions: incomplete).")
     db_built = _meta_prop(bom, "dss:grype_db_built")
@@ -572,8 +578,9 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         ("Packages affected", str(len(unique_packages))),
         ("Likely fixable via upgrade/update", str(fixable_count)),
         ("Risk score", "Incomplete scan (no package inventoried)" if risk is None
-         else f"{risk['score']} / 100 · grade {risk['grade']} · {risk['label']}"
-              + (" (unverified: worst case of guessed-version matches)" if risk_status == "unverified" else "")
+         # only guessed-version matches: their worst case, "Unverified · worst case F", never "Critical risk" (QA3 N5)
+         else (f"{risk['score']} / 100 · {unverified_headline(risk['grade'])} (of guessed-version matches)"
+               if risk_status == "unverified" else f"{risk['score']} / 100 · grade {risk['grade']} · {risk['label']}")
               + (f" · {risk_note}" if risk_note else "")),
         ("Report generated", report_generated(long=True)),
     ]
@@ -604,8 +611,11 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         # no package inventoried: "incomplete", never grade A; only guessed-version matches: their worst case,
         # marked unverified (risk_scale statuses)
         risk_override=(("—", "—", "Incomplete scan") if risk is None else
-                       (risk["score"], risk["grade"], f"{risk['label']} (unverified)") if risk_status == "unverified"
-                       else None),
+                       (risk["score"], risk["grade"], unverified_headline(risk["grade"]))
+                       if risk_status == "unverified" else None),
+        # amber, not the red of a confirmed Critical, and the method says what "unverified" means (QA3 N5)
+        risk_unverified=risk_status == "unverified",
+        method_note=SBOM_UNVERIFIED_METHOD if unverified else None,
       )
 
     catalog_part: List[Any] = []

@@ -119,6 +119,9 @@ export function postureScore(item: MaybePosture): number | null {
 /** The score a tile is toned by (riskTone): null, so grey, when its grade is withheld ("0 · —", a partial scan) or
  * nothing was assessed; a withheld score is no band (review 6127363316 of #516, m4). */
 export function toneScore(item: MaybePosture): number | null {
+  // a score that is only the worst case of unverified findings is no confirmed band: grey, never the red of a
+  // confirmed Critical (pre-staging QA round 3, N5)
+  if (item?.risk_posture_status === "unverified") return null;
   const p = postureOf(item);
   return p && p.band !== "withheld" ? p.score : null;
 }
@@ -186,7 +189,9 @@ export function riskCellText(item: MaybePosture): string {
   const status = postureStatus(item);
   if (status === "not_assessed") return NOT_ASSESSED_TEXT;
   if (status === "incomplete") return "incomplete";
-  if (status === "unverified") return `${riskScoreText(postureOf(item))} (unverified)`;
+  // only unverified findings: their worst case, never shown as a confirmed "100 · F" (pre-staging QA round 3, N5);
+  // the number stays in the hint, the PDF and the sort (Rule P)
+  if (status === "unverified") return unverifiedText(postureOf(item));
   return riskScoreText(postureOf(item));
 }
 
@@ -197,8 +202,12 @@ export function riskCellHint(item: MaybePosture): string | null {
   if (status === "incomplete") return "Scan incomplete: not enough to score";
   const note = riskCellNote(item);
   if (status === "unverified") {
-    const what = item?.risk_unverified?.kind === "unconfirmed_setting" ? "unconfirmed settings" : "guessed-version matches";
-    return `worst case of ${what} · ${riskScoreHint(postureOf(item))}`;
+    const u = item?.risk_unverified;
+    const [one, many] = UNVERIFIED_WORDS[u?.kind ?? ""] ?? UNVERIFIED_WORDS[""];
+    const n = u?.count;
+    const what = typeof n === "number" && n > 0 ? `${n} ${n === 1 ? one : many}` : many;
+    const p = postureOf(item);
+    return `${p ? `${p.score} of 100 · ` : ""}worst case of ${what}`;
   }
   const hint = riskScoreHint(postureOf(item));
   return note && hint ? `${hint} · ${note}` : hint ?? note;
@@ -226,6 +235,12 @@ export function riskScopeNames(item: MaybePosture): string | null {
 export function notAssessedReason(item: MaybePosture): string {
   const said = typeof item?.risk_not_assessed_reason === "string" ? item.risk_not_assessed_reason.trim() : "";
   return said ? said.replace(/\.$/, "") : NOT_ASSESSED_HINT;
+}
+
+/** "Unverified · worst case F": a score that is only the worst case of unverified findings (an SBOM's guessed-version
+ * matches, a CBOM's unconfirmed settings), the words the PDF prints (backend report_branding.unverified_headline). */
+export function unverifiedText(p: RiskPosture | null): string {
+  return p ? `Unverified · worst case ${p.grade}` : "—";
 }
 
 /** "56 · D" for a table cell or a tile; "—" without a score. */
