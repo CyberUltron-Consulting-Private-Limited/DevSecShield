@@ -344,3 +344,111 @@ def test_a_long_non_latin_description_is_set_as_consecutive_paragraphs_in_order(
     joined = " ".join(" ".join("".join(f.text for f in p.frags).split()) for p in paras)
     assert joined == text  # nothing lost, nothing reordered
     assert paras[0].style.spaceAfter == 0 and paras[1].style.spaceBefore == 0
+
+
+def _bad_joins(texts: list[str]) -> list[tuple[str, str]]:
+    """Adjacent pieces whose boundary splits what is drawn as one: a piece starting with a mark or a joiner, or ending
+    after a virama (Devanagari ्, Bengali ্, Tamil ், ...) or a joiner."""
+    import unicodedata
+
+    bad = []
+    for a, b in zip(texts, texts[1:]):
+        if (b and (unicodedata.category(b[0])[0] == "M" or b[0] in "‌‍")) or (
+                a and (unicodedata.combining(a[-1]) == 9 or a[-1] in "‌‍")):
+            bad.append((a[-4:], b[:4]))
+    return bad
+
+
+@pytest.mark.parametrize("case, text", [
+    ("devanagari", "क्षेत्रीय" * 600),  # 5,400 code points, no space: the cut at 2,000 fell between क् and षे
+    ("bengali-zwj", "র‍্যাবক্ষমতা" * 500),  # explicit ZWJ (র‍্য): the cut fell right after the joiner
+    ("tamil", "கடவுச்சொல்" * 500),  # pulli (்) at every 5th code point
+    ("tamil-ksha", "க்ஷேத்திரம்" * 500),
+])
+def test_a_long_run_without_spaces_is_cut_between_syllables(case, text):
+    """Review 6153300419 n1: with no space or sentence end in the window, ``text_paragraphs`` cut at code point 2,000
+    wherever it fell, which split a conjunct over two paragraphs (क् at one line end, a bare षे starting the next)."""
+    from backend.utilities.pdf.report_branding import LONG_TEXT_CHUNK, get_report_styles, text_paragraphs
+
+    paras = text_paragraphs(text, get_report_styles()["body"])
+    texts = ["".join(f.text for f in p.frags) if p.frags else p.text for p in paras]
+    assert len(paras) >= 3 and all(len(t) <= LONG_TEXT_CHUNK for t in texts), case
+    assert "".join(texts) == text  # nothing lost, nothing reordered
+    assert _bad_joins(texts) == [], case
+
+
+def test_a_long_description_is_cut_after_a_clause_before_a_bare_space():
+    """Review 6153300419 n3: with no sentence end in the window, a chunk ends after a comma or semicolon near the limit
+    (one bare word left on the chunk's last line read as a stray line); a bare space only when there is none."""
+    from backend.utilities.pdf.report_branding import LONG_TEXT_CHUNK, get_report_styles, text_paragraphs
+
+    style = get_report_styles()["body"]
+    clause = "कुंजी बदलें, प्रमाणपत्र जाँचें; பதிவு சேமிப்பு "  # commas and semicolons, no sentence end
+    paras = text_paragraphs(clause * 300, style)
+    texts = ["".join(f.text for f in p.frags) for p in paras]
+    assert all(t.endswith((",", ";")) for t in texts[:-1]), [t[-12:] for t in texts]
+    assert all(LONG_TEXT_CHUNK - 200 <= len(t) <= LONG_TEXT_CHUNK for t in texts[:-1])
+    words = " ".join(f"கடவுச்சொல்{i:05d}" for i in range(600))  # no punctuation at all: a space, as before
+    texts = ["".join(f.text for f in p.frags) for p in text_paragraphs(words, style)]
+    assert " ".join(texts) == words and all(LONG_TEXT_CHUNK - 200 <= len(t) <= LONG_TEXT_CHUNK for t in texts[:-1])
+
+
+CERT_CN = "भुगतान-सेवा.बैंक.भारत"
+CERT_ISSUER = "भारतीय स्टेट बैंक प्रमाणन"
+CERT_TAMIL = "கடவுச்சொல்-சேவை.வங்கி"
+CERT_CHINESE = "支付服务.银行.中国"
+CERT_FILE = "प्रमाणपत्र.pem"
+CERT_PATH = "certs/क्षेत्रीय/கடவு/证书.pem"
+CERT_MARKUP = "<i>வங்கி</i>"
+
+
+def _cert_register(tmp_path, certs, name):
+    import test_cbom_deliverable_cert_register as reg
+
+    from backend.utilities.pdf.cbom_cert_register_pdf import build_pdf
+
+    out = tmp_path / f"{name}.pdf"
+    out.write_bytes(build_pdf(reg.view_with(*certs, team_name=DELIVERABLE_TEAM)))
+    return out
+
+
+@needs_shaping
+def test_the_certificate_register_prints_indian_and_chinese_certificate_names(tmp_path):
+    """Review 6153300419 n2: the certificate register drew its cells straight on the canvas in Helvetica, so a Hindi
+    certificate name printed as "??????-????.????.???" while the same PDF printed the team name in Hindi. Cells with
+    such text are now set as Paragraphs (the report's Noto faces, shaped); the Latin cells are unchanged."""
+    import test_cbom_deliverable_cert_register as reg
+
+    certs = [
+        reg.cert_agg(1, subject_cn=CERT_CN, issuer_cn=CERT_ISSUER, name=CERT_FILE, file_names=(CERT_FILE,),
+                     locations=(("example.test/org/app (main)", CERT_PATH),), signed_by=()),
+        reg.cert_agg(2, subject_cn=CERT_TAMIL, issuer_cn=CERT_CHINESE, finding_codes=("WEAK_CERTIFICATE_KEY",)),
+        reg.cert_agg(3, subject_cn=CERT_CHINESE, issuer_cn=CERT_MARKUP),  # markup stays literal
+        reg.cert_agg(4),
+    ]
+    out = _cert_register(tmp_path, certs, "d8-indic")
+    flat = "".join(pdftotext(out).split())
+    for value in (CERT_CN, CERT_ISSUER, CERT_TAMIL, CERT_CHINESE, CERT_FILE, CERT_PATH, CERT_MARKUP,
+                  "svc-4.corp.example.com", "".join(DELIVERABLE_TEAM.split())):
+        assert "".join(value.split()) in flat, value
+    assert "??" not in flat
+    assert _private_use(flat) == []
+    data = out.read_bytes()
+    assert b"NotoSansDevanagari" in data and b"NotoSansTamil" in data and b"NotoSansSC" in data
+
+
+@needs_shaping
+def test_a_certificate_cell_in_an_indian_script_keeps_its_line_cap_and_cuts_at_a_syllable():
+    """A Paragraph cell keeps the register's line cap (``max_lines``): text that needs more lines is cut between two
+    syllables and ends in an ellipsis, as the Helvetica cells are; a Latin cell is still drawn text, not a Paragraph."""
+    from backend.utilities.pdf import cbom_cert_register_pdf as register
+
+    lines = register._lines("क्षेत्रीय-प्रमाणपत्र." * 8, 40.0, max_lines=3, limit=120)
+    assert len(lines) == 1 and lines[0].para is not None
+    para = lines[0].para
+    shown = lines[0].text
+    assert shown.endswith("…") and len(para.blPara.lines) <= 3
+    assert _bad_joins([shown[:-1], ("क्षेत्रीय-प्रमाणपत्र." * 8)[len(shown) - 1:]]) == []
+    assert lines[0].height == pytest.approx(para.height) and para.height > 3 * 8.6  # the taller Devanagari leading
+    latin = register._lines("svc-1.corp.example.com", 40.0)
+    assert all(line.para is None for line in latin)
