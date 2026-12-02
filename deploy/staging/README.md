@@ -340,6 +340,22 @@ that start `cbom sources cbom remediation group backfill`:
       print(RB.backfill_all(conn, teams=[<team id>]))"
   ```
 
+## CBOM grade model and fix-class rules changed (PR #528)
+
+A deploy that changes `backend/utilities/cbom_sources/posture.py`, `qgrade.py` or the classifier moves
+`qgrade.GRADE_MODEL_VERSION`; one that changes `agility.py` moves `agility.version()`. PR #528 moves both. One-time
+costs after the deploy, all in the background:
+
+* **Risk register re-grade:** the scheduler re-grades every register row in 2000-row commits (`regrade_due`, one batch
+  per team per 30 s tick). Bench: 50k assets on PostgreSQL 16 took about 12.5 min wall (27.9 s of database time). Until
+  it finishes, the Quantum risk tab says how many rows are still pending; totals stay readable.
+* **Fix-class re-judge:** the scheduler's `agility_heal` step re-judges every team whose stored fix classes are older
+  (bench: 14.6 s for 50k assets, one transaction per team). A request that comes first does the same in that request.
+* **Older runs:** their stored grades become "graded at view" (the grade filter is hidden on them), and drift against
+  them says the grade rules differ. Nothing to do; new runs are graded at ingest again.
+
+Watch the scheduler log for `agility heal FAILED` and `risk register re-grade FAILED`; both retry on the next tick.
+
 ## Rollback
 
 ```sh

@@ -625,7 +625,8 @@ def _compute(session: Session, run: CbomCollectionRun, team_id: int, risk_model:
 
     fold = RI.run_fold(session, team_id, int(run.id or 0))  # one row per resource, as the posture and the list
     query = (select(CbomCollectedAsset)
-             .where(CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run.id, RI.kept_clause(fold))
+             .where(CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run.id,
+                    RI.counted_clause(fold, RI.history_jobs(session, team_id, [int(run.id or 0)])[int(run.id or 0)]))
              .order_by(CbomCollectedAsset.id)  # type: ignore[arg-type]
              .execution_options(yield_per=YIELD_PER))
     for row in session.exec(query):
@@ -872,7 +873,12 @@ def _inputs(session: Session, team_id: int, run: CbomCollectionRun, judged_on: s
             risk_model: dict[str, Any] | None) -> tuple[tuple[Any, ...], str, int]:
     count, newest = session.exec(select(func.count(), func.max(CbomCollectedAsset.id)).where(
         CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run.id)).one()
-    key = (int(run.id or 0), iso_z(run.last_updated), judged_on, kb_version)
+    # the jobs of sources deleted since (their rows leave every figure, QA3 Q1-01): a delete is a new key (review
+    # 6151400288 m4: the run's ``last_updated`` is not moved for it)
+    from backend.utilities.cbom_sources import resource_identity as RI
+
+    history = RI.history_jobs(session, team_id, [int(run.id or 0)])[int(run.id or 0)]
+    key = (int(run.id or 0), iso_z(run.last_updated), judged_on, kb_version, history)
     # the team risk model feeds posture's quantum risk grades (CB-19 q_grade in top_risks), so it is an input
     material = {"key": list(key), "assets": int(count or 0), "newest": int(newest or 0), "status": run.status,
                 "risk_model": {k: (risk_model or {}).get(k) for k in sorted(risk_model or {})}}

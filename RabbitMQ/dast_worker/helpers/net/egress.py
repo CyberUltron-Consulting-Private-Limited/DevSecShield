@@ -55,6 +55,7 @@ AUTH_LOGIN_CDN_HOSTS: frozenset[str] = frozenset({
     "api-gateway.consent.in",
     "www.gstatic.com",
     "fonts.gstatic.com",
+    "fonts.googleapis.com",
     "www.googletagmanager.com",
     "firebase.googleapis.com",
     "firebaseinstallations.googleapis.com",
@@ -92,17 +93,27 @@ class ScanEgress:
         if not self.pinned:
             raise DastSsrfError("The scan has no URL to connect to")
         self._addresses = frozenset(str(normalise(ipaddress.ip_address(a))) for v in self.pinned.values() for a in v)
+        self._extra_hosts: set[str] = set()
+        self.phase: str = ""
         self._lock = threading.Lock()
         self.refusals: list[dict] = []
         self.refusal_count = 0
+
+    def set_phase(self, phase: str) -> None:
+        """Set optional scan phase label included in egress refusal logs."""
+        with self._lock:
+            self.phase = str(phase or "").strip()
 
     def allow_hosts(self, hosts: list[str] | tuple[str, ...] | frozenset[str] | set[str]) -> list[str]:
         """Best-effort pin extra public hosts (auth-phase CMP/CDN). Soft-skips resolve/SSRF failures."""
         added: list[str] = []
         for raw in hosts:
             key = _host_key(str(raw or ""))
-            if not key or key in self.pinned:
+            if not key:
                 continue
+            with self._lock:
+                if key in self.pinned:
+                    continue
             try:
                 addrs = tuple(checked_addresses(key, self.rules, self._resolve))
             except Exception as exc:
@@ -112,19 +123,43 @@ class ScanEgress:
                 )
                 continue
             with self._lock:
+                if key in self.pinned:
+                    continue
                 self.pinned[key] = addrs
+                self._extra_hosts.add(key)
                 self._addresses = frozenset(self._addresses | {str(normalise(ipaddress.ip_address(a))) for a in addrs})
             added.append(key)
         return added
+
+    def unpin_hosts(self, hosts: list[str] | tuple[str, ...] | frozenset[str] | set[str]) -> list[str]:
+        """Remove ONLY hosts previously added via allow_hosts(); initial scan-scope hosts are never removed."""
+        removed: list[str] = []
+        with self._lock:
+            for raw in hosts:
+                key = _host_key(str(raw or ""))
+                if not key or key not in self._extra_hosts:
+                    continue
+                self._extra_hosts.discard(key)
+                self.pinned.pop(key, None)
+                removed.append(key)
+            if removed:
+                self._addresses = frozenset(
+                    str(normalise(ipaddress.ip_address(a)))
+                    for v in self.pinned.values()
+                    for a in v
+                )
+        return removed
 
     # ------------------------------------------------------------------ policy
     def addresses_for(self, host: str) -> tuple[str, ...]:
         """The checked addresses a connection to ``host`` may use. Raises EgressRefused."""
         key = _host_key(host)
-        if key in self.pinned:
-            return self.pinned[key]
+        with self._lock:
+            if key in self.pinned:
+                return self.pinned[key]
+            addrs_snapshot = self._addresses
         literal = literal_address(key)
-        if literal is not None and str(normalise(literal)) in self._addresses:
+        if literal is not None and str(normalise(literal)) in addrs_snapshot:
             return (str(literal),)
         reason = ("is not a checked address of this scan's hosts" if literal is not None
                   else "is not in this scan's scope")
@@ -133,11 +168,15 @@ class ScanEgress:
 
     def _record(self, destination: str, reason: str) -> None:
         with self._lock:
+            phase = self.phase
             self.refusal_count += 1
-            entry = {"destination": destination[:200], "reason": reason}
+            entry: dict[str, str] = {"destination": destination[:200], "reason": reason}
+            if phase:
+                entry["phase"] = phase
             if len(self.refusals) < _MAX_RECORDED_REFUSALS and entry not in self.refusals:
                 self.refusals.append(entry)
-        console.print(f"DAST egress refused: {destination[:200]} ({reason})", style="bold red")
+        phase_suffix = f" [phase={phase}]" if phase else ""
+        console.print(f"DAST egress refused: {destination[:200]} ({reason}){phase_suffix}", style="bold red")
 
     def connect(self, host: str, port: int, timeout: float | None = None) -> socket.socket:
         """A TCP connection to ``host``:``port`` at one of its checked addresses (never re-resolved)."""

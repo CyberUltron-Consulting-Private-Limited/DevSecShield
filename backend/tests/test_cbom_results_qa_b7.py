@@ -72,12 +72,11 @@ def test_deleted_source_keeps_its_snapshot_name_on_top_risks_and_detail(api, wor
     listed = G.items(api, w["run"])
     assert {it["source_name"] for it in listed.values()} == {"dmz-web"}, "the findings table: job snapshot name"
     after = G.posture(api, w["run"])
-    assert [r["source_name"] for r in after["top_risks"]] == [r["source_name"] for r in before["top_risks"]]
-    # Rule P: only the name was read differently; every posture number is the same
-    for key in ("assets", "pqc_classes", "pqc_class_bases", "pqc_readiness_pct", "hndl_assets", "impacts",
-                "exposure", "q_grades", "q0_counts"):
-        assert after[key] == before[key], key
-    assert [(r["id"], r["score"]) for r in after["top_risks"]] == [(r["id"], r["score"]) for r in before["top_risks"]]
+    # pre-staging QA 3 Q1-01 (this contract changed): what only a since-deleted source read is the run's history: the
+    # list still shows it, badged, with the job's snapshot name, but no figure counts it (it graded run #1 100 F)
+    assert after["top_risks"] == [] and after["asset_rows"] == 0 and sum(after["impacts"].values()) == 0
+    assert after["deleted_sources"] == [{"name": "dmz-web", "assets": before["asset_rows"]}]
+    assert all(it["source_deleted"] for it in listed.values())
     for aid in listed:
         assert G.detail(api, aid)["source_name"] == "dmz-web", aid
 

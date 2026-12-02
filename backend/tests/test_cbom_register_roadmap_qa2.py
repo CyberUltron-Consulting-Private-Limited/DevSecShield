@@ -390,8 +390,10 @@ def test_b1_every_bucket_is_counted_on_the_realistic_team(tmp_path):
     # #497 on dev: the roll-up counts none of the deleted source's occurrences, so the collection is outside every
     # total (m4: the sentence says so only then); the register leaves its keys out and says how many
     assert pop.removed_counted == 0
-    assert r["present_removed"] == 3  # the deleted source's keys the register holds until a run settles them
+    # pre-staging QA 3 Q1-01: the deleted source's keys leave the register's total at once (no run has to settle them)
+    assert (r["present_removed"], r["removed_from_scope"]) == (0, 3)
     text = " ".join(RECON.lines(pop))
+    assert "Not counted: 3 assets only deleted sources read (removed from scope, D12 section G)." in text
     assert "Removed from scope: 1 collection of deleted sources with 3 assets, outside every total." in text
     assert "1 observation of a certificate the same source read at another place" in text
     assert "2 observations of an asset another source also read" in text
@@ -411,7 +413,7 @@ def test_b1_the_dashboard_and_the_documents_print_the_same_block(tmp_path, monke
             list(s.exec(select(Scan).where(Scan.team_id == 1)).all()), load_sources_result(s, 1, now), team_id=1,
             register_summary=REG.summary(s, 1, now.replace(tzinfo=None)), now=now)
     dash = {s["key"]: s["text"].split(". ", 1)[1] for s in board["population"]["steps"]}
-    assert set(dash) == set(doc) | {"dashboard_card"}  # M2: the quantum-vulnerable step is there too
+    assert set(dash) == set(doc) | {"dashboard_card", "strength_chart"}  # M2; QA3 N8: the strength chart step
     for key, text in doc.items():
         assert dash[key] == text, key
     card = board["card_data"]  # M1: the cards are the view's headline
@@ -1156,7 +1158,10 @@ def test_confirm_m1_a_certificate_a_live_source_still_reads_is_not_counted_twice
     now = dt.datetime(2026, 11, 20, 9, tzinfo=UTC)
     with Session(w.engine) as s:
         summary = REG.summary(s, 1, now.replace(tzinfo=None))
-    assert summary["present_removed_sources"] == 1, summary["present_removed_sources"]  # the vault's key only
+    # pre-staging QA 3 Q1-01: the vault's key (only the deleted vault read it) is removed from scope at once; the
+    # certificate the live source still reads stays a counted asset
+    assert summary["present_removed_sources"] == 0, summary["present_removed_sources"]
+    assert summary["removed_from_scope"]["total"] == 1, summary["removed_from_scope"]
     view = _view(w, now)
     for slug in ("scope-baseline-register", "quantum-risk-register", "board-executive-report"):
         assert "Unexplained" not in _text(slug, view), slug

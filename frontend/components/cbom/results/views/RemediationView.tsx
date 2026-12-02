@@ -15,7 +15,7 @@ export function RemediationView({ ctx }: { ctx: RunViewCtx }) {
     <div className="space-y-6 min-w-0">
       <RunWavesSection byWave={run.waves.data?.by_wave} labels={run.waves.data?.labels} rules={run.waves.data?.rules} loading={run.waves.loading}
                        deferred={!run.waves.wanted && run.active} selected={run.selection.size}
-                       items={run.waves.data?.items} onOpenAsset={(id) => run.openAsset(id)} />
+                       items={run.waves.data?.items} onOpenAsset={(id) => run.openAsset(id)} deletedSource={run.waves.data?.deleted_source} />
       {run.run && <RunChangesSection teamId={run.teamId} run={run.run} canCompare={run.canCompare} onCompare={() => run.setCompareOpen(true)} />}
       <RunFindingsTableMount run={run} onOpenDetails={ctx.openFromTable} />
     </div>

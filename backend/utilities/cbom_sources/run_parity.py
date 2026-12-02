@@ -266,7 +266,8 @@ def _gather(session: Session, run: CbomCollectionRun, team_id: int, now: _dt.dat
     # one graph node / compliance component per resource, as the run's assets API (review 6039899144 B1)
     fold = RI.run_fold(session, team_id, int(run.id or 0))
     query = (select(CbomCollectedAsset)
-             .where(CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run.id, RI.kept_clause(fold))
+             .where(CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run.id,
+                    RI.counted_clause(fold, RI.history_jobs(session, team_id, [int(run.id or 0)])[int(run.id or 0)]))
              .order_by(CbomCollectedAsset.id)  # type: ignore[arg-type]
              .execution_options(yield_per=RR.YIELD_PER))
     for row in session.exec(query):

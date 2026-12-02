@@ -16,12 +16,15 @@ from helpers.agent.base_vuln import parse_vuln_list
 from helpers.agent.scan_config import ScanRuntime
 from helpers.agent.session_auth import (
     CapturedSession,
+    DastAuthError,
     discover_authenticated_urls,
     establish_session,
 )
 from helpers.agent.utils import fetch_authenticated_page, get_auth_login_template
 from helpers.checks.nuclei.run_nuclei import reap_orphan_browsers, set_nuclei_concurrency
-from helpers.net.egress import EgressProxy, ScanEgress
+from helpers.net.address_rule import DastSsrfError
+from helpers.net.egress import AUTH_LOGIN_CDN_HOSTS, EgressProxy, ScanEgress
+import urllib.request
 console = Console(markup=False)
 
 # Checks whose failure is recorded per URL. A check that could not run is not "no findings": when one of them failed
@@ -48,6 +51,8 @@ class DASTAgent():
         self,
         dast_context: StartDASTScanData,
         state_update_writer: StateUpdateWriter | None = None,
+        task_id: str | None = None,
+        is_cancelled = None,
         ):
 
 
@@ -58,6 +63,10 @@ class DASTAgent():
         self.include_url_patterns = dast_context.include_url_patterns
         self.exclude_url_patterns = dast_context.exclude_url_patterns
         self.auth_requirements : AuthRequirements = dast_context.auth
+        self.scan_id: int | None = getattr(dast_context, "scan_id", None)
+        self.team_id: int | None = getattr(dast_context, "team_id", None)
+        self.task_id: str | None = task_id
+        self.is_cancelled = is_cancelled
         self.runtime = ScanRuntime.from_speed(dast_context.scan_speed)
         self.interval_between_requests = self.runtime.interval_between_requests
         set_nuclei_concurrency(self.runtime.nuclei_concurrency)
@@ -287,7 +296,8 @@ class DASTAgent():
             with self._egress_scope():
                 return self._run()
         except Exception as e:
-            console.print(f"Error in running DAST agent: {e}",style="dim red")
+            safe_e = self.captured_session.scrub_auth_error(str(e)) if self.captured_session else str(e)
+            console.print(f"Error in running DAST agent: {type(e).__name__}: {safe_e[:240]}", style="dim red")
             raise e
         finally:
             reap_orphan_browsers()
@@ -329,13 +339,28 @@ class DASTAgent():
         if auth_type in ("session", "otp_form"):
             if self.state_update_writer:
                 self.state_update_writer.write_progress_percentage(5)
-            self.captured_session = establish_session(
-                self.url,
-                self.auth_requirements,
-                egress=self.egress,
-                egress_proxy=self.egress_proxy,
-                timeout_seconds=min(int(self.runtime.nuclei_timeout_seconds), 60),
-            )
+            if self.egress:
+                self.egress.set_phase("auth")
+            try:
+                self.captured_session = establish_session(
+                    self.url,
+                    self.auth_requirements,
+                    egress=self.egress,
+                    egress_proxy=self.egress_proxy,
+                    timeout_seconds=min(int(self.runtime.nuclei_timeout_seconds), 60),
+                    state_update_writer=self.state_update_writer,
+                    scan_id=self.scan_id,
+                    team_id=self.team_id,
+                    task_id=self.task_id,
+                    is_cancelled=self.is_cancelled,
+                )
+            except DastAuthError as auth_err:
+                refused = [r["destination"] for r in (self.egress.refusals[:5] if self.egress else [])]
+                if refused and "blocked egress hosts" not in str(auth_err):
+                    raise DastAuthError(
+                        f"{auth_err} (blocked egress hosts: {', '.join(refused)})"
+                    ) from None
+                raise
 
         # STEP [ 1 ] : ----------------------- Run Crawler ----------------------------------------
         if self.state_update_writer:
@@ -343,6 +368,8 @@ class DASTAgent():
 
         seed_urls: list[str] = []
         if self.captured_session is not None and self.egress_proxy:
+            if self.egress:
+                self.egress.set_phase("discover")
             seed_urls = discover_authenticated_urls(
                 self.url,
                 self.captured_session,
@@ -350,6 +377,17 @@ class DASTAgent():
                 max_urls=min(self.max_urls, 50),
                 timeout_seconds=min(int(self.runtime.nuclei_timeout_seconds), 30),
             )
+
+        # SECURITY: Unpin third-party auth CDN hosts BEFORE Nuclei runs so Nuclei's non-origin-scoped
+        # setheader (Cookie/Authorization) can never leak session credentials to third-party CDNs.
+        if (
+            self.egress is not None
+            and self.captured_session is not None
+            and (self.captured_session.cookie_header or self.captured_session.extra_headers)
+        ):
+            self.egress.unpin_hosts(AUTH_LOGIN_CDN_HOSTS)
+        if self.egress:
+            self.egress.set_phase("scan")
 
         crawler = Crawler(
             url=self.url,
@@ -418,18 +456,42 @@ class DASTAgent():
 
 
     def estimate_credits(self):
-        """Estimate must mirror `_run` auth+crawl seeding so OTP/session quotes match the real scan.
+        """Estimate credits without burning single-use OTPs or swallowing auth/SSRF errors.
 
-        Manual DAST estimate/start share a non-secret ``input_digest``; under-quoting an
-        unauthenticated URL set while the scan discovers authenticated URLs over-charges
-        relative to the estimate (or under-quotes capacity).
+        - ``session``: verifies the reusable session live and discovers authenticated URLs.
+        - ``otp_form`` (static / totp / interactive): validates egress SSRF + reachability
+          without triggering Send OTP or burning an OTP code during estimation, and prices
+          deterministically from ``max_urls`` so login-walled apps are not under-quoted.
+        - ``DastAuthError`` and ``DastSsrfError`` are re-raised so the backend returns HTTP 400
+          with the scrubbed reason instead of an opaque 500.
         """
         try:
             with self._egress_scope():
                 auth_type = getattr(self.auth_requirements, "auth_type", None) or "password"
+                if auth_type == "otp_form":
+                    # Probe target/login reachability through pinned ScanEgress without burning OTPs.
+                    probe_url = (getattr(self.auth_requirements, "login_url", None) or self.url).strip()
+                    req = urllib.request.Request(
+                        probe_url,
+                        headers={"User-Agent": "Mozilla/5.0 (compatible; DevSecShield-DAST/1.0)"},
+                        method="GET",
+                    )
+                    try:
+                        with self.egress.urlopen(req, timeout=min(int(self.runtime.http_timeout_seconds), 15)) as resp:
+                            resp.read(1024)
+                    except urllib.error.HTTPError:
+                        # Any HTTP response proves the host is reachable; auth happens on /start.
+                        pass
+                    except Exception as exc:
+                        raise DastAuthError(
+                            f"Target login URL could not be reached during estimation: {type(exc).__name__}"
+                        ) from None
+                    return round(max(1, int(self.max_urls)) * 0.08, 2)
+
                 extra_headers = None
                 seed_urls: list[str] = []
-                if auth_type in ("session", "otp_form"):
+                if auth_type == "session":
+                    self.egress.set_phase("estimate_auth")
                     self.captured_session = establish_session(
                         self.url,
                         self.auth_requirements,
@@ -469,6 +531,9 @@ class DASTAgent():
             total_credits = len(self.urls) * 0.08 # 0.08 credits per url
             return total_credits
     
+        except (DastAuthError, DastSsrfError):
+            raise
         except Exception as e:
-            console.print(f"Error in estimating credits: {e}",style="dim red")
+            safe_e = self.captured_session.scrub_auth_error(str(e)) if self.captured_session else str(e)
+            console.print(f"Error in estimating credits: {type(e).__name__}: {safe_e[:240]}", style="dim red")
             return -1 

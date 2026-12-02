@@ -29,9 +29,11 @@ FAMILY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
                         "x448", "curve25519", "brainpool")),
     ("Diffie-Hellman", ("dh", "dhe", "ffdhe", "modp", "diffie")),
     ("DSA", ("dsa", "dss")),
-    ("AES", ("aes",)),
+    # a Kerberos encryption type names the cipher before its MAC ("AES256-CTS-HMAC-SHA1-96": AES, not SHA-1;
+    # pre-staging QA 3 N12), so the keyed spellings are words of their own
+    ("AES", ("aes", "aes128", "aes192", "aes256")),
     ("ChaCha20", ("chacha", "chacha20")),
-    ("DES / 3DES", ("des", "3des", "tripledes", "desede", "cbc3")),
+    ("DES / 3DES", ("des", "3des", "des3", "tripledes", "desede", "cbc3")),
     ("RC4", ("rc4", "arcfour")),
     ("Blowfish", ("blowfish", "bf")),
     ("MD5", ("md5",)),
@@ -133,7 +135,7 @@ def _rows(session: Session, team_id: int, run_id: int, *, by: str, metric: str):
 
     rows = session.exec(select(CbomCollectedAsset).where(  # one row per resource, as the run list (Q3-01)
         CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run_id,
-        RI.kept_clause(RI.run_fold(session, team_id, run_id)))
+        RI.run_counted(session, team_id, run_id))  # QA3 Q1-01: a deleted source's rows are history
         .order_by(CbomCollectedAsset.id)).all()
     elsewhere = JudgedElsewhere(rows)
     grading = None

@@ -2478,7 +2478,8 @@ export interface RunListRow {
   risk_unverified?: RiskUnverified | null
   /** why the status is "not_assessed" (nothing to judge: the Board Report's rule, #505) */
   risk_not_assessed_reason?: string | null
-  sources: { id: number; name: string; kind: string }[]
+  /** ``deleted``: the source was deleted since; its rows are counted in no figure of the run (pre-staging QA 3 Q101) */
+  sources: { id: number | null; name: string; kind: string; deleted?: boolean }[]
   repo_url: null
   branch: null
   /** credits charged for the run */
@@ -3666,6 +3667,15 @@ export interface DASTSingleScanDashboard {
 }
 
 /** Response from GET /{team_id}/dast/scan/{scan_id} (get_scan) */
+export interface DastOtpChallenge {
+    challenge_id: string
+    status: "waiting" | "submitted" | "consumed" | "verified" | "expired" | "failed" | "superseded"
+    prompt_hint?: string
+    expires_at?: string
+    attempt?: number
+    max_attempts?: number
+}
+
 export interface DASTScanResponse {
     title: string
     scan_metadata: Record<string, unknown> | null
@@ -3674,7 +3684,7 @@ export interface DASTScanResponse {
     dashboard: DASTSingleScanDashboard | null
     messages: unknown[]
     integration_settings: Record<string, unknown> | null
-    info: { current?: number } | null
+    info: { current?: number; error?: string; otp_challenge?: DastOtpChallenge } | null
     data: unknown
 }
 
@@ -3807,7 +3817,7 @@ const getDASTConversationMessages = async ({queryKey}: {queryKey: ['dast-convers
 }
 
 export type DastAuthType = "password" | "session" | "otp_form"
-export type DastOtpSource = "static" | "totp"
+export type DastOtpSource = "static" | "totp" | "interactive"
 
 /** Auth fields for DAST (matches backend AuthRequirements). Required fields depend on auth_type (default: "password"). */
 export interface AuthRequirements {
@@ -4006,6 +4016,19 @@ const deleteDASTProfile = async (team_id: number, profile_id: number) => {
     }
 }
 
+const submitDASTScanOtp = async (
+    team_id: number,
+    scan_id: number,
+    challenge_id: string,
+    otp_code: string
+): Promise<{ status: string; challenge_id: string }> => {
+    const response = await api.post(`/${team_id}/dast/scan/${scan_id}/otp`, {
+        challenge_id,
+        otp_code,
+    })
+    return response.data as { status: string; challenge_id: string }
+}
+
 const runDASTProfile = async (team_id: number, profile_id: number) => {
     try {
         const response = await api.post(`/${team_id}/dast/profiles/${profile_id}/run`)
@@ -4020,6 +4043,7 @@ const runDASTProfile = async (team_id: number, profile_id: number) => {
 export { 
     getDASTScans,
     getDASTScan,
+    submitDASTScanOtp,
     deleteDASTScan,
     renameDASTScan,
     createDASTScan,
@@ -4729,6 +4753,10 @@ export interface CbomReadinessExcluded {
 
 export interface CbomRunPosture {
     assets: number
+    /** the run's asset rows, coverage aside: the one count the list row and the header show (pre-staging QA 3 N10) */
+    asset_rows?: number
+    /** what since-deleted sources read in this run: listed, counted in no figure (pre-staging QA 3 Q101) */
+    deleted_sources?: { name: string; assets: number }[]
     pqc_classes: Record<CbomPqcClass, number>
     pqc_class_bases?: Record<string, number>
     pqc_class_basis_text?: Record<string, string>
@@ -5367,6 +5395,8 @@ export interface CbomRunAssetItem extends CbomAsset {
     ticket_url?: string | null
     /** Staging QA round 2 (D7 grade, item 5): a probed TLS endpoint's grade, exactly as D7 prints it (network_estate.grade_tls); null otherwise */
     tls_grade?: CbomTlsGrade | null
+    /** a row only a since-deleted source read: listed, counted in no figure (pre-staging QA 3 Q101) */
+    source_deleted?: boolean
     /** Staging QA round 2 (one resource once, item 1): the other sources of the run that read the same resource (the row is the newest read) */
     also_seen?: string[]
     /** W2b (PARITY.md S13): the code page's finding fields for a run asset */

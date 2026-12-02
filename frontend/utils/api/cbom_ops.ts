@@ -194,6 +194,8 @@ export interface CbomRemediationItem {
   suggested_wave: number | null
   wave: number | null
   wave_source: "assigned" | "suggested"
+  /** read only by a source deleted since: listed with its plan, counted in no wave (review 6151400288 M1) */
+  source_deleted?: boolean
   assignment: null | { wave: number | null; owner: string | null; target_date: string | null; status: CbomWaveStatus;
     note: string | null }
 }
@@ -201,6 +203,8 @@ export interface CbomRemediationItem {
 export interface CbomRemediation {
   items: CbomRemediationItem[]
   by_wave: Record<string, number>
+  /** assets only a since-deleted source read: outside by_wave (review 6151400288 M1) */
+  deleted_source?: number
   labels: Record<string, string>
   /** what puts an asset in each wave ("1".."4" and "none"), from the backend's suggested_wave rules (issue #271) */
   rules?: Record<string, string>

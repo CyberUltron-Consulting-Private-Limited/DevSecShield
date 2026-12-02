@@ -105,9 +105,17 @@ export function RunHeaderMeta({ teamId, run, sources }: { teamId: number; run: C
       {sources.length > 0 && (
         <span className="flex flex-wrap gap-1.5 basis-full" data-testid="run-results-sources">
           {sources.map((s) => (
-            <Badge key={`${s.id ?? "x"}-${s.name}`} variant="outline" className="border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-400 max-w-[260px] truncate">
+            <span key={`${s.id ?? "x"}-${s.name}`} className="inline-flex items-center gap-1 max-w-full">
+            <Badge variant="outline" className="border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-400 max-w-[260px] truncate">
               <Network className="h-3 w-3 mr-1" /> {s.name}
             </Badge>
+            {/* pre-staging QA 3 Q101: a source deleted since (its jobs have no source any more), outside the badge's
+                truncation so it is always read */}
+            {s.id == null && (
+              <span className="whitespace-nowrap rounded-full border border-zinc-300 px-1.5 text-[11px] font-medium text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
+                    data-testid="run-results-source-deleted">Deleted source</span>
+            )}
+            </span>
           ))}
         </span>
       )}
@@ -529,7 +537,8 @@ function WaveBoard({ byWave, labels, rules, items, onOpenAsset }: {
   return (
     <ul className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5 gap-3" data-testid="run-wave-board">
       {columns.map((c) => {
-        const inWave = (items ?? []).filter((it) => (c.wave == null ? it.wave == null : it.wave === c.wave));
+        // what only a since-deleted source read is in no wave (by_wave leaves it out; review 6151400288 M1)
+        const inWave = (items ?? []).filter((it) => !it.source_deleted && (c.wave == null ? it.wave == null : it.wave === c.wave));
         const shown = inWave.slice(0, WAVE_ITEMS_SHOWN);
         const more = Math.max(0, c.count - shown.length);
         return (
@@ -573,8 +582,16 @@ function WaveBoard({ byWave, labels, rules, items, onOpenAsset }: {
   );
 }
 
-export function RunWavesSection({ byWave, labels, rules, loading, deferred, selected, items, onOpenAsset }: {
+/** Review 6151400288 M1: the run's assets only a since-deleted source read keep their plan but are in no wave count. */
+export function deletedWavesNote(n: number | null | undefined): string | null {
+  if (!n) return null;
+  return `${pluralize(n, "asset")} read only by a source deleted since ${n === 1 ? "keeps its" : "keep their"} plan and ${n === 1 ? "is" : "are"} counted in no wave.`;
+}
+
+export function RunWavesSection({ byWave, labels, rules, loading, deferred, selected, items, onOpenAsset, deletedSource }: {
   byWave: Record<string, number> | null | undefined; labels?: Record<string, string>; loading: boolean;
+  /** assets only a since-deleted source read (the plan's ``deleted_source``): named apart, counted in no wave */
+  deletedSource?: number | null;
   /** what puts an asset in each wave (the backend's suggested_wave rules; issue #271) */
   rules?: Record<string, string>;
   /** an active run on a newer backend: the whole-run plan is not polled; each row shows its own wave */
@@ -594,6 +611,14 @@ export function RunWavesSection({ byWave, labels, rules, loading, deferred, sele
         <SectionNote>No asset of this run needs a remediation wave.</SectionNote>
       ) : (
         <WaveBoard byWave={byWave ?? {}} labels={labels} rules={rules} items={items} onOpenAsset={onOpenAsset} />
+      )}
+      {!deferred && !loading && deletedWavesNote(deletedSource) && (
+        <p className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400" data-testid="run-waves-deleted-source">
+          <span className="shrink-0 whitespace-nowrap rounded-full border border-zinc-300 px-1.5 text-[11px] font-medium text-zinc-600 dark:border-zinc-700 dark:text-zinc-300">
+            Deleted source
+          </span>
+          {deletedWavesNote(deletedSource)}
+        </p>
       )}
       <WaveLegend byWave={deferred || loading ? null : byWave} rules={rules} />
       <p className="text-xs text-zinc-500">

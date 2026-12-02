@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import urllib.parse
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -21,7 +22,7 @@ ScheduleKind = Literal[
 ]
 
 DastAuthType = Literal["password", "session", "otp_form"]
-DastOtpSource = Literal["static", "totp"]
+DastOtpSource = Literal["static", "totp", "interactive"]
 
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
 _FORBIDDEN_HEADERS = frozenset({"host", "content-length", "transfer-encoding", "connection", "cookie"})
@@ -60,7 +61,12 @@ def validate_totp_secret(secret: str | None) -> None:
     if not _has_text(secret):
         raise ValueError("TOTP secret is required when otp_source is 'totp'")
     assert secret is not None
-    cleaned = re.sub(r"[\s-]+", "", secret).upper()
+    raw_text = secret.strip()
+    if raw_text.lower().startswith("otpauth://"):
+        parsed = urllib.parse.urlparse(raw_text)
+        qs = urllib.parse.parse_qs(parsed.query)
+        raw_text = (qs.get("secret") or [""])[0]
+    cleaned = re.sub(r"[\s-]+", "", raw_text).rstrip("=").upper()
     if len(cleaned) < 8:
         raise ValueError("TOTP secret is too short (expected Base32 secret)")
     pad = "=" * ((8 - len(cleaned) % 8) % 8)
@@ -94,6 +100,7 @@ def validate_auth_fields(
     xpath_of_mpin_field: str | None,
     logged_in_indicator: str | None = None,
     require_secrets: bool,
+    allow_interactive: bool = True,
 ) -> None:
     _reject_crlf(session_cookie, "session_cookie")
     _reject_crlf(auth_header_name, "auth_header_name")
@@ -158,6 +165,12 @@ def validate_auth_fields(
         if src == "totp":
             if require_secrets or _has_text(totp_secret):
                 validate_totp_secret(totp_secret)
+        elif src == "interactive":
+            if not allow_interactive:
+                raise ValueError(
+                    "Interactive live SMS OTP is only supported for manual scans; "
+                    "use TOTP, static OTP, or Session Import for saved profiles."
+                )
         else:
             if require_secrets and not _has_text(otp_code):
                 raise ValueError("otp_code is required when otp_source is 'static'")
@@ -182,6 +195,7 @@ class DastAuthWrite(BaseModel):
     auth_header_value: str | None = Field(default=None, repr=False)
     local_storage_json: str | None = Field(default=None, repr=False)
     session_storage_json: str | None = Field(default=None, repr=False)
+    clear_session_fields: list[str] | None = None
     session_check_url: str | None = None
     logged_in_indicator: str | None = None
     # 2-step mobile/email + OTP form (with optional MPIN)
@@ -217,6 +231,7 @@ class DastAuthWrite(BaseModel):
             xpath_of_mpin_field=self.xpath_of_mpin_field,
             logged_in_indicator=self.logged_in_indicator,
             require_secrets=False,  # profile update may leave secrets blank to preserve stored ones
+            allow_interactive=False,
         )
         return self
 

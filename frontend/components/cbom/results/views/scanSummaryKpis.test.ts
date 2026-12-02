@@ -37,3 +37,21 @@ test("the summary's tiles carry the API's card_data values, each figure once", (
   // the dashboard charts no longer repeat the tiles: one "Risk score" tile label on the page
   assert.equal(html.split(">Risk score<").length - 1, 1);
 });
+
+// with #528's N9 tones: an unscored or unjudged figure is grey (zinc) on the code-scan summary too, never teal or blue
+test("unscored risk and unjudged readiness render zinc on the scan summary", async () => {
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const React = await import("react");
+  const { ScanSummaryKpis } = await import("./SummaryKpis");
+  const dashboard = {
+    ...CODE_DASHBOARD,
+    card_data: { ...CODE_DASHBOARD.card_data, risk_score: null, risk_grade: null, risk_posture_status: "not_scored",
+                 quantum_readiness_score: null },
+  } as typeof CODE_DASHBOARD;
+  const html = renderToStaticMarkup(React.createElement(ScanSummaryKpis, { dashboard }));
+  for (const key of ["avg_risk", "ready"]) {
+    const at = html.indexOf(`data-testid="code-kpi-${key}"`);
+    const tile = html.slice(at, at + 400);
+    assert.ok(/zinc/.test(tile) && !/teal|blue/.test(tile), `${key}: ${tile}`);
+  }
+});
