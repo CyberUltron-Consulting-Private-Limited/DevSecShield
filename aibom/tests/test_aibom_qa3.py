@@ -354,3 +354,59 @@ def test_m1_mention_counts_equal_the_listed_names(router: dict) -> None:
     for kind in ("catalog", "test"):
         n = sum(1 for m in listed if m["reference_type"] == kind)
         assert counts.get(f"aibom:model_mentions_{kind}", "0") == str(n)
+
+
+# --------------------------------------------------------------------------- #
+# Re-review 6154351811 of #530, M1b: a model set in deployment configuration
+# (compose, Helm values, Kubernetes env) is the deployment's model.
+# --------------------------------------------------------------------------- #
+
+_APP_READS_ENV = {
+    "src/app.py": (
+        "import os\nfrom openai import OpenAI\nc = OpenAI()\n"
+        "def f(q):\n"
+        '    return c.chat.completions.create(model=os.environ["LLM_MODEL"], '
+        "messages=[q])\n"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        # compose environment as a list
+        ("docker-compose.yml",
+         "services:\n  app:\n    environment:\n      - OPENAI_MODEL=gpt-4o\n"),
+        # compose environment as a map
+        ("compose.yaml",
+         "services:\n  app:\n    environment:\n      OPENAI_MODEL: gpt-4o\n"),
+        # Helm values read by the app (probe r8)
+        ("charts/app/values.yaml",
+         "image:\n  repository: corp/chat\nenv:\n  LLM_MODEL: gpt-4o\n"),
+        # Kubernetes container env
+        ("k8s/deployment.yaml",
+         "spec:\n  containers:\n    - name: app\n      env:\n"
+         "        - name: OPENAI_MODEL\n          value: gpt-4o\n"),
+    ],
+    ids=["compose-list", "compose-map", "helm-values", "k8s-env"],
+)
+def test_m1b_a_model_in_deployment_config_is_in_use(
+    tmp_path: pathlib.Path, path: str, text: str
+) -> None:
+    repo = _write(tmp_path / "dep", {**_APP_READS_ENV, path: text})
+    out = scan_to_devsecshield(repo, level=4)
+    assert "gpt-4o" in _bom_models(out)
+    assert "gpt-4o" not in _mentions(out)
+
+
+def test_m1b_a_compose_snippet_only_in_the_docs_stays_a_mention(
+    tmp_path: pathlib.Path,
+) -> None:
+    repo = _write(tmp_path / "docs", {
+        **_APP_READS_ENV,
+        "README.md": "```yaml\nenvironment:\n  - OPENAI_MODEL=gpt-4o\n"
+        "  LLM_MODEL: o3-mini\n```\n",
+    })
+    out = scan_to_devsecshield(repo, level=4)
+    assert {"gpt-4o", "o3-mini"} <= set(_mentions(out))
+    assert not {"gpt-4o", "o3-mini"} & set(_bom_models(out))

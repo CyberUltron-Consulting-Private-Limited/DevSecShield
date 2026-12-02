@@ -233,6 +233,11 @@ _USAGE_CONTEXT = re.compile(
     # model in pcap-hunter app/config.py read as a catalog mention)
     r"^\s*(?:export\s+)?(?:[A-Z][A-Z0-9_]*_)?MODEL(?:_NAME|_ID|_ARN)?(?:_DEFAULT)?"
     r"\s*(?::\s*[\w\[\]|. ]+)?=\s*['\"]?|"
+    # deployment configuration (re-review 6154351811 of #530, M1b): a compose
+    # environment list ``- OPENAI_MODEL=gpt-4o`` or map ``OPENAI_MODEL: gpt-4o``, Helm
+    # values ``LLM_MODEL: gpt-4o``; the name upper-case, as an environment variable's
+    r"^\s*(?:-\s*)?(?-i:(?:[A-Z][A-Z0-9_]*_)?MODEL(?:_NAME|_ID|_ARN)?(?:_DEFAULT)?)"
+    r"\s*[:=]\s*['\"]?|"
     # the default of an environment lookup: os.getenv("OPENAI_MODEL", "o3-mini"),
     # os.environ.get("M", "…"), process.env.MODEL || "…" / ?? "…"
     r"\b(?:getenv|environ\.get|env\.get)\s*\(\s*['\"][^'\"]*['\"]\s*,\s*['\"]|"
@@ -268,12 +273,20 @@ _ENV_DEFAULT_ARG = re.compile(r"""^\s*['"][^'"]*['"]\s*,\s*['"]""")
 _COMMENT = re.compile(r"^\s*(?:#|//|\*|/\*|-{1,}|\|)")  # comment / md table / list row
 
 
+# A Kubernetes container env entry: ``- name: OPENAI_MODEL`` then ``value: gpt-4o``
+# (re-review 6154351811 of #530, M1b)
+_K8S_ENV_NAME = re.compile(
+    r"""^\s*-\s*name\s*:\s*['"]?[A-Z0-9_]*MODEL[A-Z0-9_]*['"]?\s*$"""
+)
+_K8S_ENV_VALUE = re.compile(r"^\s*value\s*:")
+
+
 def _classify(line: str, prev: str, before: str = "") -> str:
     """usage | catalog for a reference, from its line (+ the preceding line);
     ``before`` is the text of the line before the reference."""
     if _USAGE_CONTEXT.search(line) or (
         _ENV_CALL_OPEN.search(prev) and _ENV_DEFAULT_ARG.match(line)
-    ):
+    ) or (_K8S_ENV_VALUE.match(line) and _K8S_ENV_NAME.match(prev)):
         return "usage"
     if _COMMENT.match(line) or _CATALOG_HINT.search(line) or _CATALOG_HINT.search(prev):
         return "catalog"
