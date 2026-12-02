@@ -38,7 +38,8 @@ _ROUTER = {
     "data/models.example.yaml": (
         "models:\n  - claude-3-5-sonnet\n  - gemini-2.0-flash\n  - mistral-large\n"
     ),
-    "CHANGELOG.md": "Added claude-3-opus and command-r-plus to the routing table.\n",
+    # claude-3.5-sonnet and the catalog's claude-3-5-sonnet are one entry (one bom-ref)
+    "CHANGELOG.md": "Added claude-3-opus, claude-3.5-sonnet and command-r-plus.\n",
     "tests/test_router.py": (
         "def test_x():\n    assert route('llama3:8b') == 'llama3:8b'\n"
     ),
@@ -59,8 +60,10 @@ def _write(root: pathlib.Path, files: dict[str, str | bytes]) -> pathlib.Path:
 @pytest.fixture()
 def router(tmp_path: pathlib.Path) -> dict:
     files: dict[str, str | bytes] = dict(_ROUTER)
-    files["output/layer_0/weights_up.bin"] = b"\x00" * 64
-    files["test_model.gguf"] = b"GGUF" + b"\x00" * 60
+    # real weights are megabytes; a few-KB test_model.gguf is a test fixture (#530 nit)
+    files["output/layer_0/weights_up.bin"] = b"\x00" * (1 << 20)
+    files["output/layer_0/weights_down.bin"] = b"\x01" * (1 << 20)
+    files["test_model.gguf"] = b"GGUF" + b"\x00" * 3700
     return scan_to_devsecshield(_write(tmp_path / "repo", files), level=4)
 
 
@@ -83,7 +86,7 @@ def test_n3_cyclonedx_lists_only_models_in_use_and_weight_files(router: dict) ->
     bom = router["ai_bom_json"]
     models = [c for c in bom["components"] if c["type"] == "machine-learning-model"]
     names = sorted(c["name"] for c in models)
-    assert names == ["gpt-4o", "test_model.gguf", "weights_up.bin"], names
+    assert names == ["gpt-4o", "test_model.gguf", "weights_down.bin", "weights_up.bin"]
     for c in models:
         assert _props(c).get("model:reference_type") not in ("catalog", "test")
     # the catalog / doc / test names are evidence in the metadata, not components
@@ -117,7 +120,7 @@ def test_n3_spdx_models_equal_cyclonedx_and_page(router: dict) -> None:
         if c["type"] == "machine-learning-model"
     )
     assert spdx_models == cdx_models
-    assert _page_models(router) == len(cdx_models) == 3
+    assert _page_models(router) == len(cdx_models) == 4
     # the declared names survive as one annotation on the document
     notes = [g for g in graph if g.get("type") == "Annotation"]
     assert len(notes) == 1 and "claude-3-opus" in notes[0]["statement"]
@@ -136,7 +139,11 @@ def test_n3_graph_has_no_mention_nodes(router: dict) -> None:
 
 def test_n4_unlicensed_weight_files_are_flagged_and_scored(router: dict) -> None:
     rows = {r["title"]: r for r in router["results"]}
-    for name in ("weights_up.bin", "test_model.gguf"):
+    # a test fixture weight file (test_ name, a few KB): no licence either, but no
+    # finding to raise (review 6152622568 nit)
+    assert rows["test_model.gguf"]["flag_codes"] == []
+    assert rows["test_model.gguf"]["license"] == "LicenseRef-not-declared"
+    for name in ("weights_up.bin", "weights_down.bin"):
         row = rows[name]
         assert row["license"] == "LicenseRef-not-declared"
         assert row["flag_codes"] == ["MODEL_FILE_NO_LICENSE"]
@@ -214,3 +221,135 @@ def test_n20_a_flat_sbom_graph_is_partial_not_a_pass() -> None:
         {"ref": refs[2]},
     ]))
     assert verdict(real, "ntia_minimum_elements", "NTIA-5")["verdict"] == "pass"
+
+
+# --------------------------------------------------------------------------- #
+# Review 6152622568 of #530, M1: a model the shipped code or the deployment's
+# configuration selects stays a model component (it was read as a catalog mention).
+# --------------------------------------------------------------------------- #
+
+
+def _bom_models(out: dict) -> list[str]:
+    return sorted(
+        c["name"]
+        for c in out["ai_bom_json"]["components"]
+        if c["type"] == "machine-learning-model"
+    )
+
+
+def _mentions(out: dict) -> list[str]:
+    return sorted(
+        json.loads(p["value"])["name"]
+        for p in out["ai_bom_json"]["metadata"]["properties"]
+        if p["name"] == "aibom:modelMention"
+    )
+
+
+def test_m1_a_model_default_constant_is_a_model_in_use(tmp_path: pathlib.Path) -> None:
+    """pcap-hunter app/config.py:37 ``OPENAI_MODEL_DEFAULT = "gpt-4o"``, read by
+    app/main.py:566 as the app's default model."""
+    repo = _write(tmp_path / "pcap", {
+        "requirements.txt": "openai\n",
+        "app/config.py": 'OPENAI_MODEL_DEFAULT = "gpt-4o"\n'
+        'ANTHROPIC_MODEL_ID_DEFAULT: str = "claude-3-5-haiku-20241022"\n',
+        "app/main.py": (
+            "from openai import OpenAI\nfrom app import config as C\n"
+            "def ask(q, cfg_get):\n"
+            '    m = cfg_get("cfg_openai_model", "OPENAI_MODEL",\n'
+            "                C.OPENAI_MODEL_DEFAULT)\n"
+            "    return OpenAI().chat.completions.create(model=m, messages=[q])\n"
+        ),
+    })
+    out = scan_to_devsecshield(repo, level=4)
+    assert {"gpt-4o", "claude-3-5-haiku-20241022"} <= set(_bom_models(out))
+    assert "gpt-4o" not in _mentions(out)
+
+
+def test_m1_a_terraform_model_variable_default_is_in_use_when_referenced(
+    tmp_path: pathlib.Path,
+) -> None:
+    """aws-ia/terraform-aws-bedrock variables.tf:1471 / :1015, used by data.tf:128 /
+    iam.tf:8; an unreferenced variable, the README and an example stay mentions."""
+    repo = _write(tmp_path / "tfb", {
+        "variables.tf": (
+            'variable "custom_model_id" {\n'
+            '  description = "The base model id for a custom model."\n'
+            "  type        = string\n"
+            '  default     = "amazon.titan-text-express-v1"\n'
+            "}\n\n"
+            'variable "kb_embedding_model_arn" {\n'
+            "  type    = string\n"
+            '  default = "arn:aws:bedrock:us-east-1::foundation-model/'
+            'amazon.titan-embed-text-v2:0"\n'
+            "}\n\n"
+            'variable "unused_model_id" {\n'
+            '  default = "anthropic.claude-v2"\n'
+            "}\n"
+        ),
+        "data.tf": (
+            'data "aws_bedrock_foundation_model" "base" {\n'
+            "  model_id = var.custom_model_id\n}\n"
+        ),
+        "iam.tf": 'locals {\n  kb_model = var.kb_embedding_model_arn\n}\n',
+        "README.md": 'model_id = "anthropic.claude-3-sonnet-20240229-v1:0"\n',
+        "examples/agent/main.tf": (
+            'module "b" {\n  foundation_model = '
+            '"us.anthropic.claude-3-7-sonnet-20250219-v1:0"\n}\n'
+        ),
+    })
+    out = scan_to_devsecshield(repo, level=4)
+    models = _bom_models(out)
+    assert "amazon.titan-text-express-v1" in models
+    assert any(m.startswith("amazon.titan-embed-text-v2") for m in models), models
+    mentions = _mentions(out)
+    assert "anthropic.claude-v2" in mentions  # no var.unused_model_id anywhere
+    assert "anthropic.claude-3-sonnet-20240229-v1:0" in mentions
+    assert "us.anthropic.claude-3-7-sonnet-20250219-v1:0" in mentions
+
+
+def test_m1_a_list_the_code_picks_from_is_in_use(tmp_path: pathlib.Path) -> None:
+    """probe r3: ``m = random.choice(CANDIDATES)`` then ``create(model=m)``."""
+    repo = _write(tmp_path / "r3", {
+        "router.py": (
+            "import random\nfrom openai import OpenAI\n"
+            'CANDIDATES = ["gpt-4o", "gpt-4o-mini",\n              "o3-mini"]\n'
+            'SUPPORTED_MODELS = ["gpt-4-turbo"]\n'
+            "client = OpenAI()\n"
+            "def route(q):\n"
+            "    m = random.choice(CANDIDATES)\n"
+            "    return client.chat.completions.create(model=m, messages=[q])\n"
+        ),
+    })
+    out = scan_to_devsecshield(repo, level=4)
+    assert {"gpt-4o", "gpt-4o-mini", "o3-mini"} <= set(_bom_models(out))
+    assert "gpt-4-turbo" in _mentions(out)  # a list nothing picks from
+
+
+def test_m1_a_deployment_env_file_model_is_in_use(tmp_path: pathlib.Path) -> None:
+    """probe r5: ``.env.production MODEL_NAME=gpt-4.1`` read by os.environ; a model
+    named only in the docs stays a mention (an env template keeps its earlier rule:
+    the configured default, review of #498 B1)."""
+    repo = _write(tmp_path / "r5", {
+        ".env.production": "LLM_PROVIDER=openai\nMODEL_NAME=gpt-4.1\n",
+        "README.md": "Set MODEL_NAME, for example o3-mini or another model\n",
+        "app.py": (
+            "import os\nfrom openai import OpenAI\nc = OpenAI()\n"
+            'def f(q):\n    return c.responses.create(model=os.environ["MODEL_NAME"], '
+            "input=q)\n"
+        ),
+    })
+    out = scan_to_devsecshield(repo, level=4)
+    assert "gpt-4.1" in _bom_models(out)
+    assert "o3-mini" in _mentions(out)
+
+
+def test_m1_mention_counts_equal_the_listed_names(router: dict) -> None:
+    """review m1: aibom:model_mentions_catalog / _test count the listed names."""
+    props = router["ai_bom_json"]["metadata"]["properties"]
+    listed = [
+        json.loads(p["value"]) for p in props if p["name"] == "aibom:modelMention"
+    ]
+    counts = {p["name"]: p["value"] for p in props}
+    for kind in ("catalog", "test"):
+        n = sum(1 for m in listed if m["reference_type"] == kind)
+        assert counts.get(f"aibom:model_mentions_{kind}", "0") == str(n)

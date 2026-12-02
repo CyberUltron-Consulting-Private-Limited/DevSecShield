@@ -36,6 +36,7 @@ from aibom.scan.parsers.model_refs import (
     find_model_refs_ctx,
     hf_purl,
     parse_bedrock_id,
+    tf_variable_refs,
 )
 from aibom.scan.parsers.ollama_tags import (
     find_ollama_tag_literals,
@@ -596,6 +597,15 @@ class ModelRefScanner(Scanner):
         # models chosen by a lookup (review 6065595627 of #498, R6-M2)
         literals = ProjectLiterals.from_root(
             ctx.root, keep=lambda p: _application_file(p, ctx.root))
+        # the Terraform variables the module reads (``var.<name>`` in its own .tf
+        # files, never an example's): a model variable's default is the module's
+        # model only when the module uses it (review 6152622568 of #530, M1)
+        tf_used: set[str] = set()
+        for path in _walk(ctx.root):
+            if path.suffix.lower() == ".tf" and _application_file(path, ctx.root):
+                tf_text = read_text(path, _MAX_BYTES)
+                if tf_text is not None:
+                    tf_used |= tf_variable_refs(tf_text)
         for path in _walk(ctx.root):
             # None: a link, not a regular file, or over the limit
             text = read_text(path, _MAX_BYTES)
@@ -625,7 +635,9 @@ class ModelRefScanner(Scanner):
                 if not readable:
                     ctx.unreadable_notebooks.add(path.name)
             # name -> (vendor, reference_type)
-            refs = dict(find_model_refs_ctx(text, lang))
+            refs = dict(find_model_refs_ctx(
+                text, lang,
+                tf_used=tf_used if path.suffix.lower() == ".tf" else None))
             # Hugging Face Hub ids the code loads: the family name the dictionary
             # found keeps its name and gains the Hub id (its purl); an id of a family
             # the dictionary does not know is a model under its Hub id
@@ -770,11 +782,7 @@ class ModelRefScanner(Scanner):
             ):
                 entry["type"] = "catalog"
                 entry["ollama"] = None
-        for kind in ("catalog", "test"):
-            n = sum(1 for v in seen.values() if v["type"] == kind)
-            if n:
-                ctx.properties[f"aibom:model_mentions_{kind}"] = str(n)
-
+        added: dict[str, int] = {"catalog": 0, "test": 0}
         for key in sorted(seen):
             entry = seen[key]
             name, vendor, rtype, source = (
@@ -846,6 +854,8 @@ class ModelRefScanner(Scanner):
             )
             _apply_card(comp.model_card, card_fields)
             ctx.add_component(comp)
+            if rtype in added:
+                added[rtype] += 1
             if spdx is None and rtype == "usage":
                 # SOFT finding — a model with no known license is NOT a library
                 # "unlicensed"; it needs manual model-licensing classification.
@@ -859,6 +869,11 @@ class ModelRefScanner(Scanner):
                         "library with an unresolved license)."
                     ),
                 )
+        # the names the BOM lists (after the bom-ref de-duplication above), so the
+        # counts equal the aibom:modelMention entries (review 6152622568 of #530, m1)
+        for kind, n in added.items():
+            if n:
+                ctx.properties[f"aibom:model_mentions_{kind}"] = str(n)
         _emit_candidate_groups(ctx, groups)
 
 

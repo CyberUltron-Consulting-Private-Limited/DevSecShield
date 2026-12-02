@@ -16,6 +16,7 @@ case-insensitive and bounded by non-identifier characters so a namespaced ref
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 
 from aibom.scan.parsers.code_text import mask
 
@@ -226,8 +227,12 @@ _USAGE_CONTEXT = re.compile(
     #   judge_model: str = Field(default="gpt-4o")   embedding_model = "bge-m3"
     r"\b[a-z_]*_model(?:_name|_id)?\s*(?::\s*[\w\[\]|. ]+)?=\s*"
     r"(?:Field\s*\(\s*(?:default\s*=\s*)?)?['\"]|"
-    # an environment / .env setting: OPENAI_MODEL=gpt-4o, ROUTER_JUDGE_MODEL="…"
-    r"^\s*(?:export\s+)?[A-Z][A-Z0-9_]*_MODEL(?:_NAME|_ID)?\s*=\s*['\"]?|"
+    # an environment / .env setting or a module constant: OPENAI_MODEL=gpt-4o,
+    # ROUTER_JUDGE_MODEL="…", MODEL_NAME=gpt-4.1, OPENAI_MODEL_DEFAULT = "gpt-4o",
+    # BEDROCK_MODEL_ARN: str = "…" (review 6152622568 of #530, M1: the app's default
+    # model in pcap-hunter app/config.py read as a catalog mention)
+    r"^\s*(?:export\s+)?(?:[A-Z][A-Z0-9_]*_)?MODEL(?:_NAME|_ID|_ARN)?(?:_DEFAULT)?"
+    r"\s*(?::\s*[\w\[\]|. ]+)?=\s*['\"]?|"
     # the default of an environment lookup: os.getenv("OPENAI_MODEL", "o3-mini"),
     # os.environ.get("M", "…"), process.env.MODEL || "…" / ?? "…"
     r"\b(?:getenv|environ\.get|env\.get)\s*\(\s*['\"][^'\"]*['\"]\s*,\s*['\"]|"
@@ -292,8 +297,82 @@ def _in_comment(text: str, lang: str | None) -> list[bool] | None:
     return [a != b for a, b in zip(code, text, strict=True)]
 
 
+# Terraform: ``variable "custom_model_id" { default = "amazon.titan-text-express-v1" }``
+# is the module's model when the module reads ``var.custom_model_id`` (review
+# 6152622568 of #530, M1: aws-ia/terraform-aws-bedrock listed 0 models).
+_TF_VARIABLE = re.compile(r'^\s*variable\s+"([^"]+)"\s*\{')
+_TF_DEFAULT = re.compile(r"^\s*default\s*=")
+_TF_VAR_REF = re.compile(r"\bvar\.([A-Za-z_][\w-]*)")
+# A list the code picks a model from at run time: ``m = random.choice(CANDIDATES)``,
+# ``random.sample(MODELS, 1)``, ``secrets.choice(POOL)`` (review 6152622568, M1)
+_PICK_CALL = re.compile(
+    r"\b(?:random|secrets|rng|np\.random|numpy\.random)\.(?:choice|choices|sample)"
+    r"\s*\(\s*([A-Za-z_][\w]*)\b"
+)
+
+
+def tf_variable_refs(text: str) -> set[str]:
+    """The Terraform variables a ``.tf`` text reads (``var.<name>``)."""
+    return set(_TF_VAR_REF.findall(text))
+
+
+def _tf_model_defaults(lines: list[str], used: Collection[str] | None) -> set[int]:
+    """Indexes of the ``default = …`` lines of the ``variable`` blocks whose name
+    names a model and that the module reads (``used``; None: every one)."""
+    out: set[int] = set()
+    name: str | None = None
+    depth = 0
+    for i, line in enumerate(lines):
+        if name is None:
+            m = _TF_VARIABLE.match(line)
+            if m:
+                name = m.group(1)
+                depth = line.count("{") - line.count("}")
+                if depth <= 0:
+                    name = None
+            continue
+        if (
+            depth == 1
+            and "model" in name.lower()
+            and _TF_DEFAULT.match(line)
+            and (used is None or name in used)
+        ):
+            out.add(i)
+        depth += line.count("{") - line.count("}")
+        if depth <= 0:
+            name = None
+    return out
+
+
+def _picked_lists(lines: list[str], text: str) -> set[int]:
+    """Indexes of the lines of a list assignment the code picks a model from."""
+    names = set(_PICK_CALL.findall(text))
+    out: set[int] = set()
+    if not names:
+        return out
+    start = re.compile(
+        r"^\s*(" + "|".join(map(re.escape, sorted(names))) + r")\s*(?::[^=]+)?=\s*[\[(]"
+    )
+    i = 0
+    while i < len(lines):
+        if start.match(lines[i]):
+            depth = 0
+            j = i
+            while j < len(lines):
+                out.add(j)
+                depth += sum(lines[j].count(c) for c in "[(") - sum(
+                    lines[j].count(c) for c in "])"
+                )
+                if depth <= 0:
+                    break
+                j += 1
+            i = j
+        i += 1
+    return out
+
+
 def find_model_refs_ctx(
-    text: str, lang: str | None = None
+    text: str, lang: str | None = None, *, tf_used: Collection[str] | None = None
 ) -> dict[str, tuple[str, str]]:
     """Map each model reference to ``(vendor, reference_type)``.
 
@@ -311,6 +390,10 @@ def find_model_refs_ctx(
     """
     commented = _in_comment(text, lang)
     lines = text.splitlines()
+    # lines whose models the code selects although no call is on them (M1 above)
+    selected = _picked_lists(lines, text)
+    if re.search(r'^\s*variable\s+"', text, re.MULTILINE):
+        selected |= _tf_model_defaults(lines, tf_used)
     # Map each match to the line it occurs on via cumulative offsets.
     offsets: list[int] = []
     pos = 0
@@ -351,6 +434,8 @@ def find_model_refs_ctx(
         start = offsets[li] if offsets else 0
         if commented is not None and pos < len(commented) and commented[pos]:
             rtype = "catalog"
+        elif li in selected:
+            rtype = "usage"
         else:
             rtype = _classify(line, prev, text[start:pos])
         casing.setdefault(low, name)
@@ -494,6 +579,7 @@ __all__ = [
     "find_hf_repo_ids",
     "find_model_refs",
     "find_model_refs_ctx",
+    "tf_variable_refs",
     "hf_purl",
     "hf_vendor",
     "parse_bedrock_id",

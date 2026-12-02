@@ -16,6 +16,7 @@ from pathlib import Path
 
 from aibom.model.component import ModelFileComponent
 from aibom.scan.parsers.model_file import find_model_files, sha256_hash
+from aibom.scan.path_roles import is_test_path
 from aibom.scan.registry import ScanContext, Scanner, register
 
 
@@ -50,6 +51,25 @@ class ModelFileScanner(Scanner):
             )
 
 
+#: real model weights are megabytes; a smaller file is a test fixture or a stub
+_FIXTURE_BYTES = 1 << 20
+
+
+def _test_fixture(root: Path, comp: object) -> bool:
+    """A weight file that is a test fixture: under a test path, named ``test_…``, or
+    under 1 MiB (SmarterRouter's 3.7 KB ``test_model.gguf``; review 6152622568 of
+    #530). Still listed, with no licence declared, but no finding to resolve."""
+    rel = (getattr(comp, "properties", None) or {}).get("discovery:source", "")
+    path = root / rel if rel else None
+    name = (getattr(comp, "name", "") or "").lower()
+    if name.startswith("test_") or (path is not None and is_test_path(path, root)):
+        return True
+    try:
+        return path is not None and path.stat().st_size < _FIXTURE_BYTES
+    except OSError:
+        return False
+
+
 @register
 class WeightFileLicence(Scanner):
     """Finalize: a weight file no licensed model card in the repository covers has no
@@ -73,7 +93,7 @@ class WeightFileLicence(Scanner):
         models = {c.bom_ref for c in ctx.components if c.kind == "model"}
         covered = {e.dst for e in ctx.edges if e.src in models}
         for comp in files:
-            if comp.bom_ref in covered:
+            if comp.bom_ref in covered or _test_fixture(ctx.root, comp):
                 continue
             ctx.add_flag(
                 "MODEL_FILE_NO_LICENSE",
