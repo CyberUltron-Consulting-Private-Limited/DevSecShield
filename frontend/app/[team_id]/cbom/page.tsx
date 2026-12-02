@@ -67,6 +67,7 @@ import {
   changedRunStatuses,
   liveRunFromDetail,
   refundedHint,
+  deletedSourceNames,
   runCountsLine,
   runTriggerLabel,
   withLiveProgress,
@@ -1238,6 +1239,13 @@ export default function CBOMPage() {
                                         <span className="truncate">{run.sources.map((s) => s.name).join(", ")}</span>
                                       </span>
                                     ) : "—"}
+                                    {deletedSourceNames(run).length > 0 && (
+                                      <span className="mt-0.5 inline-flex rounded-full border border-zinc-300 px-1.5 py-0 text-[11px] font-medium text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
+                                            data-testid={`cbom-result-run-deleted-${run.id}`}
+                                            title={`Deleted source: ${deletedSourceNames(run).join(", ")}. What it read is listed on the run's page and counted in no figure.`}>
+                                        Deleted source
+                                      </span>
+                                    )}
                                     {runCountsLine(run) && (
                                       <span className="block text-xs text-zinc-500 dark:text-zinc-500 mt-0.5" data-testid={`cbom-result-run-counts-${run.id}`}>{runCountsLine(run)}</span>
                                     )}

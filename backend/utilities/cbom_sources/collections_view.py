@@ -219,7 +219,7 @@ def node_row(asset: Any, collection: Collection, view: Mapping[str, Any]) -> dic
     facts = asset.facts if isinstance(asset.facts, dict) else {}
     codes = [c for c in (view.get("finding_codes") or []) if isinstance(c, str) and c]
     impact = view.get("impact") if view.get("impact") in ("Critical", "High", "Medium", "Low") else None
-    from backend.utilities.cbom_sources.posture import stored_verdict
+    from backend.utilities.cbom_sources.posture import classify_pqc, stored_verdict
 
     # the verdict every count reads: a symmetric cipher, MAC or hash is never quantum-vulnerable (review 6038529822
     # M5, the class function's own rule), so readiness, the dashboard and the documents follow the grade
@@ -236,6 +236,10 @@ def node_row(asset: Any, collection: Collection, view: Mapping[str, Any]) -> dic
         "crypto_strength": "weak" if weak else ("strong" if qv is not None else "not-applicable"),
         "weak": weak,
         "quantum_safe": None if qv is None else (not qv),
+        # pre-staging QA 3 N8: the run posture's hybrid class (a post-quantum hybrid key exchange), so the documents'
+        # "of which hybrid" counts what the run page counts (D13 said 0 where run #2 said 2)
+        "hybrid": True if qv is False and classify_pqc(asset, list(view.get("finding_codes") or []))[0] == "hybrid"
+        else None,
         "impact": impact,
         "finding_codes": codes if impact else [],
         "collector_codes": codes,
@@ -432,6 +436,9 @@ class SourcesResult:
 
     collections: list[Collection] = field(default_factory=list)
     rows: list[SourcesRow] = field(default_factory=list)
+    # pre-staging QA 3 Q1-02: the configured sources with no completed collection (every attempt failed, or none
+    # ran yet), each with its latest attempt (``unread_sources``): D1 and D2 list them, D12 names them
+    unread: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def endpoints_probed(self) -> int:
@@ -552,7 +559,27 @@ def load_sources_result(session: Any, team_id: int, now: _dt.datetime | None = N
     link_resources(out.rows)
     remediation_statuses(session, team_id, out.rows)
     out.collections.sort(key=lambda c: (c.source_name.casefold(), c.source_ref))
+    out.unread = unread_sources(sources.values(), {c.source_ref for c in out.collections}, history)
     return out
+
+
+def unread_sources(sources: Iterable[Any], collected: set[str], history: Mapping[str, Mapping[str, Any]]
+                   ) -> list[dict[str, Any]]:
+    """The team's configured sources without a collection in the view (staging pre-QA 3 Q1-02: D1 and D2 listed
+    only the sources that had a completed collection, so a source whose every attempt failed was invisible): name,
+    kind, ref and its latest attempt (``collection_history``: run, status, reason, time), or no attempt at all."""
+    out = []
+    for source in sources:
+        ref = source.source_uid or f"source-{source.id}"
+        if ref in collected:
+            continue
+        h = history.get(ref) or {}
+        out.append({"source_id": int(source.id), "source_ref": ref, "name": source.name, "kind": source.kind,
+                    "last_attempt_run_id": h.get("last_attempt_run_id"),
+                    "last_attempt_status": h.get("last_attempt_status"),
+                    "last_attempt_reason": h.get("last_attempt_reason"),
+                    "last_attempt_at": h.get("last_attempt_at")})
+    return sorted(out, key=lambda u: (str(u["name"]).casefold(), u["source_ref"]))
 
 
 def remediation_statuses(session: Any, team_id: int, rows: list[SourcesRow]) -> None:
@@ -836,10 +863,27 @@ def dedup_counts(rows: Iterable[SourcesRow], resolution: Resolution) -> dict[str
             out["cross_source"] += 1
     # only rows that can link to another source's (certificates, endpoints, cloud resources) can repeat an estate
     # asset; every other row is its own asset by construction (``estate._linkless``), so it is not correlated
-    linkable = [r for r in kept if r.node_type in AK.CERT_TYPES or r.node_type in AK.ENDPOINT_TYPES
+    def linkable(r: SourcesRow) -> bool:
+        return (r.node_type in AK.CERT_TYPES or r.node_type in AK.ENDPOINT_TYPES
                 or r.row.get("algorithm_type") == "certificate"
-                or AK._maybe_cloud((r.facts or {}).get("identity")) or AK._maybe_cloud(r.row.get("location"))]
-    out["estate_repeats"] = len(linkable) - AK.distinct_assets(linkable) if linkable else 0
+                or AK._maybe_cloud((r.facts or {}).get("identity")) or AK._maybe_cloud(r.row.get("location")))
+
+    # pre-staging QA 3 A-09: the estate keys EVERY current row (not only the observation the view kept), so the view's
+    # fold and the estate's can differ both ways. ``estate_repeats``: kept rows the estate counts as one asset with
+    # another kept row (two settings of one RDS instance). ``estate_splits``: assets the estate keeps apart where the
+    # view counted one observation (a certificate two AWS roles read that the estate cannot correlate: one register row
+    # per source), plus the estate assets of rows the view dropped for a code-scan row. Each counted from the keys.
+    current = [r for r in rows if not is_deleted_source(r.collection) and linkable(r)]
+    keys = AK.correlate(current) if current else []
+    groups: dict[str, set[Any]] = {}
+    for r, k in zip(current, keys):
+        groups.setdefault(r.identity, set()).add(k if isinstance(k, str) else ("nc", r.collection.source_ref,
+                                                                               r.asset_key))
+    held = [groups.get(r.identity, set()) for r in kept if linkable(r)]
+    union: set[Any] = set().union(*held) if held else set()
+    every: set[Any] = set().union(*groups.values()) if groups else set()
+    out["estate_repeats"] = sum(len(g) for g in held) - len(union)
+    out["estate_splits"] = sum(max(len(g) - 1, 0) for g in held) + len(every - union)
     return out
 
 
@@ -853,6 +897,7 @@ __all__ = [
     "SourcesResult",
     "SourcesRow",
     "attempt_reason",
+    "unread_sources",
     "cert_identity",
     "code_cert_identities",
     "code_row_identity",

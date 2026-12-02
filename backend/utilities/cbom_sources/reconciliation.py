@@ -50,12 +50,18 @@ class Population:
     cross_source: int = 0  # an asset (certificate, endpoint, cloud resource) another source also read, counted once
     to_code: int = 0  # a certificate a code scan saw as late or later, counted from the code scan
     estate_repeats: int = 0  # current Sources occurrences of one estate asset beyond the first
+    estate_splits: int = 0  # register assets the view counted as one observation (kept apart by the estate)
     removed_collections: int = 0  # deleted sources' last collections: outside every total
     removed_assets: int = 0
     removed_counted: int = 0  # of those, occurrences the view still counts (0 once the roll-up drops them, #497)
     register: Mapping[str, Any] | None = None  # risk_register.summary
     card_assets: int | None = None  # the dashboard's Crypto Assets card (the dashboard only)
     quantum: Mapping[str, int] | None = field(default=None)  # quantum_counts(): D13's population
+    # pre-staging QA 3 N8: the quantum-safe counts on their bases (the readiness population and its hybrid subset; the
+    # dashboard's strength chart, the dashboard only)
+    pqc_safe: int | None = None
+    pqc_hybrid: int = 0
+    strength_safe: int | None = None
 
 
 def _n(number: int, singular: str, plural: str | None = None) -> str:
@@ -104,10 +110,12 @@ def from_view(view: Any) -> Population:
         same_source_places=int(cross.get("same_source_places", 0) or 0),
         cross_source=int(cross.get("cross_source", 0) or 0), to_code=int(cross.get("to_code", 0) or 0),
         estate_repeats=int(cross.get("estate_repeats", 0) or 0),
+        estate_splits=int(cross.get("estate_splits", 0) or 0),
         removed_collections=len(removed), removed_assets=sum(int(getattr(c, "asset_count", 0) or 0) for c in removed),
         removed_counted=removed_counted,
         register=summary if isinstance(summary, Mapping) and isinstance(summary.get("total"), int) else None,
-        quantum=quantum_counts(view))
+        quantum=quantum_counts(view), pqc_safe=int(getattr(view, "pqc_safe", 0) or 0),
+        pqc_hybrid=int(getattr(view, "pqc_hybrid", 0) or 0))
 
 
 def _total(value: Any) -> int:
@@ -197,7 +205,7 @@ def steps(pop: Population) -> list[dict[str, Any]]:
     else:
         r = register_numbers(pop.register)
         expected = (pop.occurrences - pop.code_occurrences - pop.removed_counted - pop.estate_repeats
-                    + r["not_present"] + r["present_removed"])
+                    + pop.estate_splits + r["not_present"] + r["present_removed"])
         text = (f"Distinct register assets: {pop.occurrences} occurrences minus "
                 f"{_n(pop.code_occurrences, 'code-scan occurrence')} (the register holds collected assets only)")
         if pop.removed_counted:
@@ -205,6 +213,10 @@ def steps(pop: Population) -> list[dict[str, Any]]:
         if pop.estate_repeats:
             text += (f" minus {_n(pop.estate_repeats, 'CBOM Sources occurrence')} of an estate asset already counted "
                      "(one asset, such as an endpoint, read by several sources)")
+        if pop.estate_splits:
+            # pre-staging QA 3 A-09: the other direction, counted from the estate's own keys (``dedup_counts``)
+            text += (f" plus {_n(pop.estate_splits, 'register asset')} the register keeps apart where the view counts "
+                     "one observation (a certificate it cannot correlate across sources: one row per source)")
         if r["not_present"]:
             text += (f" plus {_n(r['not_present'], 'register asset')} no latest collection holds (not read or "
                      "removed, kept with their last grade)")
@@ -229,6 +241,20 @@ def steps(pop: Population) -> list[dict[str, Any]]:
             f"{r[SC.DEPRECATED]} deprecated, {r[SC.WEAKENED]} weakened, {r[SC.SAFE]} quantum-safe), {r['q0']} Q0 "
             "Unknown, {} no grade (no public-key cryptography).".format(r["none"])
             + _unexplained("SOW classes", r["total"] - classes))
+    if pop.pqc_safe is not None:
+        # pre-staging QA 3 N8: three quantum-safe counts (143 / 89 / 83) were printed with no basis; each is named
+        text = (f"Quantum-safe, on each basis: {_n(pop.pqc_safe, 'occurrence')} with no quantum weakness and not "
+                f"broken today (the readiness figure's numerator: the dashboard's Quantum Readiness chart, D13 and D14), "
+                f"of which {pop.pqc_hybrid} hybrid")
+        if pop.register is not None:
+            text += (f"; {_n(register_numbers(pop.register)[SC.SAFE], 'distinct register asset')} in the quantum-safe "
+                     "class (D12: each collected estate asset once, code-scan occurrences outside the register)")
+        add("quantum_safe", pop.pqc_safe, text + ".")
+        if pop.strength_safe is not None:  # the dashboard only, as its Crypto Assets card step
+            add("strength_chart", pop.strength_safe,
+                f"The dashboard's Crypto Strength chart counts {_n(pop.strength_safe, 'occurrence')} as quantum-safe "
+                "by the strength label each row carries (the scan engine's own label), not by the readiness basis "
+                "above.")
     q = pop.quantum
     if q is not None:
         parts_q = [f"{q['code_planned']} code-scan algorithm{'' if q['code_planned'] == 1 else 's'}",
@@ -324,7 +350,7 @@ def team_view(team_id: int, scans: Any, sources: Any, now: Any = None) -> Any:
 
 
 def for_dashboard(view: Any, register_summary: Mapping[str, Any] | None, card_assets: int | None,
-                  sources: Any = None) -> dict[str, Any]:
+                  sources: Any = None, strength_safe: int | None = None) -> dict[str, Any]:
     """The dashboard's block: the documents' population of ``view`` (``team_view``), the register summary the
     Quantum risk tab reads, the dashboard's own Crypto Assets card and, from the Sources rows, D13's population
     (``waves.population_from_rows``: the quantum-vulnerable step, review 6038529822 M2). ``view`` is not changed."""
@@ -337,7 +363,7 @@ def for_dashboard(view: Any, register_summary: Mapping[str, Any] | None, card_as
     if sources is not None:
         shown.remediation = {"population": W.population_from_rows(sources.rows, view)}
     pop = from_view(shown)
-    return public(Population(**{**pop.__dict__, "card_assets": card_assets}))
+    return public(Population(**{**pop.__dict__, "card_assets": card_assets, "strength_safe": strength_safe}))
 
 
 __all__ = [

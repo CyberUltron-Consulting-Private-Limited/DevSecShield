@@ -61,6 +61,7 @@ CLAIM_TTL = _dt.timedelta(minutes=2)  # longer than one Jira call; an older clai
 LABEL_PREFIX = "zs-asset-"
 GENERIC_ERROR = "Could not create the ticket; please try again."
 NOT_A_FINDING = "Not a finding: clean inventory and coverage notes are not ticketed"
+SOURCE_DELETED = "Read only by a source deleted since: listed for the record, counted in no figure and not ticketed"
 IN_PROGRESS = "Another request is creating this ticket; try again in a few minutes."
 OUT_OF_TIME = "Not attempted (time limit); try again."
 _PROJECT = re.compile(r"^(?:[A-Z][A-Z0-9_]{1,31}|[1-9][0-9]{0,17})$")
@@ -398,6 +399,9 @@ def create_tickets(engine, team_id: int, user_id: int, run_id: int, body: Ticket
             out["skipped"].append({"asset_id": asset_id, "asset_key": item["asset_key"] if item else None,
                                    "reason": NOT_A_FINDING})
             continue
+        if item.get("source_deleted"):  # review 6151400288 M1: no new ticket for what only a deleted source read
+            out["skipped"].append({"asset_id": asset_id, "asset_key": item["asset_key"], "reason": SOURCE_DELETED})
+            continue
         if time.monotonic() - started > budget:  # no new Jira call after the budget: the user retries the rest
             out["deferred"].append({"asset_id": asset_id, "asset_key": item["asset_key"], "reason": OUT_OF_TIME})
             continue
@@ -523,7 +527,8 @@ def remediation_metrics(items: Iterable[dict[str, Any]], assignments: dict[str, 
 
 
 def run_remediation_metrics(session: Session, team_id: int, run: CbomCollectionRun) -> dict[str, Any]:
-    items = WAVES.node_items(session, team_id, run)
+    # a row only a since-deleted source read is in no figure of the run (review 6151400288 M1)
+    items = [i for i in WAVES.node_items(session, team_id, run) if not i.get("source_deleted")]
     return remediation_metrics(items, WAVES._assignments(session, team_id, (i["asset_key"] for i in items)))
 
 

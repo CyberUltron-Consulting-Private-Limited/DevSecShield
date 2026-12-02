@@ -9,9 +9,11 @@ Counts are the run's verdict AS COLLECTED (``counts_basis``): severity = the sto
 not a ``coverage`` row ("could not read X"), informational = the other assets, quantum-vulnerable = assets stored with
 ``quantum_vulnerable`` true. That is exactly what ``cbom_metrics.summarize_code_rows`` counts over
 ``collections_view.node_row`` rows judged at collection (``node_row`` makes an asset a finding iff it has an impact),
-so a run row and a code-scan row use one rule (test B3). ``asset_count`` is every stored row of the run, coverage rows
-included: the number Review & Run (``GET /runs``) and the run's assets API (``total`` / ``all_total``) show (issue #159).
-Both run lists take it from ``asset_counts`` (Rule P: one function; test_cbom_159_run_asset_count_single_source.py).
+so a run row and a code-scan row use one rule (test B3). ``asset_count`` is the run's asset rows, ``coverage`` rows and
+rows only a since-deleted source read left out (pre-staging QA 3 N10 / Q1-01): the posture's ``asset_rows``, the number
+Review & Run (``GET /runs``) and the results header show; the run's assets API lists the coverage rows too (``total``,
+its ``coverage`` type facet) (issue #159). Both run lists take it from ``asset_counts`` (Rule P: one function;
+test_cbom_159_run_asset_count_single_source.py).
 
 Database work per list request (independent of the number of runs listed): one query for the page of runs, one count,
 one grouped count over ``cbomcollectedasset (run_id, impact, quantum_vulnerable)`` and one over ``(run_id)``
@@ -138,12 +140,28 @@ def _kept(dropped: list[int]) -> Any:
     return CbomCollectedAsset.id.notin_(dropped) if dropped else true()  # type: ignore[union-attr]
 
 
+def history_out(session: Session, team_id: int, run_ids: Iterable[int]) -> list[int]:
+    """The collect jobs of these runs whose source was deleted (``resource_identity.history_jobs``): their rows are
+    the runs' history, counted in no figure (pre-staging QA 3 Q1-01)."""
+    from backend.utilities.cbom_sources import resource_identity as RI
+
+    return sorted(j for jobs in RI.history_jobs(session, team_id, run_ids).values() for j in jobs)
+
+
+def _counted(dropped: list[int], history: list[int]) -> Any:
+    from sqlalchemy import and_
+
+    return and_(_kept(dropped), CbomCollectedAsset.job_id.notin_(history)) if history else _kept(dropped)  # type: ignore[union-attr]
+
+
 def asset_counts(session: Session, team_id: int, run_ids: Iterable[int],
                  dropped: list[int] | None = None) -> dict[int, int]:
-    """THE asset count of each run (issue #159, Rule P): every stored row of the run, ``coverage`` rows included, a
-    resource two jobs of the run read counted once (``folded_out``), the number the CBOM Scans table, Review & Run
-    (``GET /runs``) and the run's assets API (``total`` / ``all_total`` of the unfiltered list) show. One grouped
-    query; a run of another team (or with no rows) counts 0."""
+    """THE asset count of each run (issue #159, Rule P): the run's asset rows, a resource two jobs of the run read
+    counted once (``folded_out``), ``coverage`` rows ("could not read X") left out and rows only a since-deleted source
+    read left out (pre-staging QA 3 N10 / Q1-01: the list row said 4 where the results header said 3; a deleted
+    source's rows are history). The run posture's ``asset_rows``: the number the CBOM Scans table, Review & Run
+    (``GET /runs``) and the results header show; the run's assets API lists the coverage and history rows too, and
+    says how many. One grouped query; a run of another team (or with no rows) counts 0."""
     ids = sorted({int(i) for i in run_ids})
     out = {i: 0 for i in ids}
     if not ids:
@@ -151,7 +169,7 @@ def asset_counts(session: Session, team_id: int, run_ids: Iterable[int],
     dropped = folded_out(session, team_id, ids) if dropped is None else dropped
     query = (select(CbomCollectedAsset.run_id, func.count())
              .where(CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id.in_(ids),  # type: ignore[union-attr]
-                    _kept(dropped))
+                    _counted(dropped, history_out(session, team_id, ids)), CbomCollectedAsset.asset_type != COVERAGE)
              .group_by(CbomCollectedAsset.run_id))
     for run_id, count in session.exec(query).all():
         out[int(run_id)] = int(count or 0)
@@ -167,6 +185,7 @@ def grouped_counts(session: Session, team_id: int, run_ids: Iterable[int]) -> di
     if not ids:
         return out
     dropped = folded_out(session, team_id, ids)  # one resource counted once, as the run's list (B1)
+    history = history_out(session, team_id, ids)  # a deleted source's rows: history, never a figure (QA3 Q1-01)
     for run_id, count in asset_counts(session, team_id, ids).items():  # the one count function (issue #159)
         out[run_id]["asset_count"] = count
     net = case((CbomCollectedAsset.asset_type.in_(sorted(NETWORK_TYPES)), 1), else_=0)  # type: ignore[union-attr]
@@ -174,7 +193,7 @@ def grouped_counts(session: Session, team_id: int, run_ids: Iterable[int]) -> di
     query = (select(CbomCollectedAsset.run_id, CbomCollectedAsset.impact, CbomCollectedAsset.quantum_vulnerable, net,
                     cov, func.count())
              .where(CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id.in_(ids),  # type: ignore[union-attr]
-                    _kept(dropped))
+                    _counted(dropped, history))
              .group_by(CbomCollectedAsset.run_id, CbomCollectedAsset.impact, CbomCollectedAsset.quantum_vulnerable, net,
                        cov))
     for run_id, impact, qv, is_net, is_cov, count in session.exec(query).all():
@@ -197,8 +216,15 @@ def grouped_counts(session: Session, team_id: int, run_ids: Iterable[int]) -> di
     # (``posture.scope_corrections``: classified once per run and cached, review 6061787002)
     from backend.utilities.cbom_sources.posture import scope_corrections
 
+    # only the rows this function counted (a folded-out row or a deleted source's row is in no figure, QA3 Q1-01)
+    skip = set(dropped)
+    if history:
+        skip.update(int(i) for i in session.exec(select(CbomCollectedAsset.id).where(
+            CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.job_id.in_(history))).all())  # type: ignore[union-attr]
     for run in ids:
-        for _run_id, old, new in scope_corrections(session, team_id, run_id=run).values():
+        for asset_id, (_run_id, old, new) in scope_corrections(session, team_id, run_id=run).items():
+            if int(asset_id) in skip:
+                continue
             if old is True and new is not True:
                 out[run]["risk_data"]["total_quantum_vulnerable"] -= 1
             elif new is True and old is not True:
@@ -207,10 +233,15 @@ def grouped_counts(session: Session, team_id: int, run_ids: Iterable[int]) -> di
 
 
 def _counts_for(session: Session, team_id: int, runs: list[CbomCollectionRun]) -> dict[int, dict[str, Any]]:
+    from backend.utilities.cbom_sources import resource_identity as RI
+
     found: dict[int, dict[str, Any]] = {}
     missing: list[CbomCollectionRun] = []
+    # the jobs of sources deleted since are part of the key: a delete changes the counts without moving the run's
+    # ``last_updated`` (review 6151400288 m4)
+    history = RI.history_jobs(session, team_id, [int(r.id) for r in runs])
     for run in runs:
-        hit = _COUNTS.get(_cache_key(run)) if run.status in FINISHED else None
+        hit = _COUNTS.get((*_cache_key(run), history[int(run.id)])) if run.status in FINISHED else None
         if hit is not None:
             found[int(run.id)] = hit
         else:
@@ -219,7 +250,7 @@ def _counts_for(session: Session, team_id: int, runs: list[CbomCollectionRun]) -
     for run in missing:
         counts = fresh[int(run.id)]
         if run.status in FINISHED:
-            _COUNTS.put(_cache_key(run), counts)
+            _COUNTS.put((*_cache_key(run), history[int(run.id)]), counts)
         found[int(run.id)] = counts
     return found
 
@@ -272,7 +303,8 @@ def _jobs_by_run(session: Session, team_id: int, run_ids: list[int]) -> dict[int
                 continue  # not a source's job (nothing to name)
             key = ("id", source_id) if source_id is not None else ("name", str(name))
             out[int(run_id)]["sources"].setdefault(key, {
-                "id": source_id, "name": str(name or "Deleted source"), "kind": str(params.get("source_kind") or "")})
+                "id": source_id, "name": str(name or "Deleted source"), "kind": str(params.get("source_kind") or ""),
+                "deleted": True})  # pre-staging QA 3 Q1-01: the row badges it; its rows count in no figure
     return out
 
 
@@ -359,7 +391,8 @@ def run_row(run: CbomCollectionRun, counts: dict[str, Any], jobs: dict[str, Any]
         # (``run_risk_gate``: the run's status, the one rule of the row, the card and the run PDF headline)
         **_gated(run_risk_fields(risk_posture(severity), run.status),
                  sum(severity.values()) + int(risk.get("total_informational") or 0), sum(severity.values())),
-        "sources": [{"id": s["id"], "name": s["name"], "kind": s["kind"]} for s in sources],
+        "sources": [{"id": s["id"], "name": s["name"], "kind": s["kind"], **({"deleted": True} if s.get("deleted") else {})}
+                    for s in sources],
         "repo_url": None,
         "branch": None,
         "estimated_credits": _credits(run.credits_charged_c),
