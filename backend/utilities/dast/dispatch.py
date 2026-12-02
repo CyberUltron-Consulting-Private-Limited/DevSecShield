@@ -53,7 +53,7 @@ def _inflight_blocks(session: Session, profile: DastScanProfile) -> bool:
     scan = session.get(Scan, profile.inflight_scan_id)
     if scan is None:
         return False
-    if scan.scan_status in ("success", "failure"):
+    if scan.scan_status in ("success", "failure", "cancelled"):
         return False
     if scan.scan_status == "NOT_STARTED" and not scan.task_id:
         return False
@@ -163,15 +163,16 @@ def run_dast_from_profile(
             owner_user_id=owner,
             scan_type="dast",
             title=f"{profile.title} ({trigger})",
-            scan_status="NOT_STARTED",
+            scan_status="pending",
             credit_consumed=credits,
-            credit_charged=credits,
+            credit_charged=None,
             scan_metadata=redacted_meta,
             integration_settings=integration_settings or {},
         )
         session.add(scan)
         session.flush()
-        # Reserve inflight_scan_id BEFORE releasing the FOR UPDATE row lock (closes TOCTOU double-dispatch window).
+        # Reserve inflight_scan_id with scan_status="pending" BEFORE releasing the FOR UPDATE row lock
+        # so _inflight_blocks() immediately blocks any concurrent trigger (closes TOCTOU double-dispatch).
         profile.inflight_scan_id = scan.id
         session.add(profile)
         session.commit()
@@ -194,23 +195,6 @@ def run_dast_from_profile(
             )
             s.commit()
 
-    claim = None
-    with Session(engine) as session:
-        claim = session.exec(
-            update(Scan)
-            .where(
-                Scan.id == scan_id,
-                Scan.team_id == team_id,
-                Scan.scan_status == "NOT_STARTED",
-                Scan.task_id == None,  # noqa: E711
-            )
-            .values(scan_status="pending")
-        )
-        session.commit()
-        if claim.rowcount == 0:
-            _release_inflight()
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Scan has already started or is not ready")
-
     try:
         deduct_credits_from_team(team_id=team_id, credits=credits)
     except Exception:
@@ -218,11 +202,19 @@ def run_dast_from_profile(
             session.exec(
                 update(Scan)
                 .where(Scan.id == scan_id, Scan.scan_status == "pending", Scan.task_id == None)  # noqa: E711
-                .values(scan_status="NOT_STARTED")
+                .values(scan_status="NOT_STARTED", credit_charged=None)
             )
             session.commit()
         _release_inflight()
         raise
+
+    with Session(engine) as session:
+        session.exec(
+            update(Scan)
+            .where(Scan.id == scan_id)
+            .values(credit_charged=credits)
+        )
+        session.commit()
 
     dast_dict_context = {
         "target_url": target_url,

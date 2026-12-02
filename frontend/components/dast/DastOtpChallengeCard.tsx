@@ -46,7 +46,7 @@ export function DastOtpChallengeCard({ teamId, scanId, challenge }: DastOtpChall
     return challenge.status === "waiting";
   }, [challenge.challenge_id, challenge.status, submittedChallengeId]);
 
-  const isExpired = secondsLeft === 0 || challenge.status === "expired";
+  const isExpired = challenge.status === "expired" || (isWaiting && secondsLeft === 0);
 
   const submitMutation = useMutation({
     mutationFn: async () => {

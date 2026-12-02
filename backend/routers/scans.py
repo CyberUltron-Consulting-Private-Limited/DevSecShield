@@ -10,6 +10,7 @@ from bson.errors import InvalidId
 from fastapi import APIRouter, Form, UploadFile
 from fastapi import BackgroundTasks, Depends, HTTPException, Header, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from backend.utilities.ratelimit import RateLimiter
 from backend.utilities.rbac.policy import Access
@@ -47,6 +48,7 @@ from backend.utilities.db.finding_rows import StatusesUnavailable, StatusStoreDo
 from backend.utilities.team.branding import load_report_branding
 from backend.utilities.cbom_sources import export_slots as EXPORT_SLOTS
 from backend.utilities.team import (
+    check_if_user_is_admin_of_team,
     check_if_user_is_in_team,
 )
 from backend.utilities.integrations.jira import create_issue_in_project as create_issue_in_jira
@@ -418,18 +420,11 @@ async def get_scan(
                 SCAN_INFO = scan.info
 
         # Authoritative live OTP challenge status overlay from MongoDB (never returns otp_value):
-        # prevents stale Celery meta from regressing 'submitted'/'consumed' back to 'waiting'.
+        # always query the latest challenge for (scan_id, team_id) so Attempt 2 is never masked by cached Attempt 1.
         if type == "dast" and str(SCAN_STATUS or "").lower() == "started":
             from backend.utilities.dast.otp_challenge import get_live_otp_challenge
 
-            existing_cid = (
-                SCAN_INFO.get("otp_challenge", {}).get("challenge_id")
-                if isinstance(SCAN_INFO, dict) and isinstance(SCAN_INFO.get("otp_challenge"), dict)
-                else None
-            )
-            live_challenge = get_live_otp_challenge(
-                mongo_db, scan_id=scan_id, team_id=team_id, challenge_id=existing_cid
-            )
+            live_challenge = get_live_otp_challenge(mongo_db, scan_id=scan_id, team_id=team_id)
             if live_challenge is not None:
                 if live_challenge.get("status") in ("waiting", "submitted", "consumed"):
                     base_info = dict(SCAN_INFO) if isinstance(SCAN_INFO, dict) else {}
@@ -634,7 +629,7 @@ async def start_scan(
             from backend.utilities.validation_errors import public_errors
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=public_errors(list(ve.errors(include_input=False, include_url=False))),
+                detail=jsonable_encoder(public_errors(list(ve.errors(include_input=False, include_url=False)))),
             )
         
 
@@ -1162,7 +1157,7 @@ async def reinitialize_scan(
             from backend.utilities.validation_errors import public_errors
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=public_errors(list(ve.errors(include_input=False, include_url=False))),
+                detail=jsonable_encoder(public_errors(list(ve.errors(include_input=False, include_url=False)))),
             )
 
         # STEP [ 1 ] : =========== Check if user is in team ======================
@@ -1215,7 +1210,7 @@ async def estimate_credits_for_scan(
             from backend.utilities.validation_errors import public_errors
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=public_errors(list(ve.errors(include_input=False, include_url=False))),
+                detail=jsonable_encoder(public_errors(list(ve.errors(include_input=False, include_url=False)))),
             )
 
         console.print(f"Start scan payload: {safe_repr(start_scan_payload)}", style="bold yellow", markup=False)
@@ -1575,6 +1570,14 @@ async def submit_dast_scan_otp(
         ).first()
         if scan is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DAST scan not found")
+        if scan.owner_user_id is not None and scan.owner_user_id != user.id:
+            try:
+                check_if_user_is_admin_of_team(user.id, team_id, engine)
+            except HTTPException:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Only the scan owner or a team admin can submit an OTP for this scan",
+                ) from None
         if str(scan.scan_status or "").lower() != "started":
             return JSONResponse(
                 status_code=status.HTTP_409_CONFLICT,
@@ -1584,10 +1587,19 @@ async def submit_dast_scan_otp(
                 },
             )
 
-    return submit_otp_challenge(
-        mongo_db,
-        scan_id=scan_id,
-        team_id=team_id,
-        challenge_id=body.challenge_id.strip(),
-        otp_code=otp_code,
-    )
+    try:
+        return submit_otp_challenge(
+            mongo_db,
+            scan_id=scan_id,
+            team_id=team_id,
+            challenge_id=body.challenge_id.strip(),
+            otp_code=otp_code,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        console.print(f"Error submitting DAST OTP for scan {scan_id}: {type(exc).__name__}", style="bold red")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Error submitting OTP, please try again later",
+        ) from None

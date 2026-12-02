@@ -631,6 +631,7 @@ def _fill_otp_or_pin(
     timeout_ms: int = 15_000,
     *,
     allow_otp_fallbacks: bool = True,
+    clear_first: bool = False,
 ) -> None:
     """Fill a single OTP/MPIN box, split digit inputs, or Flutter semantics group via keyboard."""
     value = re.sub(r"\s+", "", str(value or ""))
@@ -647,6 +648,11 @@ def _fill_otp_or_pin(
             try:
                 locator.nth(idx).fill(ch)
             except Exception:
+                if clear_first:
+                    try:
+                        page.keyboard.press("Backspace")
+                    except Exception:
+                        pass
                 page.keyboard.type(ch, delay=40)
         return
 
@@ -656,6 +662,17 @@ def _fill_otp_or_pin(
         tag = (first.evaluate("el => el.tagName.toLowerCase()") or "").strip()
     except Exception:
         tag = ""
+
+    def _clear_active_input() -> None:
+        if not clear_first:
+            return
+        try:
+            page.keyboard.press("Control+A")
+            page.keyboard.press("Backspace")
+            for _ in range(max(len(value), 8)):
+                page.keyboard.press("Backspace")
+        except Exception:
+            pass
 
     if tag != "input":
         nested = first.locator("input")
@@ -669,6 +686,11 @@ def _fill_otp_or_pin(
                 try:
                     nested.nth(idx).fill(ch)
                 except Exception:
+                    if clear_first:
+                        try:
+                            page.keyboard.press("Backspace")
+                        except Exception:
+                            pass
                     page.keyboard.type(ch, delay=40)
             return
         if ncount == 1:
@@ -686,6 +708,7 @@ def _fill_otp_or_pin(
                         first.evaluate("el => { el.focus && el.focus(); el.click && el.click(); }")
                     except Exception:
                         pass
+            _clear_active_input()
             page.keyboard.type(value, delay=40)
             return
 
@@ -693,11 +716,13 @@ def _fill_otp_or_pin(
     first.click()
     if max_len == "1" and len(value) > 1:
         # Many React/Next OTP widgets auto-advance focus on each keystroke when maxlength="1"
+        _clear_active_input()
         page.keyboard.type(value, delay=40)
     else:
         try:
             first.fill(value)
         except Exception:
+            _clear_active_input()
             page.keyboard.type(value, delay=40)
 
 
@@ -973,7 +998,7 @@ def login_with_otp_form(
                         raise DastAuthError("OTP value could not be resolved")
                     all_submitted_otps.append(otp_value)
 
-                    _fill_otp_or_pin(page, auth.xpath_of_otp_field or "", otp_value, timeout_ms=min(timeout_ms, 20_000), allow_otp_fallbacks=True)
+                    _fill_otp_or_pin(page, auth.xpath_of_otp_field or "", otp_value, timeout_ms=min(timeout_ms, 20_000), allow_otp_fallbacks=True, clear_first=(attempt > 1))
                     pre_otp_url = page.url or ""
                     _click_xpath_resilient(
                         page, auth.xpath_of_submit_button or "", timeout_ms=timeout_ms

@@ -24,8 +24,8 @@ PATTERNS = [
     (re.compile(r'(secret.*?[:=]\s*["\']?)([^\s"\']{8,})', re.I), r'\1[REDACTED]'),
     (re.compile(r'(\b(?:otp_code|otp_value|otp|mpin|totp_secret)\s*[:=]\s*["\']?)([^\s"\',}]+)', re.I), r'\1[REDACTED]'),
     (re.compile(r'(\b(?:session_cookie|auth_header_value)\s*[:=]\s*["\']?)([^\r\n"\']+)', re.I), r'\1[REDACTED]'),
-    (re.compile(r'(\b(?:Cookie|Authorization)\s*:\s*)([^\r\n]+)', re.I), r'\1[REDACTED]'),
-    (re.compile(r'(\b(?:local_storage_json|session_storage_json)\s*[:=]\s*)(\{[^}]*\})', re.I), r'\1[REDACTED]'),
+    (re.compile(r'(\b(?:Cookie|Authorization)\s*:\s*)([^\r\n"\'\\}]+)', re.I), r'\1[REDACTED]'),
+    (re.compile(r'(\b(?:local_storage_json|session_storage_json)\s*[:=]\s*["\']?)(\{[^}]*\})', re.I), r'\1[REDACTED]'),
 ]
 
 UNREDACTABLE = "[log message withheld: it could not be redacted]"

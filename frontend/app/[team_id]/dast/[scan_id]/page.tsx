@@ -98,12 +98,14 @@ export default function DASTPage() {
       <div className="flex-1 min-h-[75vh] md:min-h-0 min-w-0 bg-white dark:bg-zinc-900 overflow-auto">
         <div className="mx-auto">
           {otpChallenge ? (
-            <DastOtpChallengeCard
-              key={otpChallenge.challenge_id}
-              teamId={team_id}
-              scanId={scan_id}
-              challenge={otpChallenge}
-            />
+            <ReadOnlyGate permission="scan.run">
+              <DastOtpChallengeCard
+                key={otpChallenge.challenge_id}
+                teamId={team_id}
+                scanId={scan_id}
+                challenge={otpChallenge}
+              />
+            </ReadOnlyGate>
           ) : null}
           {failureReason ? (
             <div
