@@ -229,9 +229,11 @@ def algorithm_oid(
     if "RC2" in up and mode and mode.upper() == "CBC":
         return "1.2.840.113549.3.2"
     if up.startswith("DES") or up == "DES":
-        if mode and mode.upper() == "CBC":
-            return "1.3.14.3.2.7"  # desCBC
-        return None
+        # OIW single DES modes: desECB .6, desCBC .7, desOFB .8, desCFB .9 (review
+        # 6151264901 m1: DES-ECB carried no OID)
+        des = {"ECB": "1.3.14.3.2.6", "CBC": "1.3.14.3.2.7", "OFB": "1.3.14.3.2.8",
+               "CFB": "1.3.14.3.2.9"}
+        return des.get(mode.upper()) if mode else None
 
     # Asymmetric families (key-size independent OIDs).
     if "RSA" in up:

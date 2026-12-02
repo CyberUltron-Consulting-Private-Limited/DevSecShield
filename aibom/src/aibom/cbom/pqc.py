@@ -196,9 +196,10 @@ _SIZED_TARGET: tuple[tuple[int, str], ...] = (
     (128, "ML-KEM-768 (FIPS 203) / ML-DSA-65 (FIPS 204)"),
     (0, "ML-KEM-768 (FIPS 203) / ML-DSA-65 (FIPS 204)"),
 )
-# CNSA 2.0 National Security System transition milestones (NSA CNSA 2.0 FAQ: each
-# category has a "support and prefer by" and an "exclusively use by" year; NSM-10 sets
-# 2035 for all NSS). Both years are labelled (pre-staging QA 3, N15).
+# CNSA 2.0 National Security System transition milestones (NSA CNSA 2.0 advisory
+# PP-22-1338, Sept 2022: each category has a "support and prefer by" and an
+# "exclusively use by" year; NSM-10 sets 2035 for all NSS). Both years are labelled
+# (pre-staging QA 3, N15).
 _CNSA_TIMELINE = (
     "CNSA 2.0 NSS milestones (prefer by / exclusively by): software/firmware signing "
     "2025/2030, networking equipment 2026/2030, operating systems 2027/2033, "

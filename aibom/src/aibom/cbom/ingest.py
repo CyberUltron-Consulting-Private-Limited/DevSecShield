@@ -325,8 +325,9 @@ def _older_than_16(version: str) -> bool:
 
 # what a ZeroShield run export's part describes (``zs:part_of``): a certificate's
 # signature algorithm, public key and key algorithm; a key's algorithm; a TLS cipher
-# suite's algorithms (pre-staging QA 3, N6)
-_PART_OF = frozenset({"certificate", "key", "cipher_suite"})
+# suite's algorithms (pre-staging QA 3, N6); a Kerberos account's key types (review
+# 6151264901 n2)
+_PART_OF = frozenset({"certificate", "key", "cipher_suite", "kerberos_key"})
 
 
 def _is_certificate_part(comp: dict[str, Any]) -> bool:
