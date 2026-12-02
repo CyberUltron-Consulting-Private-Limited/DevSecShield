@@ -79,3 +79,14 @@ test("N13: the register shows the PDF's reason words, never the raw code", () =>
   assert.doesNotMatch(src, /humanize\(r\.q_reason\)/);
   assert.doesNotMatch(src, /humanize\(code\)/);
 });
+
+test("review 6151400288 M1: the wave board names what only a deleted source read and counts it in no wave", async () => {
+  const { deletedWavesNote } = await import("./RunSections");
+  assert.equal(deletedWavesNote(0), null);
+  assert.match(deletedWavesNote(1) ?? "", /^1 asset read only by a source deleted since keeps its plan and is counted in no wave\.$/);
+  assert.match(deletedWavesNote(2) ?? "", /^2 assets .* keep their plan and are counted in no wave\.$/);
+  const src = fs.readFileSync(path.join(__dirname, "RunSections.tsx"), "utf8");
+  assert.match(src, /!it\.source_deleted && \(c\.wave == null/);
+  const view = fs.readFileSync(path.join(__dirname, "views", "RemediationView.tsx"), "utf8");
+  assert.match(view, /deletedSource=\{run\.waves\.data\?\.deleted_source\}/);
+});

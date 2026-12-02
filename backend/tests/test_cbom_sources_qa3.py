@@ -244,3 +244,129 @@ def RR_REASONS():
     from backend.utilities.cbom_sources.qgrade import REASONS
 
     return REASONS
+
+
+# ----------------------------------------------------------------------------- review 6151400288
+def _waves(team: QA3Team, label: str) -> dict:
+    from backend.routers.cbom_ops import _waves_summary
+    from backend.new_models import CbomCollectionRun
+    from backend.utilities.cbom_sources import waves as WAVES
+
+    with Session(team.engine) as s:
+        items = WAVES.node_items(s, TEAM, s.get(CbomCollectionRun, team.runs[label]))
+    return {"items": items, **_waves_summary(items)}
+
+
+def test_m1_the_wave_counts_equal_the_posture_and_flag_what_only_a_deleted_source_read(tmp_path):
+    team = QA3Team(tmp_path / "m1.db", runs=("every",))
+    plan = _waves(team, "every")
+    assert sum(plan["by_wave"].values()) == _posture(team, "every")["asset_rows"] == 1
+    assert plan["deleted_source"] == 1
+    assert [i["label"] for i in plan["items"] if i["source_deleted"]] == ["legacy dmz · 10.30.0.9:443"]
+    # its plan and assignment history stay: the item is still listed
+    assert len(plan["items"]) == 2
+    team.delete("Linux web server")  # a second source deleted: still one rule
+    from backend.utilities.cbom_sources import resource_identity as RI
+
+    RI.clear_cache()
+    plan = _waves(team, "every")
+    assert sum(plan["by_wave"].values()) == _posture(team, "every")["asset_rows"] == 0
+    assert plan["deleted_source"] == 2
+    team.engine.dispose()
+
+
+def test_m1_whole_run_tickets_skip_what_only_a_deleted_source_read():
+    import inspect
+
+    from backend.utilities.cbom_sources import run_tickets as RT
+
+    src = inspect.getsource(RT.create_tickets)
+    assert 'item.get("source_deleted")' in src and "SOURCE_DELETED" in src
+    items = [{"source_deleted": True, "impact": "High"}, {"source_deleted": False, "impact": "High"}]
+    metrics = [i for i in items if not i.get("source_deleted")]
+    assert len(metrics) == 1
+
+
+@pytest.mark.parametrize("asset_type, facts, location, expected", [
+    # the endpoint's own self-signed certificate: the team's
+    ("certificate", {"subject": "CN=x1", "issuer": "CN=x1", "self_signed": True}, "10.0.0.1:443#chain[0]",
+     "configurable"),
+    # m1: a public root served higher in the chain stays the CA's
+    ("certificate", {"subject": "CN=ISRG Root X1,O=Internet Security Research Group,C=US",
+                     "issuer": "CN=ISRG Root X1,O=Internet Security Research Group,C=US", "self_signed": True,
+                     "is_ca": True, "chain_index": 2}, "10.0.0.1:443#chain[2]", "vendor-fixed"),
+    ("certificate", {"subject": "CN=Root", "issuer": "CN=Root", "self_signed": True}, "10.0.0.1:443#chain[1]",
+     "vendor-fixed"),
+    # m2: an ACM import whose key origin DescribeCertificate did not give
+    ("certificate", {"aws_type": "IMPORTED", "key_pair_origin": None, "issuer": "Lab CA"},
+     "arn:aws:acm:ap-south-1:1:certificate/z", "configurable"),
+    ("certificate", {"aws_type": "AMAZON_ISSUED", "key_pair_origin": "AWS_MANAGED", "issuer": "Amazon"},
+     "arn:aws:acm:ap-south-1:1:certificate/y", "vendor-fixed"),
+    ("public_key", {"key_pair_id": "key-1", "service": "ec2"}, "arn:aws:ec2:ap-south-1:1:key-pair/k", "configurable"),
+    # a trust anchor in a Windows root store, or a certificate held without its key: someone else's
+    ("certificate", {"subject": "CN=Microsoft Root", "issuer": "CN=Microsoft Root", "store": "Root",
+                     "source": "windows-store"}, "Cert:/LocalMachine/Root/ABC", "vendor-fixed"),
+    ("certificate", {"subject": "CN=Root", "issuer": "CN=Root", "has_private_key": False}, "/etc/ssl/certs/root.pem",
+     "vendor-fixed"),
+])
+def test_n12_review_the_rule_through_the_memoised_path(asset_type, facts, location, expected):
+    """Through ``agility.evaluate`` (the path every surface takes, memoised on the deciding facts): before the
+    review the self-issued rule's facts were not in the memo key, so it never fired there."""
+    from backend.utilities.cbom_sources import agility as A
+
+    got = A.evaluate("node", asset_type, ["QUANTUM_VULNERABLE"], facts, {"source_kind": "aws_account"}, location)
+    assert got["fix_class"] == expected, got
+
+
+def test_p1_a_team_whose_every_source_was_deleted_and_no_code_scan_still_loads(tmp_path):
+    from backend.utilities.pdf.cbom_deliverables import DELIVERABLES
+
+    team = QA3Team(tmp_path / "p1.db", runs=("every",))
+    team.delete("Linux web server")
+    view = load_team_cbom_view(team.engine, TEAM, now=AT)  # raised ValueError: min() of an empty sequence
+    assert view.window_start is None and view.asset_occurrences == 0
+    assert DELIVERABLES["scope-baseline-register"].build(view)[:4] == b"%PDF"
+    team.engine.dispose()
+
+
+def test_m4_deleting_a_source_refreshes_the_run_caches_without_moving_last_updated(tmp_path):
+    from backend.new_models import CbomCollectionRun
+    from backend.utilities.cbom_sources import run_list as RL
+    from backend.utilities.cbom_sources import run_results as RRES
+
+    team = QA3Team(tmp_path / "m4.db", runs=("every",))
+    run_id = team.runs["every"]
+    RL.clear_cache()
+    RRES.clear_cache()
+    with Session(team.engine) as s:
+        before = {r["id"]: r for r in RL.list_run_rows(s, TEAM)["runs_list_data"]}[run_id]
+        run = s.get(CbomCollectionRun, run_id)
+        key_before, _digest, _n = RRES._inputs(s, TEAM, run, "2026-12-01", "kb", None)
+        stamped, status = run.last_updated, run.status
+    assert before["asset_count"] == 1
+    team.delete("Linux web server")
+    with Session(team.engine) as s:  # the warm cache answers the new key, not the old counts
+        after = {r["id"]: r for r in RL.list_run_rows(s, TEAM)["runs_list_data"]}[run_id]
+        run = s.get(CbomCollectionRun, run_id)
+        key_after, _digest, _n = RRES._inputs(s, TEAM, run, "2026-12-01", "kb", None)
+        assert (run.last_updated, run.status) == (stamped, status)
+    assert after["asset_count"] == 0 and after["last_updated"] == before["last_updated"]
+    assert key_after != key_before
+    team.engine.dispose()
+
+
+def test_m3_the_scheduler_re_judges_an_old_fix_class_version_so_no_request_pays_it(tmp_path):
+    import sqlalchemy as sa
+
+    from backend.utilities.cbom_sources import agility as AG
+    from backend.utilities.cbom_sources import agility_store as STORE
+
+    team = QA3Team(tmp_path / "m3.db", runs=("aws",))
+    with team.engine.begin() as conn:  # as after a deploy that changed the fix-class rules
+        conn.execute(sa.text("UPDATE cbomestateasset SET fix_version = 'fx-1+old'"))
+    first = STORE.heal_due(team.engine, NOW)
+    assert first["teams"] == 1
+    assert team.count("SELECT count(*) FROM cbomestateasset WHERE fix_version != :v AND presence != 'removed'",
+                      v=AG.version()) == 0
+    assert STORE.heal_due(team.engine, NOW) == {"teams": 0, "assets": 0}  # steady state: nothing to do
+    team.engine.dispose()

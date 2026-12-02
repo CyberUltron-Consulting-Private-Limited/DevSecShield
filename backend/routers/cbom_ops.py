@@ -428,10 +428,17 @@ async def delete_schedule(team_id: TeamId, schedule_id: ObjectId, Authorization:
 
 # ============================================================================ remediation waves
 def _waves_summary(items: list[dict]) -> dict:
+    """``by_wave`` counts the run's assets per wave; an asset only a since-deleted source read is listed (flagged
+    ``source_deleted``, its plan kept) but counted apart as ``deleted_source`` (review 6151400288 M1: the waves said 57
+    where the posture said 56)."""
     by_wave: dict[str, int] = {}
+    deleted = 0
     for item in items:
+        if item.get("source_deleted"):
+            deleted += 1
+            continue
         by_wave[str(item["wave"] or "none")] = by_wave.get(str(item["wave"] or "none"), 0) + 1
-    return {"by_wave": by_wave, "labels": {str(k): v for k, v in WAVES.WAVE_LABEL.items()},
+    return {"by_wave": by_wave, "deleted_source": deleted, "labels": {str(k): v for k, v in WAVES.WAVE_LABEL.items()},
             "rules": {str(k): v for k, v in WAVES.WAVE_RULE.items()}}
 
 

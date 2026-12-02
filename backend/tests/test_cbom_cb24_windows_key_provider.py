@@ -72,7 +72,10 @@ def test_the_lab_certificates_are_no_longer_unknown(node):
     rows = W.parse_certificates(json.dumps(T.lab_rows()))
     for row in rows:
         _result, qv = _fix(row)
-        assert qv["class"] == "vendor-fixed" and qv["rule"] == "R-INFERRED", (row["thumbprint"], qv)
+        # pre-staging QA 3 N12: a self-signed certificate the team holds the key of is the team's to replace
+        # (R-TYPE configurable); one a CA issued stays the table's class (vendor-fixed, inferred)
+        want = ("configurable", "R-TYPE") if row["subject"] == row["issuer"] else ("vendor-fixed", "R-INFERRED")
+        assert (qv["class"], qv["rule"]) == want, (row["thumbprint"], qv)
     old = W.parse_certificates(T.CERTS_JSON)  # the same certificates from a node before PR-4b
     for row in old:
         _result, qv = _fix(row)

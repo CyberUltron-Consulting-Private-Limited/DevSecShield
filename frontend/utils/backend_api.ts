@@ -5372,9 +5372,9 @@ export interface CbomRunAssetItem extends CbomAsset {
     ticket_url?: string | null
     /** Staging QA round 2 (D7 grade, item 5): a probed TLS endpoint's grade, exactly as D7 prints it (network_estate.grade_tls); null otherwise */
     tls_grade?: CbomTlsGrade | null
-    /** Staging QA round 2 (one resource once, item 1): the other sources of the run that read the same resource (the row is the newest read) */
     /** a row only a since-deleted source read: listed, counted in no figure (pre-staging QA 3 Q101) */
     source_deleted?: boolean
+    /** Staging QA round 2 (one resource once, item 1): the other sources of the run that read the same resource (the row is the newest read) */
     also_seen?: string[]
     /** W2b (PARITY.md S13): the code page's finding fields for a run asset */
     bom_ref?: string | null

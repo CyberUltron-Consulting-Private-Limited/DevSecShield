@@ -3756,8 +3756,10 @@ def merge_collections(view: TeamCbomView, rows: Sequence[Any], collections: Sequ
     merged = replace(
         view, scans_total=view.scans_total + count, eligible=view.eligible + count, included=view.included + count,
         fidelity_full=view.fidelity_full + count,
-        window_start=min([*seen, *([view.window_start] if view.window_start else [])]),
-        window_end=max([*seen, *([view.window_end] if view.window_end else [])]),
+        # review 6151400288 P1: a team with no code scan whose every source was deleted has no current collection
+        # (``aggs`` holds current ones only): no window, never min() of nothing (every deliverable raised ValueError)
+        window_start=min([*seen, *([view.window_start] if view.window_start else [])], default=None),
+        window_end=max([*seen, *([view.window_end] if view.window_end else [])], default=None),
         fingerprint=digest, sources=tuple(source_rows), assets=tuple(assets), certs=tuple(certs), posture=posture,
         libs=_merge_sources_libs(view.libs, components), frameworks=frameworks, requirements=requirements,
         compliance_sources_pooled=view.compliance_sources_pooled + pooled,

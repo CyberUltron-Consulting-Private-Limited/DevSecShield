@@ -321,10 +321,8 @@ def _capability(code: str, asset_type: str, facts: dict[str, Any], ctx: dict[str
             return _result(code, "configurable", "R-TYPE", "a key the team generates: generate a replacement with the "
                            "algorithm the platform that uses it accepts and swap it in", capability=True,
                            fact=f"user-generated {asset_type.replace('_', ' ')}")
-        if asset_type in ("certificate", "k8s_certificate") and (
-                facts.get("self_signed") is True or facts.get("key_pair_origin") == "CUSTOMER_PROVIDED" or (
-                    facts.get("subject") and facts.get("subject") == facts.get("issuer"))):
-            how = "self-signed" if facts.get("key_pair_origin") != "CUSTOMER_PROVIDED" else "imported with its own key"
+        how = facts["_self_issued"] if "_self_issued" in facts else self_issued(facts, None)
+        if asset_type in ("certificate", "k8s_certificate") and how:
             return _result(code, "configurable", "R-TYPE", "a certificate the team issues itself: issue and deploy the "
                            "replacement", capability=True, fact=f"certificate {how}")
         if asset_type in ("cloud_ca", "iam_certificate") or (asset_type == "certificate" and service == "acm"):
@@ -440,6 +438,32 @@ def _h(value: Any, limit: int = 80) -> Any:
     return UNREADABLE
 
 
+_CHAIN_AT = re.compile(r"#chain\[(\d+)\]")
+_TRUST_STORES = frozenset({"Root", "AuthRoot", "CA", "ThirdPartyRoot", "Disallowed", "TrustedPublisher"})
+
+
+def self_issued(facts: dict[str, Any], location: str | None) -> str | None:
+    """"self-signed" / "imported with its own key" for a certificate the team issued itself, else None (pre-staging
+    QA 3 N12). Only the endpoint's own certificate (``chain_index`` absent or 0, no ``#chain[n>0]`` in its location):
+    a public root served higher in the chain (ISRG Root X1) is self-signed too, and stays the CA's (review 6151400288
+    m1). An ACM import is the team's whether or not DescribeCertificate gave its key origin (m2)."""
+    index = facts.get("chain_index")
+    if isinstance(index, int) and not isinstance(index, bool) and index > 0:
+        return None
+    # a trust anchor someone else issued: a Windows root or intermediate store, or a certificate held without its key
+    if facts.get("store") in _TRUST_STORES or facts.get("has_private_key") is False:
+        return None
+    found = _CHAIN_AT.search(location or "") if isinstance(location, str) else None
+    if found and int(found.group(1)) > 0:
+        return None
+    if facts.get("key_pair_origin") == "CUSTOMER_PROVIDED" or facts.get("aws_type") == "IMPORTED":
+        return "imported with its own key"
+    subject, issuer = facts.get("subject"), facts.get("issuer")
+    if facts.get("self_signed") is True or (isinstance(subject, str) and subject and subject == issuer):
+        return "self-signed"
+    return None
+
+
 def _deciding(asset_type: str, facts: dict[str, Any], location: str | None) -> tuple:
     """The facts any rule reads (memo key; the rest of the facts never changes a class), each hashable."""
     arn = location if isinstance(location, str) and location.startswith("arn:") else facts.get("arn")
@@ -450,7 +474,9 @@ def _deciding(asset_type: str, facts: dict[str, Any], location: str | None) -> t
             UNREADABLE if _h(private) == UNREADABLE else bool(private),
             _h(facts.get("key_provider_class")), _h(facts.get("banner")), service,
             _h(facts.get("artifact_kind")), UNREADABLE if _h(classic) == UNREADABLE else bool(classic),
-            _h(facts.get("service"), 32), _h(facts.get("file_kind"), 16), _h(facts.get("tls_vulns")))
+            _h(facts.get("service"), 32), _h(facts.get("file_kind"), 16), _h(facts.get("tls_vulns")),
+            # the self-issued certificate rule's fact (N12), in the memo key so two certificates never share a class
+            self_issued(facts, location) if asset_type in ("certificate", "k8s_certificate") else None)
 
 
 def _ctx_key(ctx: dict[str, Any]) -> tuple:
@@ -460,10 +486,10 @@ def _ctx_key(ctx: dict[str, Any]) -> tuple:
 @lru_cache(maxsize=16384)
 def _evaluate(kb_version: str, ns: str, asset_type: str, codes: tuple[str, ...], deciding: tuple, ctx_key: tuple
               ) -> tuple[dict[str, Any], tuple[dict[str, Any], ...], str, tuple[str, ...]]:
-    store, token, source, private, provider, banner, service, artifact, classic, svc, file_kind, vulns = deciding
+    store, token, source, private, provider, banner, service, artifact, classic, svc, file_kind, vulns, issued = deciding
     facts = {"store": store, "token_class": token, "source": source, "has_private_key": private,
              "key_provider_class": provider, "banner": banner, "_aws_service": service, "artifact_kind": artifact,
-             "classic": classic, "service": svc, "file_kind": file_kind, "tls_vulns": vulns}
+             "classic": classic, "service": svc, "file_kind": file_kind, "tls_vulns": vulns, "_self_issued": issued}
     ctx = dict(zip(("lane", "source_kind", "provider", "operated_by"), ctx_key))
     per = tuple(code_class(ns, code, asset_type, facts, ctx) for code in codes)
     whole = asset_class(list(per))

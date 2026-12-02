@@ -9,9 +9,11 @@ Counts are the run's verdict AS COLLECTED (``counts_basis``): severity = the sto
 not a ``coverage`` row ("could not read X"), informational = the other assets, quantum-vulnerable = assets stored with
 ``quantum_vulnerable`` true. That is exactly what ``cbom_metrics.summarize_code_rows`` counts over
 ``collections_view.node_row`` rows judged at collection (``node_row`` makes an asset a finding iff it has an impact),
-so a run row and a code-scan row use one rule (test B3). ``asset_count`` is every stored row of the run, coverage rows
-included: the number Review & Run (``GET /runs``) and the run's assets API (``total`` / ``all_total``) show (issue #159).
-Both run lists take it from ``asset_counts`` (Rule P: one function; test_cbom_159_run_asset_count_single_source.py).
+so a run row and a code-scan row use one rule (test B3). ``asset_count`` is the run's asset rows, ``coverage`` rows and
+rows only a since-deleted source read left out (pre-staging QA 3 N10 / Q1-01): the posture's ``asset_rows``, the number
+Review & Run (``GET /runs``) and the results header show; the run's assets API lists the coverage rows too (``total``,
+its ``coverage`` type facet) (issue #159). Both run lists take it from ``asset_counts`` (Rule P: one function;
+test_cbom_159_run_asset_count_single_source.py).
 
 Database work per list request (independent of the number of runs listed): one query for the page of runs, one count,
 one grouped count over ``cbomcollectedasset (run_id, impact, quantum_vulnerable)`` and one over ``(run_id)``
@@ -231,10 +233,15 @@ def grouped_counts(session: Session, team_id: int, run_ids: Iterable[int]) -> di
 
 
 def _counts_for(session: Session, team_id: int, runs: list[CbomCollectionRun]) -> dict[int, dict[str, Any]]:
+    from backend.utilities.cbom_sources import resource_identity as RI
+
     found: dict[int, dict[str, Any]] = {}
     missing: list[CbomCollectionRun] = []
+    # the jobs of sources deleted since are part of the key: a delete changes the counts without moving the run's
+    # ``last_updated`` (review 6151400288 m4)
+    history = RI.history_jobs(session, team_id, [int(r.id) for r in runs])
     for run in runs:
-        hit = _COUNTS.get(_cache_key(run)) if run.status in FINISHED else None
+        hit = _COUNTS.get((*_cache_key(run), history[int(run.id)])) if run.status in FINISHED else None
         if hit is not None:
             found[int(run.id)] = hit
         else:
@@ -243,7 +250,7 @@ def _counts_for(session: Session, team_id: int, runs: list[CbomCollectionRun]) -
     for run in missing:
         counts = fresh[int(run.id)]
         if run.status in FINISHED:
-            _COUNTS.put(_cache_key(run), counts)
+            _COUNTS.put((*_cache_key(run), history[int(run.id)]), counts)
         found[int(run.id)] = counts
     return found
 
