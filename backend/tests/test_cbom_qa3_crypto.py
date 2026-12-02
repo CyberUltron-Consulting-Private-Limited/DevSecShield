@@ -183,3 +183,119 @@ def test_code_scan_pdf_cites_the_entity_rbi_direction_as_d14(entity: str, para: 
     assert para in text, text
     assert authored.rbi_mapping_note(entity).split(" It is not")[0] in text
     assert "Cyber Security Framework, 2016" not in text
+
+
+# ------------------------------------------------------------------------------------------------ review 6151264901 M1
+# The weak-class probe list alone is not the server's accepted-suite list: these two endpoints (QA local3 run 1) were
+# "not graded" on dev and became B 96 / C 80 with a false "no forward secrecy" cap although TLS 1.3 / X25519 was
+# negotiated.
+PROBE_ONLY_443 = {"service": "tls", "negotiated_version": "TLSv1.3", "negotiated_group": "X25519",
+                  "versions": {"SSLv3": False, "TLSv1.0": True, "TLSv1.1": False, "TLSv1.2": True, "TLSv1.3": True},
+                  "weak_ciphers_accepted": {"static_rsa": ["TLS_RSA_WITH_AES_128_GCM_SHA256"]}, "tls": True}
+PROBE_ONLY_636 = {"service": "ldap", "ldap_tls_mode": "ldaps", "negotiated_version": "TLSv1.3",
+                  "negotiated_group": "X25519", "tls": True,
+                  "versions": {"SSLv3": False, "TLSv1.0": True, "TLSv1.1": True, "TLSv1.2": True, "TLSv1.3": True},
+                  "weak_ciphers_accepted": {"obsolete": ["TLS_RSA_WITH_3DES_EDE_CBC_SHA"],
+                                            "static_rsa": ["TLS_RSA_WITH_AES_128_GCM_SHA256"]}}
+
+
+@pytest.mark.parametrize("facts", [PROBE_ONLY_443, PROBE_ONLY_636], ids=["10.232.0.101:443", "dc1.corp.test:636"])
+def test_probe_only_endpoints_stay_not_graded(facts: dict) -> None:
+    grade = NE.grade_tls(facts, DAY)
+    assert grade.letter == "-" and grade.text == "not graded", grade
+    assert grade.caps == ("not enough handshake data to grade",)
+    assert not any("forward secrecy" in c for c in grade.caps)
+
+
+def test_probe_only_anonymous_hit_is_f_with_its_reason() -> None:
+    facts = {**PROBE_ONLY_443, "weak_ciphers_accepted": {"obsolete": ["TLS_ECDH_anon_WITH_AES_128_CBC_SHA"]}}
+    grade = NE.grade_tls(facts, DAY)
+    assert grade.letter == "F" and grade.score is None, grade
+    assert "NULL, EXPORT or anonymous suite accepted" in grade.caps
+
+
+def test_negotiated_tls13_or_ecdhe_group_is_forward_secrecy() -> None:
+    facts = {**PROBE_ONLY_443, "negotiated_cipher": "TLS_RSA_WITH_AES_128_GCM_SHA256"}
+    grade = NE.grade_tls(facts, DAY)
+    assert not any("forward secrecy" in c for c in grade.caps), grade
+    tls12 = {**facts, "negotiated_version": "TLSv1.2", "negotiated_group": "X25519"}
+    assert not any("forward secrecy" in c for c in NE.grade_tls(tls12, DAY).caps)
+    no_group = {**tls12, "negotiated_group": ""}
+    assert "no forward secrecy (no ECDHE, DHE or TLS 1.3 suite accepted)" in NE.grade_tls(no_group, DAY).caps
+
+
+# ------------------------------------------------------------------------------------------------ review 6151264901 m2
+def test_cnsa_sources_are_the_2022_advisory_and_the_faq_dates_are_printed() -> None:
+    from backend.utilities.pdf import cbom_deliverable_text as T
+
+    rows = T.pqc_timeline_rows()
+    pairs = next(r for r in rows if "prefer by / exclusively by" in r.milestone)
+    assert pairs.source == "NSA CNSA 2.0 advisory (Sept 2022)"
+    faq = next(r for r in rows if "1 Jan 2027" in r.milestone)
+    assert faq.url.endswith("CSI_CNSA_2.0_FAQ_.PDF") and "FAQ" in faq.source
+    for date in ("1 Jan 2027", "31 Dec 2030", "31 Dec 2031"):
+        assert date in faq.milestone
+
+
+# ------------------------------------------------------------------------------------------------ review 6151264901 m3
+def test_cloud_root_ca_has_subject_and_issuer_in_the_run_cbom():
+    from types import SimpleNamespace
+
+    from backend.utilities.cbom_sources import inventory as INV
+
+    facts = {"key_alg": "RSA_2048", "sig_alg": "SHA256WITHRSA", "status": "ACTIVE", "ca_type": "ROOT",
+             "not_after": "2027-11-17T11:49:20Z", "not_before": "2026-11-17T10:49:20Z", "is_ca": True, "source": "aws"}
+    row = SimpleNamespace(
+        id=16, job_id=1, attempt=1, created_at=None, source_id=1, asset_type="cloud_ca", cdx_type="certificate",
+        name="CN=ZeroShield-AWS-PCA-Test", algorithm="RSA", key_size=2048, protocol=None, target="aws:444455556666",
+        location="arn:aws:acm-pca:ap-south-1:444455556666:certificate-authority/ca429b08", facts=facts,
+        finding=None, finding_codes=[], impact="Info", quantum_vulnerable=True, collection=None)
+    view = {"impact": "Info", "finding": None, "finding_codes": [], "as_of_run": None}
+    comp = INV._component(row, "aws-pca-test", view=view)
+    cert = comp["cryptoProperties"]["certificateProperties"]
+    assert cert["subjectName"] == cert["issuerName"] == "CN=ZeroShield-AWS-PCA-Test"
+
+
+# ------------------------------------------------------------------------------------------------ review 6151264901 m4
+def test_a_certificate_is_deleted_only_when_every_sighting_says_so():
+    from backend.utilities.cbom_sources import cert_estate as CE
+
+    deleted = {"source": "aws", "ca_type": "ROOT", "status": "DELETED"}
+    live = {"source": "aws", "ca_type": "ROOT", "status": "ACTIVE"}
+    assert CE._lifecycle_of_all([deleted, deleted]) == "deleted"
+    assert CE._lifecycle_of_all([deleted, live]) == ""
+    assert CE._lifecycle_of_all([live, deleted]) == ""
+    assert CE._lifecycle_of_all([deleted, {**deleted, "status": "REVOKED"}]) == "revoked"
+
+
+def test_the_d8_note_names_the_dropped_ca_arn():
+    import test_cbom_posture_qa2 as Q
+
+    from backend.utilities.cbom_sources.cert_estate import unique_certificates
+    from backend.utilities.pdf import cbom_cert_register_pdf as d8
+
+    view = Q._with_estate()
+    estate = unique_certificates(view)
+    assert estate.provider_deleted == 1
+    assert estate.provider_deleted_ids and estate.provider_deleted_ids[0].startswith("arn:aws:acm-pca:")
+    assert estate.provider_deleted_ids[0] in d8._scope_note(estate, view)
+
+
+# ------------------------------------------------------------------------------------------------ review 6151264901 n1
+def test_two_key_tdea_is_80_bits_and_xts_parameter_set_matches_its_strength():
+    from types import SimpleNamespace
+
+    from backend.utilities.cbom_sources import inventory as INV
+    from backend.utilities.cbom_sources.cdx_algorithm import describe
+
+    assert describe("3DES", key_size=128)["classicalSecurityLevel"] == 80
+    assert describe("3DES", key_size=192)["classicalSecurityLevel"] == 112
+    row = SimpleNamespace(
+        id=7, job_id=1, attempt=1, created_at=None, source_id=1, asset_type="disk_encryption", cdx_type="algorithm",
+        name="data_crypt", algorithm="aes-xts-plain64", key_size=512, protocol=None, target="10.20.0.3",
+        location="/dev/sdb1", facts={"cipher": "aes-xts-plain64"}, finding=None, finding_codes=[], impact="Info",
+        quantum_vulnerable=False, collection=None)
+    view = {"impact": "Info", "finding": None, "finding_codes": [], "as_of_run": None}
+    algo = INV._component(row, "linux", view=view)["cryptoProperties"]["algorithmProperties"]
+    assert algo["parameterSetIdentifier"] == "256" and algo["classicalSecurityLevel"] == 256
+

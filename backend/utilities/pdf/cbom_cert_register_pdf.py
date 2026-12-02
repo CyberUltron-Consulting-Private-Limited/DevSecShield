@@ -843,7 +843,9 @@ def _scope_note(estate: EstateResult, view: TeamCbomView | None = None) -> str:
                      f"{'is' if estate.deleted_only == 1 else 'are'} not listed.")
     if estate.provider_deleted:
         parts.append(f"{count_phrase(estate.provider_deleted)} the cloud provider reports deleted "
-                     f"{'is' if estate.provider_deleted == 1 else 'are'} not listed.")
+                     f"{'is' if estate.provider_deleted == 1 else 'are'} not listed: "
+                     f"{'; '.join(estate.provider_deleted_ids[:10])}"
+                     f"{f' and {estate.provider_deleted - 10} more' if estate.provider_deleted > 10 else ''}.")
     if estate.bundles_skipped:
         parts.append(f"{estate.bundles_skipped} trust-store bundle file row{'s' if estate.bundles_skipped != 1 else ''} "
                      "(a file of CA roots, not one certificate) not counted.")

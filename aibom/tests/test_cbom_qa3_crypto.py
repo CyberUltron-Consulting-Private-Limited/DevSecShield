@@ -134,7 +134,7 @@ def test_certin_oid_passes_with_counts_when_the_inventory_carries_oids() -> None
     row = _certin(result)["T9-Algorithms-OID"]
     assert row["verdict"] == "pass", row
     assert f"{len(with_oid)}/{len(algos)}" in row["evidence"], row
-    assert "no single registered OID" in row["evidence"], row
+    assert "does not resolve to one OID" in row["evidence"], row
 
 
 def test_certin_mode_passes_with_counts_when_block_ciphers_state_a_mode() -> None:
@@ -170,3 +170,52 @@ def test_cnsa_sentence_labels_prefer_and_exclusive_dates() -> None:
     for pair in ("2025/2030", "2026/2030", "2027/2033"):
         assert pair in text, text
     assert "2035" in text
+
+
+# ------------------------------------------------- review 6151264901 m1: OID gaps
+def test_des_modes_have_their_oiw_oids() -> None:
+    assert algorithm_oid("DES-ECB", "block-cipher", None, "ECB") == "1.3.14.3.2.6"
+    assert algorithm_oid("DES-CBC", "block-cipher", None, "CBC") == "1.3.14.3.2.7"
+    assert algorithm_oid("DES", "block-cipher", None, None) is None
+
+
+def test_certin_oid_is_not_a_pass_when_an_asset_lacks_the_oid_it_resolves_to() -> None:
+    from aibom.model.component import CryptoAssetComponent
+    from aibom.model.result import ScanResult
+
+    def algo(ref: str, name: str, **props: str) -> CryptoAssetComponent:
+        return CryptoAssetComponent(
+            name=name,
+            bom_ref=ref,
+            properties={"crypto:assetType": "algorithm", **props},
+        )
+
+    sha = algo("a", "SHA-256", **{"crypto:primitive": "hash",
+                                 "crypto:oid": "2.16.840.1.101.3.4.2.1"})
+    # DES-ECB resolves to desECB, but the scan did not stamp it: a gap, not a pass
+    des = algo("b", "DES-ECB", **{"crypto:primitive": "block-cipher",
+                                  "crypto:mode": "ECB"})
+    aes = algo("c", "AES", **{"crypto:primitive": "block-cipher"})  # nothing to pin
+    rows = _certin(ScanResult(subject={"name": "m1"}, components=[sha, des, aes]))
+    row = rows["T9-Algorithms-OID"]
+    assert row["verdict"] == "not_bom_evidenceable", row
+    assert list(row["refs"]) == ["b"], row
+    ok = _certin(ScanResult(subject={"name": "m1"}, components=[sha, aes]))
+    assert ok["T9-Algorithms-OID"]["verdict"] == "pass"
+    evidence = ok["T9-Algorithms-OID"]["evidence"]
+    assert "1/2 algorithm asset(s) carry crypto:oid" in evidence
+
+
+def test_engine_stamps_des_ecb_oid(tmp_path: Path) -> None:
+    (tmp_path / "Des.java").write_text(
+        'import javax.crypto.Cipher;\nclass D { Cipher c() throws Exception {\n'
+        '  return Cipher.getInstance("DES/ECB/PKCS5Padding"); } }\n',
+        encoding="utf-8",
+    )
+    bom = emit_cyclonedx(scan_crypto(str(tmp_path)))
+    des = [
+        c for c in bom["components"] if c.get("name", "").upper().startswith("DES")
+    ]
+    assert des and all(
+        (c.get("cryptoProperties") or {}).get("oid") == "1.3.14.3.2.6" for c in des
+    ), des

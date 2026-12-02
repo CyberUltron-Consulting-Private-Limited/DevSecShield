@@ -983,8 +983,15 @@ def _component(row: CbomCollectedAsset, source_name: str | None, view: dict[str,
     algorithm = row.algorithm
     if crypto["assetType"] == "certificate":
         refs = _certificate_parts(row, facts, size, curve, signature, parts if parts is not None else CertificateParts())
+        subject, issuer = _text(facts.get("subject"), 2048), _text(facts.get("issuer"), 2048)
+        if not subject and row.asset_type == "cloud_ca" and re.match(r"^[A-Za-z][A-Za-z0-9.]*=", str(name)):
+            # a cloud CA row stores its subject DN as its name (review 6151264901 m3: AWS Private CA without subject)
+            subject = _text(name, 2048)
+        if not issuer and subject and (str(facts.get("ca_type") or "").upper() == "ROOT"
+                                       or facts.get("self_signed") is True):
+            issuer = subject  # a root CA is self-issued
         crypto["certificateProperties"] = {
-            "subjectName": _text(facts.get("subject"), 2048), "issuerName": _text(facts.get("issuer"), 2048),
+            "subjectName": subject, "issuerName": issuer,
             "notValidBefore": _date_time(facts.get("not_before")), "notValidAfter": _date_time(facts.get("not_after")),
             **refs, "certificateFormat": "X.509", "certificateExtension": _text(facts.get("format"), 32) or "pem",
         }
@@ -1062,6 +1069,10 @@ def _component(row: CbomCollectedAsset, source_name: str | None, view: dict[str,
         for key in ("parameterSetIdentifier", "curve", "mode", "padding", "classicalSecurityLevel"):
             if key in described and key not in algo:
                 algo[key] = described[key]
+        if stated and "XTS" in stated.upper() and "parameterSetIdentifier" in described:
+            # an XTS key is two AES keys: aes-xts-plain64 with a 512-bit key is AES-256, so its parameter set is
+            # 256 like its strength (review 6151264901 n1)
+            algo["parameterSetIdentifier"] = described["parameterSetIdentifier"]
         level = described.get("nistQuantumSecurityLevel")
         if level is not None and not (level == 0 and verdict is False):
             algo.setdefault("nistQuantumSecurityLevel", level)

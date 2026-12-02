@@ -88,7 +88,11 @@ def _symmetric(upper: str, flat: str, key_size: int | None, mode: str | None) ->
                 "classicalSecurityLevel": 256, "nistQuantumSecurityLevel": 5,
                 **({"oid": "1.2.840.113549.1.9.16.3.18"} if aead else {})}
     if flat.startswith(("3DES", "TDEA", "DESEDE", "TRIPLEDES")) or "DESEDE3" in flat or "DES3" in flat:
-        out: dict[str, Any] = {"primitive": "block-cipher", "classicalSecurityLevel": 112, "nistQuantumSecurityLevel": 0}
+        # SP 800-57 Pt 1 r5 Table 2: three-key TDEA 112, two-key TDEA (a 112 / 128-bit key) at most 80 (review
+        # 6151264901 n1)
+        strength = 80 if key_size in (112, 128) else 112
+        out: dict[str, Any] = {"primitive": "block-cipher", "classicalSecurityLevel": strength,
+                               "nistQuantumSecurityLevel": 0}
         if mode:
             out["mode"] = _CDX_MODE.get(mode, "other")
         if mode == "CBC":
