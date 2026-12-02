@@ -126,7 +126,9 @@ def test_agent_scan_fails_closed_when_the_target_rebinds_to_private(monkeypatch)
     with pytest.raises(DastSsrfError, match="metadata"):
         agent.run()
     assert crawled == []  # nothing was crawled
-    assert agent.estimate_credits() == -1
+    with pytest.raises(DastSsrfError, match="metadata"):
+        agent.estimate_credits()
+    assert crawled == []  # estimate also fails closed without crawling
 
 
 # ---------------------------------------------------------------- Python HTTP (crawler, headers check)

@@ -251,8 +251,9 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan, regulatory_profile: dic
             # (utilities/db/metadata.py) and never returned, whatever an older row holds; "Run again" asks for it.
             auth = {k: auth[k] for k in _DAST_AUTH_KEYS if isinstance(auth.get(k), str)}
         scan_speed = _meta.get("scan_speed") if _meta.get("scan_speed") else None
-        urls_included = _scan_data.get("metadata",{}).get("urls_included",[])
-        urls_excluded = _scan_data.get("metadata",{}).get("urls_excluded",[])
+        _dast_run_meta = _scan_data.get("metadata", {}) if isinstance(_scan_data.get("metadata"), dict) else {}
+        urls_included = _dast_run_meta.get("urls_included", [])
+        urls_excluded = _dast_run_meta.get("urls_excluded", [])
 
         return {
             "target_url": target_url,
@@ -260,6 +261,8 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan, regulatory_profile: dic
             "scan_speed": scan_speed,
             "urls_included": urls_included,
             "urls_excluded": urls_excluded,
+            "auth_verified": _dast_run_meta.get("auth_verified"),
+            "egress": _dast_run_meta.get("egress"),
             # the start options, for "Run again" on a failed DAST scan (frontend utils/dastRerun.ts, X1 M2)
             "max_urls": _meta.get("max_urls"),
             "additional_urls_to_scan": _meta.get("additional_urls_to_scan"),
