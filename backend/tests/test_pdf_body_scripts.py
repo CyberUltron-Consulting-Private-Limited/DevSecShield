@@ -452,3 +452,82 @@ def test_a_certificate_cell_in_an_indian_script_keeps_its_line_cap_and_cuts_at_a
     assert lines[0].height == pytest.approx(para.height) and para.height > 3 * 8.6  # the taller Devanagari leading
     latin = register._lines("svc-1.corp.example.com", 40.0)
     assert all(line.para is None for line in latin)
+
+
+# Review 6154912951 m1: ZWJ/ZWNJ (category Cf) folded to "?" in the deliverables' sanitiser, and the shaper then drew
+# a dotted circle under the next mark (Bengali "র‍্যাব" printed "র?◌্যাব").
+BENGALI_ZWJ = "বাংলাদেশ ব্যাংক র‍্যাব সনদ"  # র‍্য: the joiner asks for the ya-phala form
+DEVANAGARI_ZWJ = "क्‍ष"  # half form of क before ष
+DEVANAGARI_ZWNJ = "क्‌ष"  # explicit halant, no conjunct
+MALAYALAM_CHILLU = "അവന്‍"  # old-style chillu n (ന്‍)
+JOINER_CASES = (BENGALI_ZWJ, DEVANAGARI_ZWJ, DEVANAGARI_ZWNJ, MALAYALAM_CHILLU)
+
+
+@needs_shaping
+@pytest.mark.parametrize("text", JOINER_CASES)
+def test_the_deliverable_sanitiser_keeps_zero_width_joiners_in_indian_text(text):
+    from backend.utilities.pdf.cbom_deliverable_common import pdf_multiline, pdf_plain, pdf_text
+
+    assert pdf_plain(text) == text
+    assert pdf_text(text) == text
+    assert pdf_multiline(f"{text}\n{text}") == f"{text}<br/>{text}"
+
+
+def test_a_joiner_outside_indian_text_still_folds_as_before():
+    """Latin text and emoji sequences are unchanged: a joiner is kept only after a character a report font draws in
+    a script face, so Helvetica text with a stray joiner prints exactly as before."""
+    from backend.utilities.pdf.cbom_deliverable_common import pdf_plain
+
+    assert pdf_plain("a‍b‌c") == "a?b?c"
+    assert pdf_plain("‍start") == "?start"
+    assert pdf_plain("\U0001f468‍\U0001f469") == "???"
+    assert pdf_plain("र‍्य", keep_scripts=False) == "????"  # canvas-drawn text folds every code point
+
+
+@needs_shaping
+def test_the_certificate_register_prints_a_bengali_name_with_a_joiner(tmp_path):
+    import test_cbom_deliverable_cert_register as reg
+
+    certs = [reg.cert_agg(1, subject_cn=DEVANAGARI_ZWJ + "-सेवा", issuer_cn=BENGALI_ZWJ, signed_by=()),
+             reg.cert_agg(2, subject_cn=MALAYALAM_CHILLU, issuer_cn=DEVANAGARI_ZWNJ + " प्रमाणन")]
+    out = _cert_register(tmp_path, certs, "d8-joiners")
+    raw = subprocess.run(["pdftotext", "-enc", "UTF-8", str(out), "-"], capture_output=True, check=True).stdout
+    text = raw.decode("utf-8")
+    flat = "".join(text.split())
+    assert "?" not in flat.replace("'?'", "")
+    assert "◌" not in text  # no dotted circle: the mark after the joiner is shaped onto its letter
+    for value in ("র‍্যাব", "ব্যাংক", "সনদ", DEVANAGARI_ZWJ, DEVANAGARI_ZWNJ, MALAYALAM_CHILLU):
+        assert value in flat, value
+    assert _private_use(flat) == []
+
+
+# Review 6154912951 m2: the character limit cut at ``limit - 1`` wherever it fell, so a 64-character name could end on
+# a virama before the ellipsis ("…सेक्षेत्…"). It now cuts between two syllables, as the line cap does.
+@pytest.mark.parametrize("text, limit", [
+    ("अत्यधिक-लम्बा-प्रमाणपत्र-नाम-जो-चार-पंक्तियों-से-अधिक-है-क्षेत्रीय-श्रृंगार", 64),
+    ("क्षेत्रीय" * 20, 64),
+    ("க்ஷேத்திரம்" * 20, 50),
+    ("র‍্যাবক্ষমতা" * 20, 64),
+    ("a" * 62 + "क्ष", 64),
+])
+def test_the_character_limit_cuts_between_two_syllables(text, limit):
+    from backend.utilities.pdf.cbom_deliverable_common import pdf_plain
+
+    if importlib.util.find_spec("uharfbuzz") is None:
+        pytest.skip("uharfbuzz not installed: Indian letters fold to '?'")
+    shown = pdf_plain(text, limit=limit)
+    assert shown.endswith("…") and len(shown) <= limit
+    body = shown[:-1]
+    assert text.startswith(body)
+    assert _bad_joins([body, text[len(body):]]) == [], shown[-6:]
+    assert len(body) >= limit - 12  # one syllable back at most, not a big jump
+
+
+def test_the_character_limit_of_latin_text_is_unchanged():
+    from backend.utilities.pdf.cbom_deliverable_common import pdf_plain
+
+    assert pdf_plain("x" * 100, limit=10) == "x" * 9 + "…"
+    assert pdf_plain("abc def ghi", limit=8) == "abc def…"
+    assert pdf_plain("abc def ghi", limit=5) == "abc…"  # trailing space dropped, as before
+    zalgo = "Z" + "́" * 40 + "algo"  # a mark run far longer than a syllable: cut inside it as before
+    assert pdf_plain(zalgo, limit=20) == pdf_plain(zalgo, limit=1000)[:19].rstrip() + "…"
