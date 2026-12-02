@@ -89,8 +89,8 @@ RUBRIC = (
           "is shown beside it.")),
     ("T", ("Certificate not trusted: the leaf is expired or self-signed, the chain ends at a CA the scan node's trust "
           "store does not hold, or a certificate in the chain is signed with SHA-1 (2009n). The letter it would have "
-          "is shown beside it. An endpoint that would get F is graded F, with the trust issues among its reasons (T "
-          "and M are for servers that are otherwise well configured).")),
+          "is shown beside it. An endpoint that would get D, E or F keeps that letter, with the trust issues among its "
+          "reasons (T and M are for servers that are otherwise well configured).")),
     ("Provisional", ("A grade followed by * was computed on an incomplete suite enumeration (handshake budget used up "
                     "or a version not read); the endpoint may accept more suites than listed.")),
     ("Divergence", ("Not tested, so never a cap: Heartbleed, ROBOT, POODLE (TLS), DROWN, Ticketbleed, CVE-2014-0224, "
@@ -371,6 +371,14 @@ def grade_tls(facts: Mapping[str, Any], as_of: Any = None, chain: Sequence[Any] 
     # but finds an anonymous suite must not grade on the negotiated suite alone (pre-staging QA 3, N2: "T (if
     # trusted: B)", score 97, for an endpoint accepting TLS_ECDH_anon_WITH_AES_128_CBC_SHA)
     probed = weak_probe_suites(facts)
+    if not names and offered and probed:
+        # only the weak-class probes listed suites: they are not the server's accepted list (review 6151264901 M1:
+        # 10.232.0.101:443 graded B 96 on them alone). A NULL, EXPORT or anonymous hit decides by itself (F); anything
+        # else leaves too little handshake data to grade.
+        fatal = [r for r in ("NULL cipher", "EXPORT", "anonymous key exchange") if r in weak_by_name(probed)]
+        if fatal:
+            return Grade("F", None, caps=("NULL, EXPORT or anonymous suite accepted",))
+        return Grade("-", None, caps=("not enough handshake data to grade",))
     names += [n for n in probed if n not in names]
     if not offered or not names:
         return Grade("-", None, caps=("not enough handshake data to grade",))
@@ -380,8 +388,14 @@ def grade_tls(facts: Mapping[str, Any], as_of: Any = None, chain: Sequence[Any] 
     weak = facts.get("weak_ciphers_accepted") if isinstance(facts.get("weak_ciphers_accepted"), Mapping) else {}
     upper = [n.upper() for n in names]
     # forward secrecy: an (EC)DHE suite, its OpenSSL alias EDH- (EDH-RSA-DES-CBC3-SHA, review 6058574998 F6), or TLS 1.3
+    # without a per-version enumeration, a negotiated TLS 1.3 handshake or a negotiated key-exchange group (a group is
+    # ephemeral (EC)DHE: static RSA has none) is forward secrecy too (review 6151264901 M1); an enumeration that lists
+    # no forward-secret suite still decides
+    negotiated_group = norm_group(facts.get("negotiated_group") or facts.get("group"))
     has_fs = any("ECDHE" in n or "DHE" in n or re.search(r"(^|[_-])EDH[_-]", n)
-                 or n.startswith(("TLS_AES_", "TLS_CHACHA20_")) for n in upper)
+                 or n.startswith(("TLS_AES_", "TLS_CHACHA20_")) for n in upper) \
+        or (not suites and (facts.get("negotiated_version") == "TLSv1.3"
+                            or (bool(negotiated_group) and not _is_sentinel_group(negotiated_group))))
     static_rsa = bool(weak.get("static_rsa")) or any(re.match(r"TLS_RSA_WITH", n) for n in names)
     kx = _kx_bits(facts, static_rsa and not has_fs, leaf_bits)
     bits = [_suite_bits(n) for n in names]
@@ -491,17 +505,17 @@ def grade_tls(facts: Mapping[str, Any], as_of: Any = None, chain: Sequence[Any] 
     if issues["sha1"] or ("SHA1" in str(leaf.get("sig_alg") or "").upper().replace("-", "")
                           and leaf.get("self_signed") is not True):
         trust.append("SHA-1 signature in the served chain")
-    if trust and letter == "F":
+    if trust and letter in ("D", "E", "F"):
         # T is the grade of a server that is otherwise well configured (Qualys, "New Grades for Trust (T) and Mismatch
-        # (M) Issues", 2014): an F stays F, and the trust issues are listed with its other reasons
-        return Grade("F", score, provisional, tuple(caps + trust), warnings=tuple(warnings))
+        # (M) Issues", 2014): a D, E or F stays itself (review 6151264901 n2), the trust issues listed with its reasons
+        return Grade(letter, score, provisional, tuple(caps + trust), warnings=tuple(warnings))
     if trust:
         return Grade("T", score, provisional, tuple(caps + trust), untrusted_letter=letter, warnings=tuple(warnings))
     server_name = str(facts.get("sni") or facts.get("server_name") or "").strip()
     if server_name and not re.fullmatch(r"[0-9.:\[\]a-fA-F]+", server_name) and leaf:
         covered = _names_cover(server_name, leaf)
-        if covered is False and letter == "F":
-            return Grade("F", score, provisional, tuple(caps + [f"certificate does not name {server_name}"]),
+        if covered is False and letter in ("D", "E", "F"):
+            return Grade(letter, score, provisional, tuple(caps + [f"certificate does not name {server_name}"]),
                          warnings=tuple(warnings))
         if covered is False:
             return Grade("M", score, provisional, tuple(caps + [f"certificate does not name {server_name}"]),
@@ -539,6 +553,13 @@ def norm_group(name: Any) -> str:
         found = algid.resolve(text)
         return found.name if found is not None and found.name else text
     return text
+
+
+def _is_sentinel_group(name: str) -> bool:
+    """What a tool prints when no group was negotiated ("<NULL>", "none"): never a group (tls_suites.SENTINELS)."""
+    from backend.utilities.cbom_sources.tls_suites import SENTINELS
+
+    return name.strip().casefold() in SENTINELS
 
 
 def weak_probe_suites(facts: Mapping[str, Any]) -> list[str]:
