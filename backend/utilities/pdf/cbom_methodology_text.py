@@ -582,7 +582,9 @@ LIMIT_LANGUAGES = (
     "Outside Python, Java and Go, algorithm detection in code relies on literal patterns and can miss indirect usage."
 )
 LIMIT_MODBUS = "Modbus endpoints: only whether the port accepts connections is recorded (no Modbus request)."
-LIMIT_FONT = "Names with characters outside the Latin alphabet are printed with '?' because of the PDF font."
+LIMIT_FONT = ("Names are printed in the Latin alphabet, Indian scripts (Devanagari, Bengali, Gujarati, Gurmukhi, "
+              "Kannada, Malayalam, Odia, Tamil, Telugu), Chinese and Japanese; characters of other scripts (for "
+              "example Urdu, Korean or emoji) are printed with '?' because of the PDF fonts.")
 
 
 def _attr(item: Any, name: str, default: Any = None) -> Any:

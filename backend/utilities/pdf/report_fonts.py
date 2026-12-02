@@ -185,6 +185,12 @@ def _shape_by_font(original):
     def shape(word, *args, **kwargs):
         if isinstance(word, ShapedFragWord):
             return word
+        shaped = _shape_word(word, *args, **kwargs)
+        if shaped is not word and isinstance(shaped, ShapedFragWord):
+            shaped._zs_typed = word  # what was typed, for _split_by_syllable (a shaped word cannot be cut by character)
+        return shaped
+
+    def _shape_word(word, *args, **kwargs):
         names = {frag.fontName for frag, _text in word[1:] if not hasattr(frag, "cbDefn")}
         if len(names) < 2:
             return _copy_as_typed(word, original(word, *args, **kwargs))
@@ -211,6 +217,110 @@ def _shape_by_font(original):
 
     shape._zs_by_font = True
     return shape
+
+
+def _syllables(text: str) -> List[int]:
+    """Offsets where ``text`` may be cut without breaking what is drawn as one: never before a mark, a joiner or a
+    variation selector, nor after a virama (ॎ्, Tamil pulli...) or a joiner, so a conjunct stays whole."""
+    cuts = [0]
+    for i in range(1, len(text)):
+        ch, prev = text[i], text[i - 1]
+        if (unicodedata.category(ch)[0] == "M" or ch in _JOINERS or 0xFE00 <= ord(ch) <= 0xFE0F
+                or prev in _JOINERS or unicodedata.combining(prev) == 9):
+            continue
+        cuts.append(i)
+    return cuts
+
+
+def _piece(chars: List[Tuple[object, str]], start: int, end: int) -> list:
+    """The frag word of ``chars[start:end]`` ((frag, character) pairs), one pair per run of one frag, with its width."""
+    pairs: list = []
+    for frag, ch in chars[start:end]:
+        if pairs and pairs[-1][0] is frag:
+            pairs[-1] = (frag, pairs[-1][1] + ch)
+        else:
+            pairs.append((frag, ch))
+    pairs = [(frag.clone(text=text), text) for frag, text in pairs]
+    return [sum(pdfmetrics.stringWidth(t, f.fontName, f.fontSize) for f, t in pairs), *pairs]
+
+
+def _split_by_syllable(original):
+    """ReportLab's ``_splitFragWord`` (a word wider than its line, cut to fit) for a shaped word: ReportLab cuts the
+    shaped glyph codes one by one, which separates a conjunct's glyphs from its text (boxes, copied as private-use
+    codes; review 6136318080 M1). The typed text is cut instead, only between syllables (``_syllables``), and each
+    piece is shaped on its own; any other word goes to ReportLab as before."""
+
+    def split(w, maxWidth, maxWidths, lineno):
+        typed = getattr(w, "_zs_typed", None)
+        if typed is None or any(hasattr(frag, "cbDefn") for frag, _t in typed[1:]):
+            return original(w, maxWidth, maxWidths, lineno)
+        import reportlab.platypus.paragraph as P  # noqa: PLC0415
+
+        shape = P.shapeFragWord
+        chars = [(frag, ch) for frag, text in typed[1:] for ch in text]
+        text = "".join(ch for _f, ch in chars)
+        cuts = _syllables(text) + [len(text)]
+        maxlineno = len(maxWidths) - 1
+        pieces: list = []
+        start = 0
+        k = 1  # index in cuts of the next candidate end
+        limit = maxWidth
+        while start < len(text):
+            end = cuts[k]
+            typed_best = _piece(chars, start, end)
+            best = shape(typed_best)  # one syllable always goes on a line...
+            if best[0] > limit and not pieces and best[0] <= maxWidths[min(maxlineno, lineno + 1)]:
+                # ...but not on what is left of the first line when it fits on the next (as ReportLab does)
+                frag = chars[0][0]
+                empty = [0.0, (frag.clone(text=""), "")]
+                pieces.append((empty, empty))
+                lineno += 1
+                limit = maxWidths[min(maxlineno, lineno)]
+                continue
+            while k + 1 < len(cuts):
+                typed_trial = _piece(chars, start, cuts[k + 1])
+                trial = shape(typed_trial)
+                if trial[0] > limit:
+                    break
+                k += 1
+                end, best, typed_best = cuts[k], trial, typed_trial
+            pieces.append((best, typed_best))
+            start = end
+            k += 1
+            lineno += 1
+            limit = maxWidths[min(maxlineno, lineno)]
+        out = []
+        for n, (piece, typed_piece) in enumerate(pieces):
+            klass = P._SplitFrag if n + 1 < len(pieces) else (
+                P._SplitFragHS if isinstance(w, P._HSFrag) else P._SplitFragH)
+            # still a shaped word (ReportLab keeps the line's words as the paragraph's frags and does not shape them
+            # again when it wraps the paragraph anew), and still splittable by syllable at another width
+            made = makeShapedFragWord(klass())(list(piece))
+            made._zs_typed = typed_piece
+            out.append(made)
+        return out
+
+    split._zs_by_syllable = True
+    return split
+
+
+def _rejoin_typed(original):
+    """ReportLab's ``_rejoinSplitFragWords``: when it wraps a paragraph again it joins a word's split pieces back into
+    one word and shapes it anew. Pieces cut by ``_split_by_syllable`` are joined from their typed text (joining the
+    shaped pieces would hand glyph codes to HarfBuzz); any other pieces as before."""
+
+    def rejoin(F):
+        typed = [getattr(f, "_zs_typed", None) for f in F]
+        if not F or any(t is None for t in typed):
+            return original(F)
+        import reportlab.platypus.paragraph as P  # noqa: PLC0415
+
+        pairs = [pair for t in typed for pair in t[1:] if pair[1]]
+        word = P._reconstructSplitFrags(F[-1])([sum(t[0] for t in typed), *pairs])
+        return word
+
+    rejoin._zs_typed = True
+    return rejoin
 
 
 ZWJ = "\u200d"
@@ -416,6 +526,10 @@ def ensure_registered() -> None:
         _shared = frozenset(chr(c) for c in latin & devanagari if _script_of(chr(c)) != DEVANAGARI)
         if not getattr(paragraph_module.shapeFragWord, "_zs_by_font", False):
             paragraph_module.shapeFragWord = _shape_by_font(paragraph_module.shapeFragWord)
+        if not getattr(paragraph_module._rejoinSplitFragWords, "_zs_typed", False):
+            paragraph_module._rejoinSplitFragWords = _rejoin_typed(paragraph_module._rejoinSplitFragWords)
+        if not getattr(paragraph_module._splitFragWord, "_zs_by_syllable", False):
+            paragraph_module._splitFragWord = _split_by_syllable(paragraph_module._splitFragWord)
         if not getattr(PDFTextObject._formatText, "_zs_actual_text", False):
             PDFTextObject._formatText = _with_actual_text(PDFTextObject._formatText)
         _ready = True
@@ -685,6 +799,38 @@ def base_style(style: ParagraphStyle) -> ParagraphStyle:
     return style
 
 
+_drawable: Dict[str, bool] = {}
+
+
+def body_draws(ch: str) -> bool:
+    """A character outside Windows-1252 that a report Paragraph draws (``localize_paragraph``: a letter, mark or sign
+    of a ``BODY_SCRIPTS`` script, or what Noto Sans has: Latin Extended, Greek, Cyrillic...). False without HarfBuzz,
+    and for what no report font has (Arabic script, Hangul, emoji): sanitisers that fold text for Helvetica keep the
+    first and still fold the rest (``cbom_deliverable_common.pdf_plain``)."""
+    known = _drawable.get(ch)
+    if known is not None:
+        return known
+    if not _shaping_available() or unicodedata.category(ch)[0] == "C":
+        result = False
+    else:
+        script = DEVANAGARI if ch in _SHARED_MARKS else _body_script(ch)
+        name = body_face(script, False) if script is not None else body_face(LATIN, False)
+        result = ord(ch) in pdfmetrics.getFont(name).face.charToGlyph
+    if len(_drawable) < 65_536:  # bounded: hostile text cannot grow it without end
+        _drawable[ch] = result
+    return result
+
+
+def keeps_in_text(ch: str) -> bool:
+    """``ch`` (not Windows-1252) is text a sanitiser should keep rather than fold: a letter, mark or digit, or a sign
+    of a ``BODY_SCRIPTS`` block (a danda, CJK punctuation), or a currency sign (₹), that ``body_draws``. Other
+    symbols and emoji are not."""
+    category = unicodedata.category(ch)
+    if category[0] not in "LMN" and category != "Sc" and _body_script(ch) is None and ch not in _SHARED_MARKS:
+        return False
+    return body_draws(ch)
+
+
 _shaping: Optional[bool] = None
 
 
@@ -713,6 +859,6 @@ def install_body_fonts() -> None:
     Paragraph._setup = _setup
 
 
-__all__ = ["BODY_SCRIPTS", "CJK", "DEVANAGARI", "FACES", "FONT_DIR", "LATIN", "base_style", "body_face", "ensure_registered",
+__all__ = ["BODY_SCRIPTS", "CJK", "DEVANAGARI", "FACES", "FONT_DIR", "LATIN", "base_style", "body_draws", "body_face", "keeps_in_text", "ensure_registered",
            "install_body_fonts", "localize_frags", "localize_paragraph", "needs_unicode_font", "script_runs",
            "unicode_markup", "unicode_paragraph"]

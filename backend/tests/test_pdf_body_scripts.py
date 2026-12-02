@@ -223,3 +223,105 @@ def test_continuation_rows_say_what_they_continue():
     labels = [r[0].text for r in table._cellvalues]
     assert labels[0] == "Sources" and len(labels) > 1
     assert set(labels[1:]) == {"Sources (continued)"}
+
+
+_LONG_WORDS = {
+    "devanagari": "src/" + "प्रमाणपत्र/" * 8 + "x.py",
+    "tamil": "/srv/" + "கடவுச்சொல்/" * 8,
+    "bengali": "data/" + "নিরাপত্তা_ত্রুটি/" * 6 + "log.txt",
+    "devanagari-only": "प्रमाणपत्र" * 12,
+    "mixed": "ENDT1" + "प्रमाणपत्र" * 3 + "密钥泄露" * 6 + "W" * 40,
+}
+
+
+def _private_use(text: str) -> list[str]:
+    return [f"U+{ord(ch):04X}" for ch in text if 0xE000 <= ord(ch) <= 0xF8FF or ord(ch) >= 0xF0000]
+
+
+@needs_shaping
+@pytest.mark.parametrize("style", ["mono_cell", "table_cell", "body"])
+@pytest.mark.parametrize("case", list(_LONG_WORDS))
+def test_a_shaped_word_wider_than_its_column_wraps_and_copies_as_typed(tmp_path, case, style):
+    """Review 6136318080 M1: ReportLab cut a shaped word (a long path with Hindi or Tamil folder names) glyph code by
+    glyph code, so it printed boxes and copied as private-use codes ("src/माणप/माणप..."). It is now cut between
+    syllables and each piece shaped on its own."""
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Table
+
+    from backend.utilities.pdf.report_branding import get_report_styles
+
+    text = _LONG_WORDS[case]
+    out = tmp_path / f"{case}-{style}.pdf"
+    para = Paragraph(text, get_report_styles()[style])
+    # wrapped at two widths first (a table measures, then draws; a split cell is wrapped again elsewhere)
+    para.wrap(90, 1e6)
+    SimpleDocTemplate(str(out)).build([Table([[para]], colWidths=[150])])
+    got = "".join(pdftotext(out).split())
+    assert got == text, got
+    assert _private_use(got) == []
+    import pypdf
+
+    flat = "".join("".join(p.extract_text() or "" for p in pypdf.PdfReader(str(out)).pages).split())
+    assert _private_use(flat) == []
+
+
+@needs_shaping
+def test_a_long_non_latin_path_in_the_catalog_and_the_card(tmp_path):
+    """The real place M1 showed: the catalog's Location column and the card's "Where it was found" cell."""
+    data = payload("sast")
+    finding = _first_finding(data)
+    finding["location"] = _LONG_WORDS["devanagari"]
+    out = tmp_path / "sast-long-path.pdf"
+    generate_pdf_for_type("sast", prepare_pdf_export_payload("sast", data), str(out))
+    flat = "".join(pdftotext(out).split())
+    assert flat.count(_LONG_WORDS["devanagari"]) >= 2
+    assert _private_use(flat) == []
+
+
+DELIVERABLE_TEAM = "भारतीय स्टेट बैंक கடவுச்சொல் 银行"
+DELIVERABLE_FINDING = "RSA-1024 प्रमाणपत्र சேமிப்பு"
+DELIVERABLE_LOCATION = "src/भुगतान/கடவு.py"
+DELIVERABLE_SCAN = "भुगतान-सेवा கடவுச்சொல்"
+
+
+@pytest.fixture(scope="module")
+def indic_view():
+    import test_cbom_deliverable_board_report as board
+
+    rows = [board._row(DELIVERABLE_FINDING, impact="High", codes=["WEAK_ALGORITHM", "QUANTUM_VULNERABLE"],
+                       location=DELIVERABLE_LOCATION, quantum_vulnerable=True, quantum_safe=False, key_size="1024")]
+    return board.run_fold([board.synth(1, board.full_blob(rows, (), {}), title=DELIVERABLE_SCAN)],
+                          name=DELIVERABLE_TEAM)
+
+
+@needs_shaping
+@pytest.mark.parametrize("number, expected", [
+    (1, (DELIVERABLE_TEAM,)),
+    (2, (DELIVERABLE_TEAM, DELIVERABLE_SCAN)),
+    (12, (DELIVERABLE_TEAM,)),
+    (14, (DELIVERABLE_TEAM, DELIVERABLE_FINDING, DELIVERABLE_LOCATION)),
+])
+def test_cbom_deliverables_print_hindi_and_tamil_names(tmp_path, indic_view, number, expected):
+    """Review 6136318080 M2: the deliverables' sanitiser folded every non-Windows-1252 character to '?' before the
+    Paragraph existed ("State Bank ?????? ?? ??????????"). It now keeps what the report fonts draw."""
+    from backend.utilities.pdf.cbom_deliverables import DELIVERABLES
+
+    spec = next(s for s in DELIVERABLES.values() if s.number == number)
+    out = tmp_path / f"d{number}.pdf"
+    out.write_bytes(spec.build(indic_view))
+    text = pdftotext(out)
+    for value in expected:
+        assert value in text, (number, value)
+    assert "??" not in text  # no folded name left (the limits text has one quoted '?')
+    assert _private_use(text) == []
+    assert b"NotoSansDevanagari" in out.read_bytes() and b"NotoSansTamil" in out.read_bytes()
+
+
+def test_deliverable_sanitiser_keeps_drawable_scripts_and_still_folds_the_rest():
+    from backend.utilities.pdf.cbom_deliverable_common import pdf_plain, pdf_text
+
+    shaping = importlib.util.find_spec("uharfbuzz") is not None
+    assert pdf_text("key ≥ 2048 → ok ✓") == "key &gt;= 2048 -&gt; ok Yes"  # Latin folding unchanged
+    assert pdf_text("שלום \U0001f600") == "???? ?"  # no report font: still '?'
+    for text in ("भारतीय रिज़र्व बैंक।", "கடவுச்சொல்", "নিরাপত্তা", "密钥泄露。", "Łódź", "₹ 500"):
+        assert pdf_plain(text) == (text if shaping else pdf_plain(text, keep_scripts=False))
+    assert pdf_plain("भारतीय", keep_scripts=False) == "??????"  # canvas-drawn text (cert register) still folds
