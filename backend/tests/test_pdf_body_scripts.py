@@ -325,3 +325,22 @@ def test_deliverable_sanitiser_keeps_drawable_scripts_and_still_folds_the_rest()
     for text in ("भारतीय रिज़र्व बैंक।", "கடவுச்சொல்", "নিরাপত্তা", "密钥泄露。", "Łódź", "₹ 500"):
         assert pdf_plain(text) == (text if shaping else pdf_plain(text, keep_scripts=False))
     assert pdf_plain("भारतीय", keep_scripts=False) == "??????"  # canvas-drawn text (cert register) still folds
+
+
+def test_a_long_non_latin_description_is_set_as_consecutive_paragraphs_in_order():
+    """Review 6136318080 m3: a 15k-word mixed-script description took 19 s (ReportLab re-breaks the whole rest of a
+    paragraph at every page). Long non-Windows-1252 text is set in chunks; Latin text stays one paragraph."""
+    from backend.utilities.pdf.report_branding import LONG_TEXT_CHUNK, get_report_styles, text_paragraphs
+
+    style = get_report_styles()["body"]
+    latin = "word " * 3000
+    assert len(text_paragraphs(latin, style)) == 1
+    short = "भारतीय " * 100
+    assert len(text_paragraphs(short, style)) == 1
+    words = ["भारतीय", "密钥", "கடவுச்சொல்", "নিরাপত্তা", "key."]
+    text = " ".join(f"{words[i % 5]}{i}" for i in range(3000))
+    paras = text_paragraphs(text, style)
+    assert len(paras) > 5 and all(len("".join(f.text for f in p.frags)) <= LONG_TEXT_CHUNK for p in paras)
+    joined = " ".join(" ".join("".join(f.text for f in p.frags).split()) for p in paras)
+    assert joined == text  # nothing lost, nothing reordered
+    assert paras[0].style.spaceAfter == 0 and paras[1].style.spaceBefore == 0

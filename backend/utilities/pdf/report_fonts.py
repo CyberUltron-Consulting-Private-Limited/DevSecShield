@@ -179,18 +179,50 @@ def _moved(data, offset: int):
     return moved
 
 
+_shapable_fonts: Dict[str, bool] = {}
+
+
+def _shapable(name: str) -> bool:
+    known = _shapable_fonts.get(name)
+    if known is None:
+        known = _shapable_fonts[name] = bool(getattr(pdfmetrics.getFont(name), "shapable", False))
+    return known
+
+
+_shaped_words: Dict[Tuple[str, float, str], tuple] = {}
+_SHAPED_WORDS_MAX = 20_000  # (font, size, text) -> (width, shaped text); emptied when full
+
+
 def _shape_by_font(original):
     """ReportLab's ``shapeFragWord`` for words that switch font: each font run shaped on its own, then joined."""
 
     def shape(word, *args, **kwargs):
         if isinstance(word, ShapedFragWord):
             return word
+        if not any(_shapable(frag.fontName) for frag, _t in word[1:] if not hasattr(frag, "cbDefn")):
+            return word  # Helvetica/Courier words: nothing to shape (ReportLab would try, and fail, at every wrap)
         shaped = _shape_word(word, *args, **kwargs)
         if shaped is not word and isinstance(shaped, ShapedFragWord):
             shaped._zs_typed = word  # what was typed, for _split_by_syllable (a shaped word cannot be cut by character)
         return shaped
 
     def _shape_word(word, *args, **kwargs):
+        if len(word) == 2 and not args and not kwargs and not hasattr(word[1][0], "cbDefn"):
+            # one frag, one font: the commonest word. ReportLab shapes a paragraph's words again each time it is
+            # wrapped, and a long paragraph is wrapped again at every page it continues on (review 6136318080 m3:
+            # quadratic in HarfBuzz calls); the result depends only on font, size and text, so it is kept
+            frag, text = word[1]
+            key = (frag.fontName, frag.fontSize, str(text))
+            hit = _shaped_words.get(key)
+            if hit is None:
+                shaped = _copy_as_typed(word, original(word))
+                if shaped is word or len(shaped) != 2:
+                    return shaped
+                hit = (shaped[0], shaped[1][1])
+                if len(_shaped_words) >= _SHAPED_WORDS_MAX:
+                    _shaped_words.clear()
+                _shaped_words[key] = hit
+            return makeShapedFragWord(word)([hit[0], (frag, hit[1])])
         names = {frag.fontName for frag, _text in word[1:] if not hasattr(frag, "cbDefn")}
         if len(names) < 2:
             return _copy_as_typed(word, original(word, *args, **kwargs))
@@ -787,8 +819,11 @@ def localize_paragraph(para: Paragraph) -> None:
     # ReportLab shapes a paragraph when its style asks for it and the style's own font can be shaped (its frags keep
     # their fonts: the Windows-1252 runs stay Helvetica/Courier and are not shaped)
     para.frags = new_frags
+    # spaceShrinkage 0: ReportLab's space shrinking re-measures every frag of the line for each word it adds, and a
+    # mixed-script line has a frag per script run, so a long Hindi/Tamil/CJK description became quadratic (review
+    # 6136318080 m3: 15k words 18.9 s). Such a line is set with its spaces at their full width.
     para.style = ParagraphStyle(f"{style.name}{_DERIVED}", parent=style, leading=leading, shaping=1,
-                                fontName=sorted(used)[0])
+                                fontName=sorted(used)[0], spaceShrinkage=0)
 
 
 def base_style(style: ParagraphStyle) -> ParagraphStyle:

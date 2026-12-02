@@ -2621,6 +2621,43 @@ def evidence_flowable(code_text: str, style: ParagraphStyle) -> Flowable:
     return XPreformatted(_code_markup("\n".join(lines), style), style)
 
 
+#: a description or fix longer than this, in scripts Helvetica cannot draw, is set as consecutive paragraphs
+LONG_TEXT_CHUNK = 2000
+
+
+def text_paragraphs(text: str, style: ParagraphStyle) -> List[Paragraph]:
+    """``text`` as Paragraphs in ``style``: one, as always, unless it is long and not Windows-1252.
+
+    ReportLab breaks a paragraph's lines again each time it continues on a new page, so the work grows with its
+    length times its pages; for shaped, mixed-script text (one frag per script run, ReportLab's slow path) a 15,000-word
+    description took 19 s (review 6136318080 m3). Such text is cut into paragraphs of at most ``LONG_TEXT_CHUNK``
+    characters, after a sentence where there is one in the second half of the window, else at a space, with no space
+    between them: the work is then linear in the length, and nothing is lost or reordered."""
+    from backend.utilities.pdf.report_options import is_cp1252
+
+    if len(text) <= 2 * LONG_TEXT_CHUNK or is_cp1252(text):
+        return [Paragraph(escape_html(text), style)]
+    pieces: List[str] = []
+    rest = text
+    while len(rest) > LONG_TEXT_CHUNK:
+        window = rest[LONG_TEXT_CHUNK // 2:LONG_TEXT_CHUNK]
+        ends = [window.rfind(mark) for mark in (". ", "। ", "。", "! ", "? ")]
+        end = max(ends)
+        if end >= 0:  # after a sentence: the new paragraph reads as one
+            cut = LONG_TEXT_CHUNK // 2 + end + (1 if window[end] in "。" else 2)
+        else:
+            space = rest.rfind(" ", LONG_TEXT_CHUNK // 2, LONG_TEXT_CHUNK)
+            cut = space if space > 0 else LONG_TEXT_CHUNK
+        pieces.append(rest[:cut].rstrip(" "))
+        rest = rest[cut:].lstrip(" ")
+    pieces.append(rest)
+    middle = ParagraphStyle(f"{style.name}+cont", parent=style, spaceBefore=0, spaceAfter=0)
+    first = ParagraphStyle(f"{style.name}+first", parent=style, spaceAfter=0)
+    last = ParagraphStyle(f"{style.name}+last", parent=style, spaceBefore=0)
+    return [Paragraph(escape_html(piece), first if i == 0 else last if i == len(pieces) - 1 else middle)
+            for i, piece in enumerate(pieces)]
+
+
 def build_finding_section(
     *,
     index: int,
@@ -2694,7 +2731,7 @@ def build_finding_section(
     if description:
         blocks.append(Spacer(1, 6))
         blocks.append(Paragraph("DESCRIPTION", styles["section_kicker"]))
-        blocks.append(Paragraph(escape_html(description), styles["body"]))
+        blocks.extend(text_paragraphs(description, styles["body"]))
 
     if evidence:
         blocks.append(Spacer(1, 4))
@@ -2727,7 +2764,7 @@ def build_finding_section(
     if recommended_fix:
         blocks.append(Spacer(1, 6))
         blocks.append(Paragraph("REMEDIATION", styles["section_kicker"]))
-        blocks.append(Paragraph(escape_html(recommended_fix), styles["body"]))
+        blocks.extend(text_paragraphs(recommended_fix, styles["body"]))
 
     if standards_rows:
         blocks.append(Spacer(1, 6))
