@@ -3,7 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 DastAuthType = Literal["password", "session", "otp_form"]
-DastOtpSource = Literal["static", "totp"]
+DastOtpSource = Literal["static", "totp", "interactive"]
 
 
 class AuthRequirements(BaseModel):
@@ -93,9 +93,13 @@ def validate_auth_for_worker(auth) -> None:
         if otp_source == "totp":
             if not (getattr(auth, "totp_secret", None) and str(auth.totp_secret).strip()):
                 raise Exception("totp_secret is required when otp_source is 'totp'")
-        else:
+        elif otp_source == "interactive":
+            pass
+        elif otp_source == "static":
             if not (getattr(auth, "otp_code", None) and str(auth.otp_code).strip()):
                 raise Exception("otp_code is required when otp_source is 'static'")
+        else:
+            raise Exception(f"Unsupported otp_source: {otp_source}")
         mpin = getattr(auth, "mpin", None)
         if mpin and not (getattr(auth, "xpath_of_mpin_field", None) and str(auth.xpath_of_mpin_field).strip()):
             raise Exception("xpath_of_mpin_field is required when mpin is provided")
@@ -114,3 +118,5 @@ class StartDASTScanData(BaseModel):
     additional_urls_to_scan: list[str] | None = None  # these urls will be scanned definitely
     exclude_url_patterns: list[str] | None = None  # either exclude urls that match these patterns or include urls that match these patterns
     include_url_patterns: list[str] | None = None  # either exclude urls that match these patterns or include urls that match these patterns
+    scan_id: int | None = None
+    team_id: int | None = None

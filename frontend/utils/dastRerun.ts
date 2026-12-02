@@ -26,7 +26,7 @@ export interface DastRerunPrefill {
   logged_in_indicator?: string;
   xpath_send_otp?: string;
   xpath_otp?: string;
-  otp_source?: "static" | "totp";
+  otp_source?: "static" | "totp" | "interactive";
   xpath_mpin?: string;
   xpath_mpin_submit?: string;
 }
@@ -78,7 +78,9 @@ export function dastRerunPrefill(scan: unknown): DastRerunPrefill | null {
     if (text(auth.logged_in_indicator)) prefill.logged_in_indicator = text(auth.logged_in_indicator);
     if (text(auth.xpath_of_send_otp_button)) prefill.xpath_send_otp = text(auth.xpath_of_send_otp_button);
     if (text(auth.xpath_of_otp_field)) prefill.xpath_otp = text(auth.xpath_of_otp_field);
-    if (auth.otp_source === "totp" || auth.otp_source === "static") prefill.otp_source = auth.otp_source;
+    if (auth.otp_source === "totp" || auth.otp_source === "static" || auth.otp_source === "interactive") {
+      prefill.otp_source = auth.otp_source;
+    }
     if (text(auth.xpath_of_mpin_field)) prefill.xpath_mpin = text(auth.xpath_of_mpin_field);
     if (text(auth.xpath_of_mpin_submit_button)) prefill.xpath_mpin_submit = text(auth.xpath_of_mpin_submit_button);
   }

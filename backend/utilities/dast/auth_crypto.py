@@ -103,8 +103,11 @@ def _selected_keys(auth: dict[str, Any]) -> tuple[str, ...]:
     if auth_type == "otp_form":
         src = (auth.get("otp_source") or "static").strip().lower()
         allowed = [k for k in _OTP_KEYS if k not in ("otp_code", "totp_secret")]
-        # Mutual exclusivity: static stores otp_code only; totp stores totp_secret only.
-        allowed.append("totp_secret" if src == "totp" else "otp_code")
+        # Mutual exclusivity: static stores otp_code only; totp stores totp_secret only; interactive stores neither.
+        if src == "totp":
+            allowed.append("totp_secret")
+        elif src == "static":
+            allowed.append("otp_code")
         return tuple(k for k in allowed if k == "auth_type" or auth.get(k) is not None)
     return tuple(k for k in _AUTH_KEYS if k == "auth_type" or auth.get(k) is not None)
 
@@ -113,11 +116,16 @@ def encrypt_auth(auth: dict[str, Any]) -> dict[str, Any]:
     out = {k: auth.get(k) for k in _selected_keys(auth)}
     for secret_key in SECRET_AUTH_KEYS:
         val = out.get(secret_key)
-        if val:
+        if not val:
+            continue
+        text = str(val)
+        if _looks_like_ciphertext(text):
             try:
-                decrypt_value(str(val))
+                decrypt_value(text)
+                continue
             except (ValueError, Exception):
-                out[secret_key] = encrypt_value(str(val))
+                pass
+        out[secret_key] = encrypt_value(text)
     return out
 
 

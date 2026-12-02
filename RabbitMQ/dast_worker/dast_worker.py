@@ -10,7 +10,16 @@ from helpers.progress_writer import StateUpdateWriter
 from helpers.agent.main import DASTAgent
 from helpers.agent.context import StartDASTScanData
 from helpers.checks.nuclei.run_nuclei import reap_orphan_browsers
-from helpers.cancel_mark import skip_if_withdrawn
+from helpers.cancel_mark import skip_if_withdrawn, withdrawn
+import urllib.parse
+
+
+def _safe_url_for_log(url: str) -> str:
+    try:
+        p = urllib.parse.urlparse(str(url or ""))
+        return p._replace(query="", fragment="", netloc=p.hostname or p.netloc).geturl()
+    except Exception:
+        return "<url>"
 
 console = Console(markup=False)
 
@@ -92,7 +101,7 @@ try:
             dast_context = StartDASTScanData.model_validate_json(json.dumps(dast_dict_context))
 
             console.print(
-                f"DAST context target={dast_context.target_url} "
+                f"DAST context target={_safe_url_for_log(dast_context.target_url)} "
                 f"max_urls={dast_context.max_urls} speed={dast_context.scan_speed} (auth redacted)",
                 style="bold green",
             )
@@ -102,6 +111,8 @@ try:
             dast_agent = DASTAgent(
                 dast_context=dast_context,
                 state_update_writer=progress_writer,
+                task_id=getattr(getattr(self, "request", None), "id", None),
+                is_cancelled=lambda: withdrawn(self),
             )
 
             parsed_vulnerabilities, metadata = dast_agent.run()
@@ -114,7 +125,7 @@ try:
             }
 
         except Exception as e:
-            console.print(f"Error in dast task: {str(e)}",style="bold red")
+            console.print(f"Error in dast task: {type(e).__name__}", style="bold red")
             raise e
         finally:
             reap_orphan_browsers()
@@ -137,19 +148,20 @@ try:
             dast_context = StartDASTScanData.model_validate_json(json.dumps(dast_dict_context))
 
             console.print(
-                f"DAST estimate context target={dast_context.target_url} "
+                f"DAST estimate context target={_safe_url_for_log(dast_context.target_url)} "
                 f"max_urls={dast_context.max_urls} (auth redacted)",
                 style="bold green",
             )
             
             dast_agent = DASTAgent(
                 dast_context=dast_context,
+                task_id=getattr(getattr(self, "request", None), "id", None),
             )
 
             return dast_agent.estimate_credits()
 
         except Exception as e:
-            console.print(f"Error in dast estimation task: {str(e)}",style="bold red")
+            console.print(f"Error in dast estimation task: {type(e).__name__}", style="bold red")
             raise e
         
 

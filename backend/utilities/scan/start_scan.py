@@ -63,6 +63,17 @@ async def start_scan_and_update_db(
                     scan_type=scan_type, 
                     start_scan_payload=start_scan_payload,
                     uploaded_file=uploaded_file)
+        if scan_type == "dast" and isinstance(scan_kwargs.get("dast_dict_context"), dict):
+            # Inject scan_id/team_id AFTER credit_estimate.input_digest() so interactive OTP challenges
+            # can correlate with this scan without altering the estimate digest.
+            scan_kwargs = {
+                **scan_kwargs,
+                "dast_dict_context": {
+                    **scan_kwargs["dast_dict_context"],
+                    "scan_id": scan_id,
+                    "team_id": team_id,
+                },
+            }
         if scan_type not in SCAN_TASKS:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid scan type")
         task_name, queue = SCAN_TASKS[scan_type]

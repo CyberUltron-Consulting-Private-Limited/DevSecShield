@@ -22,6 +22,10 @@ PATTERNS = [
     (re.compile(r'(password.*?[:=]\s*["\']?)([^\s"\']+)', re.I), r'\1[REDACTED]'),
     (re.compile(r'eyJ[a-zA-Z0-9_-]*\.eyJ[a-zA-Z0-9_-]*\.[a-zA-Z0-9_-]*'), '[JWT_REDACTED]'),
     (re.compile(r'(secret.*?[:=]\s*["\']?)([^\s"\']{8,})', re.I), r'\1[REDACTED]'),
+    (re.compile(r'(\b(?:otp_code|otp_value|otp|mpin|totp_secret)\s*[:=]\s*["\']?)([^\s"\',}]+)', re.I), r'\1[REDACTED]'),
+    (re.compile(r'(\b(?:session_cookie|auth_header_value)\s*[:=]\s*["\']?)([^\r\n"\']+)', re.I), r'\1[REDACTED]'),
+    (re.compile(r'(\b(?:Cookie|Authorization)\s*:\s*)([^\r\n]+)', re.I), r'\1[REDACTED]'),
+    (re.compile(r'(\b(?:local_storage_json|session_storage_json)\s*[:=]\s*)(\{[^}]*\})', re.I), r'\1[REDACTED]'),
 ]
 
 UNREDACTABLE = "[log message withheld: it could not be redacted]"
@@ -60,7 +64,8 @@ _SECRET_NAME_PARTS = ("password", "passwd", "secret", "token", "apikey", "author
                       "privatekey", "accesskey", "sessionkey", "signature", "bearer", "passphrase")
 _SECRET_NAMES = frozenset({
     "pat", "key", "pwd", "auth_header", "auth_header_value", "proxy_authorization",
-    "otp_code", "mpin", "local_storage_json", "session_storage_json", "session_cookie", "totp_secret",
+    "otp_code", "otp_value", "otp", "code", "pin", "mpin",
+    "local_storage_json", "session_storage_json", "session_cookie", "totp_secret",
 })
 # a name whose last word is one of these (ssh_key, github_pat, sshKey, api-key) is a secret too
 _SECRET_LAST_WORDS = frozenset({"pat", "key", "pwd", "pem", "jwt"})
