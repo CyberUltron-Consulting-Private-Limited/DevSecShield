@@ -49,8 +49,10 @@ other scripts; Python 3.10 syntax.
 
 from __future__ import annotations
 
+import threading
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from functools import lru_cache
@@ -58,7 +60,7 @@ from typing import Any, NamedTuple
 
 from reportlab.lib.colors import Color
 from reportlab.lib.styles import ParagraphStyle
-from reportlab.pdfbase.pdfmetrics import stringWidth
+from reportlab.pdfbase.pdfmetrics import getFont, stringWidth
 from reportlab.platypus import Flowable, KeepTogether, Paragraph, Spacer, Table
 
 from backend.utilities.dashboard.cbom_team_rollup import (
@@ -88,6 +90,7 @@ from backend.utilities.cbom_sources.cert_estate import (
 from backend.utilities.pdf import cbom_deliverable_text as authored
 from backend.utilities.pdf.cbom_deliverable_common import (
     Styles,
+    _is_winansi,
     build_document,
     dense_table,
     fmt_date_utc,
@@ -573,7 +576,34 @@ def _cell_style(font: str, color: Color) -> ParagraphStyle:
     return style
 
 
+_script_cells = threading.local()  # the cells of the table being built in this thread (``_sharing_cells``)
+
+
+@contextmanager
+def _sharing_cells() -> Iterator[None]:
+    """While a register table's cells are made, ``_script_lines`` sets each repeated script cell once: a register
+    of 1,000 certificates from a few CAs repeats each CA's name in two columns (review 6154912951 m3). The kept
+    Paragraphs are only drawn, never changed, and are dropped when the table is made."""
+    _script_cells.cells = {}
+    try:
+        yield
+    finally:
+        _script_cells.cells = None
+
+
 def _script_lines(plain: str, usable: float, font: str, color: Color, max_lines: int) -> tuple[Paragraph, str]:
+    """``_wrap_script_lines``, once per text, column width, font, colour and line cap within ``_sharing_cells``."""
+    cache = getattr(_script_cells, "cells", None)
+    if cache is None:
+        return _wrap_script_lines(plain, usable, font, color, max_lines)
+    key = (plain, usable, font, color.hexval(), max_lines)
+    hit = cache.get(key)
+    if hit is None:
+        hit = cache[key] = _wrap_script_lines(plain, usable, font, color, max_lines)
+    return hit
+
+
+def _wrap_script_lines(plain: str, usable: float, font: str, color: Color, max_lines: int) -> tuple[Paragraph, str]:
     """``plain`` (with letters Helvetica cannot draw: Hindi, Tamil, Chinese...) as a Paragraph wrapped to ``usable``
     points: ``report_fonts.localize_paragraph`` sets each script run in its Noto face, shaped, and a word wider than
     the column is cut between syllables. Escaped (``pdf_text``), so markup in a certificate field still prints literally. Longer than
@@ -590,17 +620,69 @@ def _script_lines(plain: str, usable: float, font: str, color: Color, max_lines:
     if count <= max_lines:
         return para, plain
     cuts = [c for c in _syllables(plain) if c > 0]
-    low, high = 0, len(cuts) - 1  # the longest prefix (at a syllable) that fits, found by bisection
-    best = (wrapped("\u2026")[0], "\u2026")
-    while low <= high:
+    # The longest prefix (cut at a syllable, with an ellipsis) that fits in ``max_lines`` lines. A Paragraph wrap of
+    # shaped text is costly (review 6154912951 m3: a bisection over every cut wrapped each cut cell ~8 times), so the
+    # search starts where the first wrap's ``max_lines`` lines end, steps out from there by 1, 2, 4... cuts until it
+    # brackets the answer, and bisects that bracket: usually 2 or 3 wraps. Line count grows with the prefix, so this
+    # finds the same cut as a bisection over all cuts.
+    fits: dict[int, tuple[Paragraph, str] | None] = {}
+
+    def trial(index: int) -> bool:
+        if index not in fits:
+            shown = plain[: cuts[index]].rstrip() + "\u2026"
+            candidate, lines = wrapped(shown)
+            fits[index] = (candidate, shown) if lines <= max_lines else None
+        return fits[index] is not None
+
+    start = _first_lines_cut(para.blPara.lines, max_lines, cuts)
+    if trial(start):  # step up: ``low`` fits, ``high`` is the first index found that does not
+        low, step, high = start, 1, len(cuts)
+        while low + step < len(cuts):
+            if not trial(low + step):
+                high = low + step
+                break
+            low, step = low + step, step * 2
+    else:  # step down: ``high`` does not fit, ``low`` is the first index found that does (-1: none does)
+        high, step, low = start, 1, -1
+        while high - step >= 0:
+            if trial(high - step):
+                low = high - step
+                break
+            high, step = high - step, step * 2
+    while high - low > 1:
         mid = (low + high) // 2
-        shown = plain[: cuts[mid]].rstrip() + "\u2026"
-        trial, count = wrapped(shown)
-        if count <= max_lines:
-            best, low = (trial, shown), mid + 1
+        if trial(mid):
+            low = mid
         else:
-            high = mid - 1
+            high = mid
+    if low < 0:
+        return wrapped("\u2026")[0], "\u2026"
+    best = fits[low]
+    assert best is not None
     return best
+
+
+def _first_lines_cut(lines: Sequence[Any], max_lines: int, cuts: Sequence[int]) -> int:
+    """The index in ``cuts`` where the text of the first ``max_lines`` of ``lines`` (a wrapped Paragraph's lines) ends:
+    where ``_script_lines`` starts its search for the cut. A shaped run's glyph
+    codes are counted as the text each stands for (``report_fonts`` fonts' ``text_of``: a conjunct is one glyph)."""
+    shown = max_lines - 1  # the spaces the line breaks took (none where a long word was cut: a step back then)
+    for line in lines[:max_lines]:
+        for word in getattr(line, "words", ()):
+            text = getattr(word, "text", "") or ""
+            text_of = getattr(_font_of(getattr(word, "fontName", "")), "text_of", None)
+            shown += len(text) if text_of is None else sum(len(text_of(ord(ch))) for ch in text)
+    index = 0
+    while index + 1 < len(cuts) and cuts[index + 1] <= shown:
+        index += 1
+    return index
+
+
+def _font_of(name: str) -> Any:
+    try:
+        return getFont(name)
+    except (KeyError, AttributeError):
+        return None
 
 
 def _lines(
@@ -620,7 +702,9 @@ def _lines(
     (``_script_lines``): it printed as "??????" before (review 6153300419 n2)."""
     plain = pdf_plain(text, limit=limit)
     indent = _BULLET_INDENT if bullet else 0.0
-    if plain != pdf_plain(text, limit=limit, keep_scripts=False):
+    # ``pdf_plain`` returns Windows-1252 and the script characters it keeps: any other character is one Helvetica
+    # cannot draw (the same test as comparing with ``pdf_plain(..., keep_scripts=False)``, without sanitising twice)
+    if not plain.isascii() and not all(_is_winansi(ch) for ch in plain):
         para, shown = _script_lines(plain, max(usable - indent, 1.0), font, color, max_lines)
         return [_Line(shown, font, color, indent, bullet, para, para.height)]
     wrapped = _wrap(plain, usable - indent, font, max_lines=max_lines)
@@ -793,9 +877,11 @@ def register_table(rows: Sequence[RegisterRow], width: float, *, as_of: date) ->
     usable = [w - 2 * _PAD for w in widths]
     headers = [name for name, _w in _COLUMNS]
     headers[_COL_EXPIRY] = f"Expiry as of {fmt_date_utc(as_of)}"
+    with _sharing_cells():
+        cells = [_row_cells(row, usable) for row in rows]
     return dense_table(
         headers,
-        [_row_cells(row, usable) for row in rows],
+        cells,
         widths,
         manual_cols=MANUAL_COLUMNS,
     )

@@ -531,3 +531,140 @@ def test_the_character_limit_of_latin_text_is_unchanged():
     assert pdf_plain("abc def ghi", limit=5) == "abc…"  # trailing space dropped, as before
     zalgo = "Z" + "́" * 40 + "algo"  # a mark run far longer than a syllable: cut inside it as before
     assert pdf_plain(zalgo, limit=20) == pdf_plain(zalgo, limit=1000)[:19].rstrip() + "…"
+
+
+# Review 6154912951 m3: a 1,000-row certificate register in Indian scripts took ~12 s (Latin 1.7 s). The syllable
+# splitter shaped every candidate line in turn (~9 shapes a line), and a cell over its line cap was bisected over all
+# its cuts. Both searches now start from an estimate and check it; the result must be what trying each gave.
+LONG_PATHS = (
+    "certs/क्षेत्रीय/श्रृंखला/" + "गहरा/" * 6 + "प्रमाणपत्र-976.pem",
+    "tls/கடவு/ஸ்ரீ/" + "ஆழம்/" * 5 + "சான்றிதழ்-41.pem",
+    "certs/র‍্যাব/ক্ষমতা/" + "গভীর/" * 5 + "সনদ-102.pem",
+    "क्षेत्रीय" * 12,
+    "a/证书/银行/" * 6,
+)
+
+
+def _linear_longest_fitting(chars, cuts, start, first, first_width, limit, shape, tried):
+    """The search before m3: try each next syllable in turn and stop at the first that does not fit."""
+    from backend.utilities.pdf.report_fonts import _piece
+
+    k = first
+    while k + 1 < len(cuts):
+        typed = _piece(chars, start, cuts[k + 1])
+        shaped = shape(typed)
+        if shaped[0] > limit:
+            break
+        k += 1
+        tried.clear()
+        tried[k] = (shaped, typed)
+    return k
+
+
+def _cell_lines(text, usable, max_lines=40):
+    from backend.utilities.pdf import cbom_cert_register_pdf as register
+
+    para, shown = register._wrap_script_lines(text, usable, register._FONT, register.COLOR_BODY, max_lines)
+    from reportlab.pdfgen.canvas import Canvas
+    import io
+
+    canvas = Canvas(io.BytesIO())
+    para.drawOn(canvas, 0, 0)
+    return shown, len(para.blPara.lines), canvas._code[-1] if canvas._code else ""
+
+
+@needs_shaping
+@pytest.mark.parametrize("text", LONG_PATHS)
+@pytest.mark.parametrize("usable", [38.0, 52.0, 77.0, 120.0])
+def test_the_syllable_splitter_ends_each_line_where_trying_each_syllable_did(monkeypatch, text, usable):
+    from backend.utilities.pdf import report_fonts
+
+    got = _cell_lines(text, usable)
+    monkeypatch.setattr(report_fonts, "_longest_fitting", _linear_longest_fitting)
+    assert got == _cell_lines(text, usable)
+
+
+@needs_shaping
+def test_the_syllable_splitter_shapes_a_few_pieces_a_line(monkeypatch):
+    import reportlab.platypus.paragraph as P
+
+    from backend.utilities.pdf import report_fonts
+
+    report_fonts.ensure_registered()
+    current = P.shapeFragWord
+    calls = []
+
+    def counting(word, *args, **kwargs):
+        calls.append(1)
+        return current(word, *args, **kwargs)
+
+    counting._zs_by_font = True
+    monkeypatch.setattr(P, "shapeFragWord", counting)
+    text = "certs/क्षेत्रीय/श्रृंखला/" + "गहरा/" * 12 + "प्रमाणपत्र-976.pem"
+    _shown, lines, _code = _cell_lines(text, 52.0)
+    assert lines >= 6
+    assert len(calls) <= 5 * lines, (len(calls), lines)  # trying each syllable took ~9 a line
+
+
+def _bisected(text, usable, max_lines):
+    """The line-cap cut before m3: a bisection over every syllable cut of ``text``."""
+    from backend.utilities.pdf import cbom_cert_register_pdf as register
+    from backend.utilities.pdf.report_fonts import _syllables
+
+    style = register._cell_style(register._FONT, register.COLOR_BODY)
+
+    def count(shown):
+        para = register.Paragraph(register.pdf_text(shown, limit=len(shown)), style)
+        para.wrap(usable, 1e6)
+        return len(para.blPara.lines)
+
+    if count(text) <= max_lines:
+        return text
+    cuts = [c for c in _syllables(text) if c > 0]
+    low, high, best = 0, len(cuts) - 1, "…"
+    while low <= high:
+        mid = (low + high) // 2
+        shown = text[: cuts[mid]].rstrip() + "…"
+        if count(shown) <= max_lines:
+            best, low = shown, mid + 1
+        else:
+            high = mid - 1
+    return best
+
+
+@needs_shaping
+@pytest.mark.parametrize("text", LONG_PATHS + ("अत्यधिक लम्बा प्रमाणपत्र नाम जो चार पंक्तियों से अधिक है " * 3,))
+@pytest.mark.parametrize("usable, max_lines", [(38.0, 2), (52.0, 3), (77.0, 4), (120.0, 1)])
+def test_a_cell_over_its_line_cap_is_cut_where_the_bisection_cut_it(monkeypatch, text, usable, max_lines):
+    from reportlab.platypus import Paragraph
+
+    from backend.utilities.pdf import cbom_cert_register_pdf as register
+
+    wraps = []
+    original = Paragraph.wrap
+
+    def counting(self, *args):
+        wraps.append(1)
+        return original(self, *args)
+
+    monkeypatch.setattr(Paragraph, "wrap", counting)
+    para, shown = register._wrap_script_lines(text, usable, register._FONT, register.COLOR_BODY, max_lines)
+    used = len(wraps)
+    wraps.clear()
+    assert shown == _bisected(text, usable, max_lines)
+    bisection = len(wraps) + 1  # and the "…" it wrapped first
+    assert len(para.blPara.lines) <= max_lines
+    assert used <= min(bisection, 7), (used, bisection)  # 3.8 on average over these cases, against 7.1
+
+
+@needs_shaping
+def test_a_repeated_script_cell_is_set_once_per_table():
+    from backend.utilities.pdf import cbom_cert_register_pdf as register
+
+    args = ("भारतीय स्टेट बैंक प्रमाणन", 60.0, register._FONT, register.COLOR_BODY, 3)
+    with register._sharing_cells():
+        first = register._script_lines(*args)
+        assert register._script_lines(*args) is first
+        assert register._script_lines(args[0], 61.0, *args[2:]) is not first  # another column width
+    assert register._script_lines(*args) is not first  # nothing is kept after the table is made
+

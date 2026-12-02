@@ -238,7 +238,13 @@ def _shape_by_font(original):
         for _name, pairs in runs:
             texts = [(frag, text) for frag, text in pairs if not hasattr(frag, "cbDefn")]
             width = sum(pdfmetrics.stringWidth(text, frag.fontName, frag.fontSize) for frag, text in texts)
-            part = _copy_as_typed([width, *pairs], original([width, *pairs], *args, **kwargs))
+            if len(texts) == 1 and len(pairs) == 1 and not args and not kwargs:
+                # one frag: shaped through the (font, size, text) cache above. ``_split_by_syllable`` shapes each
+                # candidate line of a long path ("certs/क्षेत्रीय/…") and only its last run changes from one candidate
+                # to the next (review 6154912951 m3: a 1,000-row Indian-script register took 12 s)
+                part = _shape_word([width, *pairs])
+            else:
+                part = _copy_as_typed([width, *pairs], original([width, *pairs], *args, **kwargs))
             for frag, text in part[1:]:
                 if isinstance(text, ShapedStr):  # clusters count characters from the start of the whole word
                     text = ShapedStr(str(text), shapeData=[_moved(d, offset) for d in text.__shapeData__])
@@ -276,6 +282,73 @@ def _piece(chars: List[Tuple[object, str]], start: int, end: int) -> list:
     return [sum(pdfmetrics.stringWidth(t, f.fontName, f.fontSize) for f, t in pairs), *pairs]
 
 
+_syllable_widths: Dict[Tuple[str, float, str], float] = {}
+_SYLLABLE_WIDTHS_MAX = 20_000  # emptied when full, like _shaped_words
+
+
+def _syllable_width(chars: List[Tuple[object, str]], start: int, end: int, shape) -> float:
+    """The shaped width of ``chars[start:end]`` (one syllable) on its own, kept per font, size and text: syllables
+    repeat across a register's names and paths. An estimate of what the syllable adds to a line (``_longest_fitting``)."""
+    frag = chars[start][0]
+    name, size = getattr(frag, "fontName", ""), getattr(frag, "fontSize", 0)
+    if any(getattr(f, "fontName", "") != name or getattr(f, "fontSize", 0) != size for f, _c in chars[start + 1:end]):
+        return shape(_piece(chars, start, end))[0]
+    key = (name, size, "".join(c for _f, c in chars[start:end]))
+    width = _syllable_widths.get(key)
+    if width is None:
+        width = shape(_piece(chars, start, end))[0]
+        if len(_syllable_widths) >= _SYLLABLE_WIDTHS_MAX:
+            _syllable_widths.clear()
+        _syllable_widths[key] = width
+    return width
+
+
+def _longest_fitting(chars, cuts: List[int], start: int, first: int, first_width: float, limit: float, shape,
+                     tried: dict) -> int:
+    """The largest index ``j >= first`` in ``cuts`` whose piece ``chars[start:cuts[j]]``, shaped, is at most ``limit``
+    wide (``first``, already placed, when none is). Pieces are shaped only to check the estimate (the syllables'
+    widths summed) and to step out from it by 1, 2, 4... syllables and bisect; ``tried[j]`` holds the shaped piece
+    and its typed word for each ``j`` that fits."""
+
+    def fits(j: int) -> bool:
+        if j not in tried:
+            typed = _piece(chars, start, cuts[j])
+            shaped = shape(typed)
+            tried[j] = (shaped, typed) if shaped[0] <= limit else None
+        return tried[j] is not None
+
+    last = len(cuts) - 1
+    guess, width = first, first_width
+    while guess < last:
+        width += _syllable_width(chars, cuts[guess], cuts[guess + 1], shape)
+        if width > limit:
+            break
+        guess += 1
+    if guess > first and not fits(guess):  # the estimate is too long: step back
+        low, high, step = first, guess, 1
+        while high - step > first:
+            if fits(high - step):
+                low = high - step
+                break
+            high, step = high - step, step * 2
+    else:  # the estimate fits (or is ``first``): step on
+        low, high, step = guess, last + 1, 1
+        while low + step <= last:
+            if not fits(low + step):
+                high = low + step
+                break
+            low, step = low + step, step * 2
+    while high - low > 1:
+        mid = (low + high) // 2
+        if fits(mid):
+            low = mid
+        else:
+            high = mid
+    for j in [j for j in tried if j != low]:
+        del tried[j]
+    return low
+
+
 def _split_by_syllable(original):
     """ReportLab's ``_splitFragWord`` (a word wider than its line, cut to fit) for a shaped word: ReportLab cuts the
     shaped glyph codes one by one, which separates a conjunct's glyphs from its text (boxes, copied as private-use
@@ -309,13 +382,14 @@ def _split_by_syllable(original):
                 lineno += 1
                 limit = maxWidths[min(maxlineno, lineno)]
                 continue
-            while k + 1 < len(cuts):
-                typed_trial = _piece(chars, start, cuts[k + 1])
-                trial = shape(typed_trial)
-                if trial[0] > limit:
-                    break
-                k += 1
-                end, best, typed_best = cuts[k], trial, typed_trial
+            # then as many more syllables as fit. Shaping each candidate in turn took ~9 shapes a line (review
+            # 6154912951 m3); the search starts at the estimate ``_syllable_width`` gives and checks it by shaping.
+            # A line's width grows with each syllable added, so this ends on the same syllable as trying them in turn.
+            tried: dict = {}
+            k = _longest_fitting(chars, cuts, start, k, best[0], limit, shape, tried)
+            if k in tried:
+                best, typed_best = tried[k]
+                end = cuts[k]
             pieces.append((best, typed_best))
             start = end
             k += 1
