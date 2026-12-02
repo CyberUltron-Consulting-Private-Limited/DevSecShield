@@ -53,7 +53,7 @@ registered the first time a report needs them:
 | `NotoSansTamil-Bold.ttf` | 2.004 | `04a472e49fa83b387976756554fe179de631a950d79f652ebba14a39a44f5d71` |
 | `NotoSansTelugu-Regular.ttf` | 2.005 | `dcb86a5da09365a2d73d725e429403dca988e6d50c1b1d564579a25dbc18bd29` |
 | `NotoSansTelugu-Bold.ttf` | 2.005 | `44393b05a863057cc2cbfe86623fc20b906b00cf19a2ae9304cdd0f3608889db` |
-| `NotoSansSC-Regular.ttf` | 2.004 | `c0ae59e343cfbd626aab094c177744095f43f518565efd4f682257e9480a9334` |
+| `NotoSansSC-Regular.ttf` | 2.004 | `aa144d8d516f4779f2f035a8e65a5191b9f0123d10b0469d31bf96b425197038` |
 
 The Indian-script fonts come from the same release repository and commit as above (the unhinted TrueType builds under
 `fonts/NotoSans<Script>/unhinted/ttf/`), unmodified; their licences (`OFL-NotoSans<Script>.txt`) are copied verbatim
@@ -64,12 +64,15 @@ from each font's source repository (<https://github.com/notofonts/bengali>, `guj
 weight-400 instance of `NotoSansSC[wght].ttf` from <https://github.com/google/fonts> (`ofl/notosanssc/`, `main` at
 `3be84ecb1cb6f259e6766badc72d86fcb28f5232`; variable font SHA-256
 `a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da`), made with
-`fonttools varLib.instancer NotoSansSC[wght].ttf wght=400 --static` (fontTools 4.69.1). The Noto CJK fonts are
+`fonttools varLib.instancer NotoSansSC[wght].ttf wght=400 --static --update-name-table` (fontTools 4.69.1; the name table then reads "Noto Sans SC" / "Regular" / `NotoSansSC-Regular`, not the variable font's default "Thin" instance names). The Noto CJK fonts are
 published only as CFF/OpenType or variable TrueType; ReportLab embeds static TrueType only, hence the instance. It
 is 10.6 MB in the repository and in the image, but only the glyphs a PDF uses are embedded (a few KB per report).
 The OFL allows modified versions; this font's Reserved Font Name is "Source", which the instance does not use.
 `OFL-NotoSansSC.txt` is copied verbatim from `ofl/notosanssc/OFL.txt` there. There is no bold CJK face: a bold CJK run
-is drawn in the regular weight. Hangul is not in this font (Korean text stays as before).
+is drawn in the regular weight. Hangul is not in this font (Korean text stays as before). Japanese is drawn with
+this font's glyphs: kana are Japanese, but a kanji whose Japanese form differs from the Simplified Chinese one
+(Han unification: 直, 骨, 角...) shows the Chinese form. A Japanese face (Noto Sans JP) or language-tagged
+`locl` shaping would be needed for those.
 
 Measured with poppler (`pdftotext`) on every consonant with every vowel sign and the virama conjuncts of the first
 twelve consonants with every consonant, in each of the eight scripts (10,486 forms) and Devanagari (2,808): every form
