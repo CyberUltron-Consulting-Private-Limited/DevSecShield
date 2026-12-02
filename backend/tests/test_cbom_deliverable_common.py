@@ -1182,6 +1182,8 @@ ALLOWED_SOURCE_URLS = {
     "https://csrc.nist.gov/pubs/fips/204/final",
     "https://csrc.nist.gov/pubs/fips/205/final",
     "https://media.defense.gov/2025/May/30/2003728741/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS.PDF",
+    # review 6151264901 m2: the CNSA 2.0 FAQ's acquisition and mandate dates
+    "https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0_FAQ_.PDF",
     "https://cert-in.org.in/PDF/TechnicalGuidelines-on-SBOM,QBOM&CBOM,AIBOM_and_HBOM_ver2.0.pdf",
     "https://www.nccoe.nist.gov/crypto-agility-considerations-migrating-post-quantum-cryptographic-algorithms",
     "https://csrc.nist.gov/pubs/sp/800/131/a/r2/final",

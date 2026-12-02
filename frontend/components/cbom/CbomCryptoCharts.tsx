@@ -305,9 +305,9 @@ const labelWeakness = (k: string) =>
   WEAKNESS_LABELS[k] ?? k.replace(/_/g, " ").toLowerCase();
 
 // ── PQC readiness (F2) ───────────────────────────────────────────────────────
-// CNSA 2.0 National Security System transition timetable (NSA CNSA 2.0 FAQ, as in the
-// D13 roadmap): each category has a "support and prefer by" year and an "exclusively
-// use by" year; NSM-10 sets 2035 for all NSS. Both years are labelled (pre-staging QA 3,
+// CNSA 2.0 National Security System transition timetable (NSA CNSA 2.0 advisory
+// PP-22-1338, Sept 2022, as in the D13 roadmap): each category has a "support and prefer
+// by" year and an "exclusively use by" year; NSM-10 sets 2035 for all NSS. Both years are labelled (pre-staging QA 3,
 // N15: the card mixed one year of each kind without saying which). The C7 grader cites
 // the same pairs in each QUANTUM_VULNERABLE finding message.
 export const CNSA_MILESTONES: Array<{ label: string; prefer: string | null; exclusive: string }> = [
@@ -840,6 +840,10 @@ function MigrationRoadmap({
               </li>
             ))}
           </ol>
+          <p className="mt-2 text-[11px] leading-tight text-zinc-500 dark:text-zinc-400" data-testid="cnsa-faq-dates">
+            CNSA 2.0 FAQ: new national security system acquisitions compliant from 1 Jan 2027; equipment that cannot
+            support CNSA 2.0 phased out by 31 Dec 2030; CNSA 2.0 mandated from 31 Dec 2031.
+          </p>
         </div>
         {migration.length === 0 ? (
           <p className="rounded-md border border-emerald-200 bg-emerald-50/60 p-3 text-xs text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
