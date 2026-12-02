@@ -276,3 +276,37 @@ def test_n20_downloaded_sbom_says_flat_with_compositions():
     assert props["dss:dependency_graph"] == "flat"
     assert out["compositions"][0]["aggregate"] == "unknown"
     assert sanitize_industry_sbom(copy.deepcopy(SBOM)).get("compositions") is None
+
+
+# --------------------------------------------------------------------------- review 6152622568 of #530, M3
+def _sbom_scan(sid: int, confirmed: list[str], guessed: list[str]):
+    from backend.tests.test_cross_product_risk_round2 import GUESSED, INVENTORY, _rows, _scan
+
+    scan = _scan("sbom_sca", [], sid=sid)
+    scan.scan_data["results"] = [dict(INVENTORY), *_rows(confirmed, dependency="ok==1.0"),
+                                 *_rows(guessed, **GUESSED)]
+    scan.title = f"target-{sid}"
+    scan.scan_metadata = {"repo_url": f"https://example.test/r{sid}", "branch": "main"}
+    return scan
+
+
+def test_m3_team_tile_with_confirmed_criticals_is_scored_not_unverified():
+    """vfa-review (6 C, 17 H confirmed) next to pcap-hunter (only guessed matches): the team tile is a confirmed
+    grade with the guessed matches as its note, never grey "Unverified · worst case F"."""
+    from backend.utilities.dashboard import risk_scale
+    from backend.utilities.dashboard.risk_rollup import sbom_team_posture
+
+    vfa = _sbom_scan(31, ["Critical"] * 6 + ["High"] * 17, [])
+    pcap = _sbom_scan(32, [], ["Critical"] * 7)
+    tile = sbom_team_posture([vfa, pcap])
+    assert tile[risk_scale.STATUS_KEY] == "scored"
+    assert tile[risk_scale.POSTURE_KEY]["grade"] == "F"
+    assert tile[risk_scale.UNVERIFIED_KEY]["count"] == 7  # the note still says so
+
+
+def test_m3_team_tile_of_only_unverified_targets_stays_unverified():
+    from backend.utilities.dashboard import risk_scale
+    from backend.utilities.dashboard.risk_rollup import sbom_team_posture
+
+    tile = sbom_team_posture([_sbom_scan(33, [], ["Critical"] * 7), _sbom_scan(34, [], ["High"] * 2)])
+    assert tile[risk_scale.STATUS_KEY] == "unverified"
