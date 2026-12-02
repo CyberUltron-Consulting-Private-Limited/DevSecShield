@@ -95,10 +95,21 @@ function num(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function time(iso: string | null | undefined): number {
+// An ISO date-time without an offset ("2026-11-30T10:00:00", as code-scan rows carry it). The API stores UTC.
+const NAIVE_ISO = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/;
+
+/** Milliseconds of an API timestamp. A date-time without an offset is UTC: `Date.parse` would read it as the
+ * browser's local time, so code scans and Sources runs (which carry "Z") sorted wrongly in an IST browser
+ * (pre-staging QA 3, N7). */
+export function parseApiTime(iso: string | null | undefined): number {
   if (!iso) return Number.NEGATIVE_INFINITY;
-  const t = Date.parse(iso);
+  const text = iso.trim();
+  const t = Date.parse(NAIVE_ISO.test(text) ? `${text.replace(" ", "T")}Z` : text);
   return Number.isNaN(t) ? Number.NEGATIVE_INFINITY : t;
+}
+
+function time(iso: string | null | undefined): number {
+  return parseApiTime(iso);
 }
 
 export function scanRow(scan: CBOMConversation): ScanResultRow {

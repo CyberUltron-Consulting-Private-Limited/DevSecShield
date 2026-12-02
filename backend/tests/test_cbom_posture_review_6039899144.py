@@ -48,7 +48,9 @@ from backend.utilities.cbom_sources import resource_identity as RI  # noqa: E402
 from backend.utilities.dashboard.cbom_team_rollup import TeamCbomView, merge_collections  # noqa: E402
 
 RESOURCES = sum(UNIQUE.values())  # 229: one source's unique resources (both jobs read every one)
-CERTIFICATES = 15  # D8's unique certificates of one role's read (the review's probe: "15 -> 0")
+# D8's unique certificates of one role's read (the review's probe: "15 -> 0"); 14 since the private CA the provider
+# reports deleted is no longer in the estate (pre-staging QA 3, Q3-08)
+CERTIFICATES = 14
 NOW = dt.datetime(2026, 11, 24, 6, 0, tzinfo=dt.timezone.utc)
 
 

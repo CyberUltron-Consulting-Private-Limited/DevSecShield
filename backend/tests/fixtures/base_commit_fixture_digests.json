@@ -1,5 +1,5 @@
 {
   "base_commit": "f7385517523212e50b20ec6f1947831a5ef19872",
-  "cbom_team_rollup_scans.json": "47a86bee0c24e6bcfa676bad189ddf3bf52c65e37781f6761bac1ddb335f57ae",
-  "regenerated": "WP13: make_cbom_team_rollup_fixture.py at the round-5 engine (the base_commit pin is superseded)"
+  "cbom_team_rollup_scans.json": "6073d879db974db4cb3fbcd6aa5f33daf709c56942b7c36a4249f19755f708af",
+  "regenerated": "WP13: make_cbom_team_rollup_fixture.py at the round-5 engine (the base_commit pin is superseded); pre-staging QA 3 (fix/cbom-crypto-qa3): the engine's CNSA 2.0 sentence (aibom pqc._CNSA_TIMELINE, now labelling prefer-by / exclusively-by years) replaced in the 10 stored descriptions, nothing else"
 }

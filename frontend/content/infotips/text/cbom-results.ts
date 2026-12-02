@@ -43,6 +43,12 @@ const TEXT = {
     example: "RSA-1024 · asymmetric · weak · not quantum safe · High · payments-api.",
   },
   // ────────────────────────────────────────────────────────────── CBOM code-scan results (components/CbomResults.tsx)
+  // src: frontend/components/cbom/results/views/SummaryKpis.tsx:107-120 — the seven KPI tiles at the top of a code scan (pre-staging QA 3, N16)
+  "cbom.res.summary": {
+    what: "The scan's headline figures, first on the page: crypto assets, weak, quantum vulnerable, certificates, keys, quantum ready and the risk score, the same tiles and values a Sources run's summary shows.",
+    why: "Says how exposed the scanned code is before you scroll to any chart or finding.",
+    example: "57 crypto assets · 16 weak · 9 quantum vulnerable · risk score 52 · D (of 100, high risk).",
+  },
   // src: backend/utilities/cbom_sources/cbom_metrics.py:166-174, backend/utilities/dashboard/scan.py:1207-1208 — every row of the inventory table: findings and clean inventory
   "cbom.res.kpi.assets": {
     what: "Every cryptographic asset this scan found: algorithms, keys, certificates, protocols and libraries in use, whether or not it is a finding.",
@@ -292,9 +298,9 @@ const TEXT = {
   },
   // src: frontend/components/cbom/CbomCryptoCharts.tsx:273-278,719, frontend/components/cbom/CbomCryptoCharts.tsx:716-725 — 2025 signing, 2030 networking, 2033 OS, 2035 all NSS
   "cbom.chart.cnsa": {
-    what: "The NSA CNSA 2.0 dates by which systems should use quantum-resistant algorithms: software and firmware signing 2025, networking and traditional protocols 2030, operating systems 2033, all national security systems 2035.",
+    what: "NSA CNSA 2.0 dates for quantum-resistant algorithms (advisory, Sept 2022): per category, prefer by and use exclusively by. Signing 2025/2030, networking 2026/2030, operating systems 2027/2033, all NSS by 2035. The CNSA 2.0 FAQ adds: new acquisitions compliant from 1 Jan 2027, mandated from 31 Dec 2031.",
     why: "Many regulators and vendors plan against these dates.",
-    example: "A VPN gateway falls under networking: 2030.",
+    example: "A VPN gateway is networking equipment: prefer quantum-resistant algorithms by 2026, use them exclusively by 2030.",
   },
   // src: frontend/components/cbom/CbomCryptoCharts.tsx:743-750 — replacement per algorithm
   "cbom.chart.replacements": {

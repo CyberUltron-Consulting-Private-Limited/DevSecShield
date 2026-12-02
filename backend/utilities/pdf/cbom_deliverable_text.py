@@ -51,6 +51,8 @@ URL_NIST_IR_8547 = kb_text.ir8547()["url"]
 URL_NIST_PQC = "https://www.nist.gov/pqcrypto"
 # Source: NSA CNSA 2.0 advisory (PP-22-1338): https://media.defense.gov/2025/May/30/2003728741/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS.PDF
 URL_CNSA_2_0 = "https://media.defense.gov/2025/May/30/2003728741/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS.PDF"
+# Source: NSA CNSA 2.0 FAQ (U/OO/194427-22, v2.1 Dec 2024), acquisition and mandate dates: https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0_FAQ_.PDF
+URL_CNSA_2_0_FAQ = "https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0_FAQ_.PDF"
 # Source: CERT-In Technical Guidelines SBOM/QBOM/CBOM/AIBOM/HBOM v2.0 (09.07.2025): https://cert-in.org.in/PDF/TechnicalGuidelines-on-SBOM,QBOM&CBOM,AIBOM_and_HBOM_ver2.0.pdf
 URL_CERT_IN_TG = "https://cert-in.org.in/PDF/TechnicalGuidelines-on-SBOM,QBOM&CBOM,AIBOM_and_HBOM_ver2.0.pdf"
 
@@ -524,22 +526,31 @@ class TimelineRow:
 # RSA/ECC/DH without the 112-bit distinction) so it is NOT printed (decision D-06) and is kept
 # only so a contract test notices if the engine's wording ever changes.
 CNSA_2_0_SENTENCE = (
-    "CNSA 2.0 NSS milestones: software/firmware signing 2025, "
-    "networking 2030, all NSS by 2033-2035"
+    "CNSA 2.0 NSS milestones (prefer by / exclusively by): software/firmware signing "
+    "2025/2030, networking equipment 2026/2030, operating systems 2027/2033, "
+    "all NSS by 2035"
 )
 PINNED_ENGINE_NIST_TIMELINE = (
     "NIST deprecates RSA/ECC/DH after 2030 and disallows them from 2035 "
     "(NIST SP 1800-38 / IR 8547)"
 )
-# The engine's compressed CNSA sentence gives one date per category, but CNSA 2.0 gives two (support and prefer by,
-# then exclusively use by), so it is NOT printed either (review 6057476173 m3): it stays pinned for the contract test.
-# Source: NSA CNSA 2.0 FAQ (Sept 2022, updated Dec 2024) transition timetable, and NSM-10 for the 2035 goal.
+# The engine's CNSA sentence names four categories (both dates since pre-staging QA 3, N15); this fuller timetable is
+# what is printed (review 6057476173 m3): the engine sentence stays pinned for the contract test.
+# Source: the per-category "support and prefer by" / "exclusively use by" years are the NSA CNSA 2.0 advisory's
+# timeline (PP-22-1338, Sept 2022; the May 2025 reissue at URL_CNSA_2_0), not the FAQ's (review 6151264901 m2); NSM-10
+# for the 2035 goal. The FAQ's own dates are CNSA_2_0_FAQ_DATES.
 CNSA_2_0_TIMETABLE = (  # one table cell: pdf_text keeps 300 characters, the verify note included
     "CNSA 2.0, prefer by / exclusively by: software/firmware signing 2025/2030; browsers, servers, cloud 2025/2033; "
     "networking equipment 2026/2030; operating systems 2027/2033; niche equipment 2030/2033; custom and legacy by "
     "2033; all NSS by 2035"
 )
 CNSA_VERIFY_NOTE = "Verify against the NSA advisory before submission."
+# Product text, quoting the NSA CNSA 2.0 FAQ (v2.1, Dec 2024) at URL_CNSA_2_0_FAQ
+CNSA_2_0_FAQ_DATES = (
+    "CNSA 2.0 FAQ: new national security system acquisitions CNSA 2.0 compliant from 1 Jan 2027 (CNSSP 15); "
+    "equipment that cannot support CNSA 2.0 phased out by 31 Dec 2030; CNSA 2.0 mandated from 31 Dec 2031 unless an "
+    "exception applies."
+)
 
 def pqc_timeline_rows() -> tuple[TimelineRow, ...]:
     """The regulatory timeline (D13 section 2, D14 section 7). The NIST IR 8547 rows are built from the knowledge
@@ -583,8 +594,15 @@ def pqc_timeline_rows() -> tuple[TimelineRow, ...]:
             when="2025 to 2035",
             milestone=f"{CNSA_2_0_TIMETABLE}. {CNSA_VERIFY_NOTE}",
             status="Advisory",
-            source="NSA CNSA 2.0 advisory",
+            source="NSA CNSA 2.0 advisory (Sept 2022)",
             url=URL_CNSA_2_0,
+        ),
+        TimelineRow(
+            when="2027 to 2031",
+            milestone=CNSA_2_0_FAQ_DATES,
+            status="Advisory",
+            source="NSA CNSA 2.0 FAQ (Dec 2024)",
+            url=URL_CNSA_2_0_FAQ,
         ),
     ]
     return tuple(rows)
@@ -1306,6 +1324,7 @@ __all__ = [
     "CERT_FINDING_CODES",
     "CERT_SCAN_FLAG_DIFFERS",
     "CNSA_2_0_SENTENCE",
+    "CNSA_2_0_FAQ_DATES",
     "CNSA_2_0_TIMETABLE",
     "CNSA_VERIFY_NOTE",
     "CONTROL_LABELS",
@@ -1374,6 +1393,7 @@ __all__ = [
     "TOOL_NAME",
     "URL_CERT_IN_TG",
     "URL_CNSA_2_0",
+    "URL_CNSA_2_0_FAQ",
     "URL_NIST_IR_8547",
     "URL_NIST_PQC",
     "VERDICT_LABELS",

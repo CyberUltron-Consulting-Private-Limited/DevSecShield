@@ -820,7 +820,9 @@ def _windows(view: TeamCbomView, styles: Styles) -> list[Flowable]:
 # ---------------------------------------------------------------------------------------------
 def _plan(styles: Styles) -> list[Flowable]:
     table = dense_table(list(method.EVIDENCE_PLAN_COLUMNS), [list(row) for row in method.evidence_plan()],
-                        [30, 140, 150, 220], cell_limit=_CELL_LIMIT)
+                        # the Deliverable column takes the longest SOW title ("Discovery Methodology and Evidence
+                        # Plan") with room to spare: at 140 it ran into the next column (pre-staging QA 3, Q3-10)
+                        [30, 156, 140, 214], cell_limit=_CELL_LIMIT)
     content = [_para(PLAN_INTRO, styles["body"]), table, Spacer(1, 4)]
     return _section(SEC["Evidence plan per deliverable"], styles, content, together=False)
 

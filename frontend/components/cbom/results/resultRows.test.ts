@@ -304,3 +304,28 @@ test("S4: a run says what started it; an older backend says nothing", () => {
   const row = run(9, { trigger: "scheduled", schedule_id: 1, schedule_name: "weekly" });
   assert.equal(runTriggerLabel(row), "Scheduled: weekly");
 });
+
+// pre-staging QA 3, N7: a created_at without an offset is UTC, whatever the browser's time zone
+test("parseApiTime reads an offset-less API timestamp as UTC", async () => {
+  const { parseApiTime } = await import("./resultRows");
+  assert.equal(parseApiTime("2026-11-30T10:00:00"), Date.UTC(2026, 10, 30, 10, 0, 0));
+  assert.equal(parseApiTime("2026-11-30T10:00:00.250"), Date.UTC(2026, 10, 30, 10, 0, 0, 250));
+  assert.equal(parseApiTime("2026-11-30 10:00:00"), Date.UTC(2026, 10, 30, 10, 0, 0));
+  assert.equal(parseApiTime("2026-11-30T10:00:00Z"), Date.UTC(2026, 10, 30, 10, 0, 0));
+  assert.equal(parseApiTime("2026-11-30T15:30:00+05:30"), Date.UTC(2026, 10, 30, 10, 0, 0));
+  assert.equal(parseApiTime(null), Number.NEGATIVE_INFINITY);
+  assert.equal(parseApiTime("not a date"), Number.NEGATIVE_INFINITY);
+});
+
+test("a naive code-scan time and a Z run time sort by UTC in an IST browser", async () => {
+  const before = process.env.TZ;
+  process.env.TZ = "Asia/Kolkata";
+  try {
+    const { parseApiTime } = await import("./resultRows");
+    // the scan ran at 10:00 UTC, the run at 07:00 UTC: the scan is newer (local parsing put it at 04:30 UTC)
+    assert.ok(parseApiTime("2026-11-30T10:00:00") > parseApiTime("2026-11-30T07:00:00Z"));
+  } finally {
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  }
+});
