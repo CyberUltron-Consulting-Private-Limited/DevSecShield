@@ -35,12 +35,16 @@ the register's text cells are ``_TextBlock`` flowables: the text is sanitised
 (``pdf_plain``: controls stripped, folded to WinAnsi, clamped), wrapped to the column here
 (``_wrap``, which also breaks over-wide host names, paths and identifiers at punctuation
 instead of mid-word) and drawn straight onto the canvas.  There is no markup to interpret, so
-hostile certificate fields (``<img src=...>``, ``<font ...>``) are printed literally.  The
-status chips and the table chrome are the shared ``cbom_deliverable_common`` helpers.
+hostile certificate fields (``<img src=...>``, ``<font ...>``) are printed literally.  Text in a
+script Helvetica cannot draw (a Hindi, Tamil or Chinese certificate name) is the exception: it is
+set as an escaped Paragraph in its Noto face, shaped (``_script_lines``), where it printed as
+"??????" before (review 6153300419 n2).  The status chips and the table chrome are the shared
+``cbom_deliverable_common`` helpers.
 
 Hard rules (plan 5.1 / 6.5): reportlab + standard library + ``backend.utilities.pdf`` +
 ``backend.utilities.dashboard.cbom_team_rollup`` only; no network, no language model, no wall
-clock (everything is a function of the view); Helvetica/Courier; Python 3.10 syntax.
+clock (everything is a function of the view); Helvetica/Courier, and the report's Noto faces for
+other scripts; Python 3.10 syntax.
 """
 
 from __future__ import annotations
@@ -97,6 +101,7 @@ from backend.utilities.pdf.cbom_deliverable_common import (
 )
 from backend.utilities.pdf.cbom_pdf_outline import Bookmark
 from backend.utilities.pdf.report_branding import COLOR_BODY, COLOR_SLATE, REPORT_META
+from backend.utilities.pdf.report_fonts import _syllables
 
 REPORT_KEY = "cbom_cert_register"
 NUMBER = 8  # SOW D8 (REPORT_META sow_id; the Document ID reads it)
@@ -507,6 +512,8 @@ class _Line(NamedTuple):
     color: Color
     x: float  # left offset inside the cell (hanging indent of a bulleted entry)
     bullet: bool  # draw a bullet at x=0 before this line
+    para: Paragraph | None = None  # text Helvetica cannot draw: the wrapped Paragraph that shows ``text``
+    height: float = _LEADING
 
 
 class _TextBlock(Flowable):
@@ -521,7 +528,7 @@ class _TextBlock(Flowable):
     def __init__(self, lines: Sequence[_Line]) -> None:
         super().__init__()
         self.lines = tuple(lines)
-        self._block_height = len(self.lines) * _LEADING
+        self._block_height = sum(line.height for line in self.lines)
 
     def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
         return availWidth, self._block_height
@@ -530,20 +537,70 @@ class _TextBlock(Flowable):
         canv = self.canv
         font: str | None = None
         color: Color | None = None
-        for index, line in enumerate(self.lines):
+        top = self._block_height
+        for line in self.lines:
             if line.font != font:
                 font = line.font
                 canv.setFont(font, _FONT_SIZE)
             if line.color is not color:
                 color = line.color
                 canv.setFillColor(color)
-            baseline = self._block_height - _FONT_SIZE - index * _LEADING
+            baseline = top - _FONT_SIZE  # a Paragraph's first baseline too
             if line.bullet:
                 canv.drawString(0, baseline, _BULLET)
-            canv.drawString(line.x, baseline, line.text)
+            if line.para is None:
+                canv.drawString(line.x, baseline, line.text)
+            else:  # drawOn saves and restores the canvas state: font and colour stay as set here
+                line.para.drawOn(canv, line.x, top - line.height)
+            top -= line.height
 
     def getPlainText(self) -> str:
         return "\n".join(line.text for line in self.lines)
+
+
+_CELL_STYLES: dict[tuple[str, str], ParagraphStyle] = {}
+
+
+def _cell_style(font: str, color: Color) -> ParagraphStyle:
+    """The dense cell style (``dense_cell``: 7 pt on 8.6 pt) in ``font`` and ``color``, for a Paragraph line."""
+    key = (font, color.hexval())
+    style = _CELL_STYLES.get(key)
+    if style is None:
+        style = _CELL_STYLES[key] = ParagraphStyle(
+            f"CertRegisterCell-{font}-{key[1]}", fontName=font, fontSize=_FONT_SIZE, leading=_LEADING,
+            textColor=color, splitLongWords=1,
+        )
+    return style
+
+
+def _script_lines(plain: str, usable: float, font: str, color: Color, max_lines: int) -> tuple[Paragraph, str]:
+    """``plain`` (with letters Helvetica cannot draw: Hindi, Tamil, Chinese...) as a Paragraph wrapped to ``usable``
+    points: ``report_fonts.localize_paragraph`` sets each script run in its Noto face, shaped, and a word wider than
+    the column is cut between syllables. Escaped (``pdf_text``), so markup in a certificate field still prints literally. Longer than
+    ``max_lines`` lines, it is cut at a syllable and ends in an ellipsis, as ``_clip`` does. Returns the Paragraph and
+    the text it shows."""
+    style = _cell_style(font, color)
+
+    def wrapped(text: str) -> tuple[Paragraph, int]:
+        para = Paragraph(pdf_text(text, limit=len(text)), style)  # already sanitised: only escaped here
+        para.wrap(usable, 1e6)
+        return para, len(para.blPara.lines)
+
+    para, count = wrapped(plain)
+    if count <= max_lines:
+        return para, plain
+    cuts = [c for c in _syllables(plain) if c > 0]
+    low, high = 0, len(cuts) - 1  # the longest prefix (at a syllable) that fits, found by bisection
+    best = (wrapped("\u2026")[0], "\u2026")
+    while low <= high:
+        mid = (low + high) // 2
+        shown = plain[: cuts[mid]].rstrip() + "\u2026"
+        trial, count = wrapped(shown)
+        if count <= max_lines:
+            best, low = (trial, shown), mid + 1
+        else:
+            high = mid - 1
+    return best
 
 
 def _lines(
@@ -556,9 +613,16 @@ def _lines(
     max_lines: int = 8,
     bullet: bool = False,
 ) -> list[_Line]:
-    """Sanitise, clamp and wrap ``text`` into drawable lines (a bulleted entry hangs its text)."""
-    plain = pdf_plain(text, limit=limit, keep_scripts=False)  # drawn on the canvas in Helvetica (_TextBlock)
+    """Sanitise, clamp and wrap ``text`` into drawable lines (a bulleted entry hangs its text).
+
+    Windows-1252 text is wrapped here and drawn on the canvas in Helvetica, as always. Text with letters of the
+    scripts the report's Noto faces draw (Hindi, Tamil, Bengali..., Chinese, Japanese) becomes one Paragraph line
+    (``_script_lines``): it printed as "??????" before (review 6153300419 n2)."""
+    plain = pdf_plain(text, limit=limit)
     indent = _BULLET_INDENT if bullet else 0.0
+    if plain != pdf_plain(text, limit=limit, keep_scripts=False):
+        para, shown = _script_lines(plain, max(usable - indent, 1.0), font, color, max_lines)
+        return [_Line(shown, font, color, indent, bullet, para, para.height)]
     wrapped = _wrap(plain, usable - indent, font, max_lines=max_lines)
     return [_Line(part, font, color, indent, bullet and i == 0) for i, part in enumerate(wrapped)]
 

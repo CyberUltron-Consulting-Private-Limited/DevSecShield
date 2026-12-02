@@ -2623,6 +2623,8 @@ def evidence_flowable(code_text: str, style: ParagraphStyle) -> Flowable:
 
 #: a description or fix longer than this, in scripts Helvetica cannot draw, is set as consecutive paragraphs
 LONG_TEXT_CHUNK = 2000
+#: a chunk with no sentence end in its window ends after a comma or semicolon in its last this many characters
+_CLAUSE_WINDOW = 200
 
 
 def text_paragraphs(text: str, style: ParagraphStyle) -> List[Paragraph]:
@@ -2631,8 +2633,14 @@ def text_paragraphs(text: str, style: ParagraphStyle) -> List[Paragraph]:
     ReportLab breaks a paragraph's lines again each time it continues on a new page, so the work grows with its
     length times its pages; for shaped, mixed-script text (one frag per script run, ReportLab's slow path) a 15,000-word
     description took 19 s (review 6136318080 m3). Such text is cut into paragraphs of at most ``LONG_TEXT_CHUNK``
-    characters, after a sentence where there is one in the second half of the window, else at a space, with no space
-    between them: the work is then linear in the length, and nothing is lost or reordered."""
+    characters, with no space between them: the work is then linear in the length, and nothing is lost or reordered.
+
+    Where a chunk ends: after a sentence where there is one in the second half of the window (the new paragraph reads
+    as one); else after a clause (a comma or semicolon in the last ``_CLAUSE_WINDOW`` characters), so the chunk's short
+    last line ends at a pause rather than on a stray word (review 6153300419 n3); else at the last space; else, a run
+    with no space at all (Hindi or Tamil written without spaces), between two syllables (``report_fonts._syllables``):
+    a cut at code point 2,000 split a conjunct over two paragraphs (review 6153300419 n1: "...क्" | "षे...")."""
+    from backend.utilities.pdf.report_fonts import _syllables
     from backend.utilities.pdf.report_options import is_cp1252
 
     if len(text) <= 2 * LONG_TEXT_CHUNK or is_cp1252(text):
@@ -2641,13 +2649,19 @@ def text_paragraphs(text: str, style: ParagraphStyle) -> List[Paragraph]:
     rest = text
     while len(rest) > LONG_TEXT_CHUNK:
         window = rest[LONG_TEXT_CHUNK // 2:LONG_TEXT_CHUNK]
-        ends = [window.rfind(mark) for mark in (". ", "। ", "。", "! ", "? ")]
-        end = max(ends)
-        if end >= 0:  # after a sentence: the new paragraph reads as one
+        end = max(window.rfind(mark) for mark in (". ", "। ", "。", "! ", "? "))
+        clause = max(window.rfind(mark, len(window) - _CLAUSE_WINDOW) for mark in (", ", "; ", "，", "、", "；"))
+        if end >= 0:
             cut = LONG_TEXT_CHUNK // 2 + end + (1 if window[end] in "。" else 2)
+        elif clause >= 0:
+            cut = LONG_TEXT_CHUNK // 2 + clause + (1 if window[clause] in "，、；" else 2)
         else:
             space = rest.rfind(" ", LONG_TEXT_CHUNK // 2, LONG_TEXT_CHUNK)
-            cut = space if space > 0 else LONG_TEXT_CHUNK
+            if space > 0:
+                cut = space
+            else:  # the last syllable boundary that keeps the chunk within the limit
+                cut = max((c for c in _syllables(rest[:LONG_TEXT_CHUNK + 1]) if c <= LONG_TEXT_CHUNK),
+                          default=0) or LONG_TEXT_CHUNK
         pieces.append(rest[:cut].rstrip(" "))
         rest = rest[cut:].lstrip(" ")
     pieces.append(rest)
