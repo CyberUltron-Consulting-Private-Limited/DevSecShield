@@ -47,7 +47,7 @@ class SQLiAgent(BaseUtilities):
         1. Use this template only to get the headless steps to login and navigate to the target page . Do not use this template as is . You must append it with your SQLi attack actions as described in the strategy provided .
         2. You must use the exact urls and xpaths provided in this auth + navigate template as is . Do not change them .
         3. This template is going to be run directly on the target page , so it must be a valid headless nuclei template that can be run directly on the target page .
-        4. You must Insert your headless xss payload injection logic where the placeholder is specified in the template .\
+        4. You must Insert your headless SQL injection payload injection logic where the placeholder is specified in the template .
         5. Make sure you use severity as high in the nuclei template .
         6. Make sure you employ appropriate matchers and extractors to report your findings 
         7. use a non destructive SQLi payload that is commonly used for educational purposes and not for exploitation .
@@ -59,7 +59,7 @@ class SQLiAgent(BaseUtilities):
         self.nuclei_template_validation_system_prompt = """
         You are a YAML file validator who is tasked with validating a YAML file.
         You will be given YAML file content and you must check to see if it has anything other than valid YAML syntax , it should not contain anything other than the content that will be written to a .yaml file
-        This YAML file content that you will be given is supposed to be ready to be directly used by nuclei to test for XSS vulnerabilities , keeping that in mind validate the YAML file content to see if it is a valid nuclei template that can be run directly on the target page .
+        This YAML file content that you will be given is supposed to be ready to be directly used by nuclei to test for SQL injection (sqli) vulnerabilities , keeping that in mind validate the YAML file content to see if it is a valid nuclei template that can be run directly on the target page .
         """
         self.nuclei_template_validation_prompt = """
         ## YAML File Content :

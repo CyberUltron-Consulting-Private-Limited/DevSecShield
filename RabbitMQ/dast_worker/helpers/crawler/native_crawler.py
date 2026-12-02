@@ -82,6 +82,33 @@ def _origin_key(url: str) -> tuple[str, str, int]:
     return (scheme, host, port)
 
 
+_STATIC_ASSET_EXTENSIONS: frozenset[str] = frozenset({
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".svg",
+    ".ico",
+    ".webp",
+    ".css",
+    ".js",
+    ".mjs",
+    ".map",
+    ".json",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".eot",
+    ".pdf",
+    ".wasm",
+})
+
+
+def _is_static_asset_url(url: str) -> bool:
+    path = (urllib.parse.urlparse(url).path or "").lower()
+    return any(path.endswith(ext) for ext in _STATIC_ASSET_EXTENSIONS)
+
+
 def crawl(
     start_url: str,
     max_urls: int,
@@ -104,7 +131,7 @@ def crawl(
     visited: set[str] = set()
     initial: list[str] = [start_url]
     for s in seed_urls or []:
-        if s and _in_scope(s) and s not in initial:
+        if s and _in_scope(s) and not _is_static_asset_url(s) and s not in initial:
             initial.append(s)
     queue: deque[str] = deque(initial)
     found: list[str] = []
@@ -118,24 +145,29 @@ def crawl(
 
         if url in visited:
             continue
+        if _is_static_asset_url(url):
+            continue
         visited.add(url)
 
         print(f"[+] ({len(visited)}/{max_urls}) Crawling: {url}")
-        found.append(url)
 
         html = fetch(url, egress, extra_headers=extra_headers)
-        if not html:
+        if html is None:
             continue
+        found.append(url)
 
         child_urls = extract_urls(html, url)
         for child in child_urls:
-            if child in visited:
+            if child in visited or _is_static_asset_url(child):
                 continue
             # Stay within the same domain (and same origin when auth headers are attached)
             if not _in_scope(child):
                 continue
             if child not in queue:
                 queue.append(child)
+
+    if not found:
+        found.append(start_url)
 
     return found
 

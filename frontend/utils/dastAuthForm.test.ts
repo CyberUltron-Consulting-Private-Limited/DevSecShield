@@ -177,4 +177,56 @@ assert.equal(hydrated.otpSource, "totp");
 assert.equal(hydrated.totpSecret, "");
 assert.equal(hydrated.otpCode, "");
 
+// 6. Interactive live-OTP mode requires no upfront otpCode / totpSecret and survives rerun prefill
+const interactiveForm = {
+  ...otpForm,
+  otpSource: "interactive" as const,
+  otpCode: "",
+  totpSecret: "",
+  mpin: "",
+  xpathMpin: "",
+};
+assert.equal(validateDastAuthForm(interactiveForm).valid, true);
+const interactivePayload = buildDastAuthPayload(interactiveForm);
+assert.equal(interactivePayload.otp_source, "interactive");
+assert.equal(interactivePayload.otp_code, undefined);
+assert.equal(interactivePayload.totp_secret, undefined);
+
+const interactiveRerun = dastRerunPrefill({
+  scan_metadata: {
+    target_url: "https://www.cholaone.com/",
+    scan_speed: "medium",
+    max_urls: 3,
+    auth: {
+      auth_type: "otp_form",
+      login_url: "https://www.cholaone.com/#/login",
+      username: "7011554991",
+      xpath_of_username_field: "//input",
+      xpath_of_otp_field: "//*[@role='group']",
+      xpath_of_submit_button: "//*[@role='button']",
+      otp_source: "interactive",
+      logged_in_indicator: "Welcome",
+    },
+  },
+});
+assert.equal(interactiveRerun?.otp_source, "interactive");
+
+// 7. Padded Base32, otpauth:// URI, CRLF, forbidden headers, and authHeaderName reset parity
+assert.equal(validateDastAuthForm({ ...totpForm, totpSecret: "JBSWY3DPEHPK3PXP====" }).valid, true);
+assert.equal(
+  validateDastAuthForm({
+    ...totpForm,
+    totpSecret: "otpauth://totp/App:u@example.com?secret=JBSWY3DPEHPK3PXP&issuer=App",
+  }).valid,
+  true
+);
+assert.equal(validateDastAuthForm({ ...sessionForm, sessionCookie: "sid=abc\r\nX-Evil: 1" }).valid, false);
+assert.equal(validateDastAuthForm({ ...sessionForm, authHeaderName: "Host" }).valid, false);
+assert.equal(validateDastAuthForm({ ...sessionForm, authHeaderName: "Bad Header!" }).valid, false);
+const resetHdrPayload = buildDastAuthPayload(
+  { ...sessionForm, authHeaderValue: "", authHeaderName: "Authorization" },
+  { omitBlankSecrets: true }
+);
+assert.equal(resetHdrPayload.auth_header_name, "Authorization");
+
 console.log("dast auth form: tests passed");
