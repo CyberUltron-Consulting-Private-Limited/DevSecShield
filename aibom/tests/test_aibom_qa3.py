@@ -60,9 +60,10 @@ def _write(root: pathlib.Path, files: dict[str, str | bytes]) -> pathlib.Path:
 @pytest.fixture()
 def router(tmp_path: pathlib.Path) -> dict:
     files: dict[str, str | bytes] = dict(_ROUTER)
-    # real weights are megabytes; a few-KB test_model.gguf is a test fixture (#530 nit)
-    files["output/layer_0/weights_up.bin"] = b"\x00" * (1 << 20)
-    files["output/layer_0/weights_down.bin"] = b"\x01" * (1 << 20)
+    # test_model.gguf is a test fixture by name (#530 nit); the others are findings
+    # whatever their size (SmarterRouter's generated weights are 512 bytes)
+    files["output/layer_0/weights_up.bin"] = b"\x00" * 512
+    files["output/layer_0/weights_down.bin"] = b"\x01" * 512
     files["test_model.gguf"] = b"GGUF" + b"\x00" * 3700
     return scan_to_devsecshield(_write(tmp_path / "repo", files), level=4)
 
@@ -139,8 +140,8 @@ def test_n3_graph_has_no_mention_nodes(router: dict) -> None:
 
 def test_n4_unlicensed_weight_files_are_flagged_and_scored(router: dict) -> None:
     rows = {r["title"]: r for r in router["results"]}
-    # a test fixture weight file (test_ name, a few KB): no licence either, but no
-    # finding to raise (review 6152622568 nit)
+    # a test fixture weight file (named test_): no licence either, but no finding
+    # to raise (review 6152622568 nit)
     assert rows["test_model.gguf"]["flag_codes"] == []
     assert rows["test_model.gguf"]["license"] == "LicenseRef-not-declared"
     for name in ("weights_up.bin", "weights_down.bin"):

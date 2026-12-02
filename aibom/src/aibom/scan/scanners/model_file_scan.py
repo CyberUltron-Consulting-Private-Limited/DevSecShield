@@ -51,23 +51,14 @@ class ModelFileScanner(Scanner):
             )
 
 
-#: real model weights are megabytes; a smaller file is a test fixture or a stub
-_FIXTURE_BYTES = 1 << 20
-
-
 def _test_fixture(root: Path, comp: object) -> bool:
-    """A weight file that is a test fixture: under a test path, named ``test_…``, or
-    under 1 MiB (SmarterRouter's 3.7 KB ``test_model.gguf``; review 6152622568 of
-    #530). Still listed, with no licence declared, but no finding to resolve."""
+    """A weight file that is a test fixture: under a test path or named ``test_…``
+    (SmarterRouter's ``test_model.gguf``; review 6152622568 of #530). Still listed,
+    with no licence declared, but no finding to resolve. Size is no test: the same
+    repository's generated ``weights_*.bin`` are 512 bytes and are the N4 finding."""
     rel = (getattr(comp, "properties", None) or {}).get("discovery:source", "")
-    path = root / rel if rel else None
     name = (getattr(comp, "name", "") or "").lower()
-    if name.startswith("test_") or (path is not None and is_test_path(path, root)):
-        return True
-    try:
-        return path is not None and path.stat().st_size < _FIXTURE_BYTES
-    except OSError:
-        return False
+    return name.startswith("test_") or (bool(rel) and is_test_path(root / rel, root))
 
 
 @register
