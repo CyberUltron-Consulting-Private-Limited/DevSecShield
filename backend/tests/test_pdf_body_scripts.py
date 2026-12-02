@@ -452,3 +452,270 @@ def test_a_certificate_cell_in_an_indian_script_keeps_its_line_cap_and_cuts_at_a
     assert lines[0].height == pytest.approx(para.height) and para.height > 3 * 8.6  # the taller Devanagari leading
     latin = register._lines("svc-1.corp.example.com", 40.0)
     assert all(line.para is None for line in latin)
+
+
+# Review 6154912951 m1: ZWJ/ZWNJ (category Cf) folded to "?" in the deliverables' sanitiser, and the shaper then drew
+# a dotted circle under the next mark (Bengali "র‍্যাব" printed "র?◌্যাব").
+BENGALI_ZWJ = "বাংলাদেশ ব্যাংক র‍্যাব সনদ"  # র‍্য: the joiner asks for the ya-phala form
+DEVANAGARI_ZWJ = "क्‍ष"  # half form of क before ष
+DEVANAGARI_ZWNJ = "क्‌ष"  # explicit halant, no conjunct
+MALAYALAM_CHILLU = "അവന്‍"  # old-style chillu n (ന്‍)
+JOINER_CASES = (BENGALI_ZWJ, DEVANAGARI_ZWJ, DEVANAGARI_ZWNJ, MALAYALAM_CHILLU)
+
+
+@needs_shaping
+@pytest.mark.parametrize("text", JOINER_CASES)
+def test_the_deliverable_sanitiser_keeps_zero_width_joiners_in_indian_text(text):
+    from backend.utilities.pdf.cbom_deliverable_common import pdf_multiline, pdf_plain, pdf_text
+
+    assert pdf_plain(text) == text
+    assert pdf_text(text) == text
+    assert pdf_multiline(f"{text}\n{text}") == f"{text}<br/>{text}"
+
+
+def test_a_joiner_outside_indian_text_still_folds_as_before():
+    """Latin text and emoji sequences are unchanged: a joiner is kept only after a character a report font draws in
+    a script face, so Helvetica text with a stray joiner prints exactly as before."""
+    from backend.utilities.pdf.cbom_deliverable_common import pdf_plain
+
+    assert pdf_plain("a‍b‌c") == "a?b?c"
+    assert pdf_plain("‍start") == "?start"
+    assert pdf_plain("\U0001f468‍\U0001f469") == "???"
+    assert pdf_plain("र‍्य", keep_scripts=False) == "????"  # canvas-drawn text folds every code point
+
+
+@needs_shaping
+def test_the_certificate_register_prints_a_bengali_name_with_a_joiner(tmp_path):
+    import test_cbom_deliverable_cert_register as reg
+
+    certs = [reg.cert_agg(1, subject_cn=DEVANAGARI_ZWJ + "-सेवा", issuer_cn=BENGALI_ZWJ, signed_by=()),
+             reg.cert_agg(2, subject_cn=MALAYALAM_CHILLU, issuer_cn=DEVANAGARI_ZWNJ + " प्रमाणन")]
+    out = _cert_register(tmp_path, certs, "d8-joiners")
+    raw = subprocess.run(["pdftotext", "-enc", "UTF-8", str(out), "-"], capture_output=True, check=True).stdout
+    text = raw.decode("utf-8")
+    flat = "".join(text.split())
+    assert "?" not in flat.replace("'?'", "")
+    assert "◌" not in text  # no dotted circle: the mark after the joiner is shaped onto its letter
+    for value in ("র‍্যাব", "ব্যাংক", "সনদ", DEVANAGARI_ZWJ, DEVANAGARI_ZWNJ, MALAYALAM_CHILLU):
+        assert value in flat, value
+    assert _private_use(flat) == []
+
+
+# Review 6154912951 m2: the character limit cut at ``limit - 1`` wherever it fell, so a 64-character name could end on
+# a virama before the ellipsis ("…सेक्षेत्…"). It now cuts between two syllables, as the line cap does.
+@pytest.mark.parametrize("text, limit", [
+    ("अत्यधिक-लम्बा-प्रमाणपत्र-नाम-जो-चार-पंक्तियों-से-अधिक-है-क्षेत्रीय-श्रृंगार", 64),
+    ("क्षेत्रीय" * 20, 64),
+    ("க்ஷேத்திரம்" * 20, 50),
+    ("র‍্যাবক্ষমতা" * 20, 64),
+    ("a" * 62 + "क्ष", 64),
+])
+def test_the_character_limit_cuts_between_two_syllables(text, limit):
+    from backend.utilities.pdf.cbom_deliverable_common import pdf_plain
+
+    if importlib.util.find_spec("uharfbuzz") is None:
+        pytest.skip("uharfbuzz not installed: Indian letters fold to '?'")
+    shown = pdf_plain(text, limit=limit)
+    assert shown.endswith("…") and len(shown) <= limit
+    body = shown[:-1]
+    assert text.startswith(body)
+    assert _bad_joins([body, text[len(body):]]) == [], shown[-6:]
+    assert len(body) >= limit - 12  # one syllable back at most, not a big jump
+
+
+def test_the_character_limit_of_latin_text_is_unchanged():
+    from backend.utilities.pdf.cbom_deliverable_common import pdf_plain
+
+    assert pdf_plain("x" * 100, limit=10) == "x" * 9 + "…"
+    assert pdf_plain("abc def ghi", limit=8) == "abc def…"
+    assert pdf_plain("abc def ghi", limit=5) == "abc…"  # trailing space dropped, as before
+    zalgo = "Z" + "́" * 40 + "algo"  # a mark run far longer than a syllable: cut inside it as before
+    assert pdf_plain(zalgo, limit=20) == pdf_plain(zalgo, limit=1000)[:19].rstrip() + "…"
+
+
+# Review 6154912951 m3: a 1,000-row certificate register in Indian scripts took ~12 s (Latin 1.7 s). The syllable
+# splitter shaped every candidate line in turn (~9 shapes a line), and a cell over its line cap was bisected over all
+# its cuts. Both searches now start from an estimate and check it; the result must be what trying each gave.
+LONG_PATHS = (
+    "certs/क्षेत्रीय/श्रृंखला/" + "गहरा/" * 6 + "प्रमाणपत्र-976.pem",
+    "tls/கடவு/ஸ்ரீ/" + "ஆழம்/" * 5 + "சான்றிதழ்-41.pem",
+    "certs/র‍্যাব/ক্ষমতা/" + "গভীর/" * 5 + "সনদ-102.pem",
+    "क्षेत्रीय" * 12,
+    "a/证书/银行/" * 6,
+)
+
+
+def _linear_longest_fitting(chars, cuts, start, first, first_width, limit, shape, tried):
+    """The search before m3: try each next syllable in turn and stop at the first that does not fit."""
+    from backend.utilities.pdf.report_fonts import _piece
+
+    k = first
+    while k + 1 < len(cuts):
+        typed = _piece(chars, start, cuts[k + 1])
+        shaped = shape(typed)
+        if shaped[0] > limit:
+            break
+        k += 1
+        tried.clear()
+        tried[k] = (shaped, typed)
+    return k
+
+
+def _cell_lines(text, usable, max_lines=40):
+    from backend.utilities.pdf import cbom_cert_register_pdf as register
+
+    para, shown = register._wrap_script_lines(text, usable, register._FONT, register.COLOR_BODY, max_lines)
+    from reportlab.pdfgen.canvas import Canvas
+    import io
+
+    canvas = Canvas(io.BytesIO())
+    para.drawOn(canvas, 0, 0)
+    return shown, len(para.blPara.lines), canvas._code[-1] if canvas._code else ""
+
+
+@needs_shaping
+@pytest.mark.parametrize("text", LONG_PATHS)
+@pytest.mark.parametrize("usable", [38.0, 52.0, 77.0, 120.0])
+def test_the_syllable_splitter_ends_each_line_where_trying_each_syllable_did(monkeypatch, text, usable):
+    from backend.utilities.pdf import report_fonts
+
+    got = _cell_lines(text, usable)
+    monkeypatch.setattr(report_fonts, "_longest_fitting", _linear_longest_fitting)
+    assert got == _cell_lines(text, usable)
+
+
+@needs_shaping
+def test_the_syllable_splitter_shapes_a_few_pieces_a_line(monkeypatch):
+    import reportlab.platypus.paragraph as P
+
+    from backend.utilities.pdf import report_fonts
+
+    report_fonts.ensure_registered()
+    current = P.shapeFragWord
+    calls = []
+
+    def counting(word, *args, **kwargs):
+        calls.append(1)
+        return current(word, *args, **kwargs)
+
+    counting._zs_by_font = True
+    monkeypatch.setattr(P, "shapeFragWord", counting)
+    text = "certs/क्षेत्रीय/श्रृंखला/" + "गहरा/" * 12 + "प्रमाणपत्र-976.pem"
+    _shown, lines, _code = _cell_lines(text, 52.0)
+    assert lines >= 6
+    assert len(calls) <= 5 * lines, (len(calls), lines)  # trying each syllable took ~9 a line
+
+
+def _bisected(text, usable, max_lines):
+    """The line-cap cut before m3: a bisection over every syllable cut of ``text``."""
+    from backend.utilities.pdf import cbom_cert_register_pdf as register
+    from backend.utilities.pdf.report_fonts import _syllables
+
+    style = register._cell_style(register._FONT, register.COLOR_BODY)
+
+    def count(shown):
+        para = register.Paragraph(register.pdf_text(shown, limit=len(shown)), style)
+        para.wrap(usable, 1e6)
+        return len(para.blPara.lines)
+
+    if count(text) <= max_lines:
+        return text
+    cuts = [c for c in _syllables(text) if c > 0]
+    low, high, best = 0, len(cuts) - 1, "…"
+    while low <= high:
+        mid = (low + high) // 2
+        shown = text[: cuts[mid]].rstrip() + "…"
+        if count(shown) <= max_lines:
+            best, low = shown, mid + 1
+        else:
+            high = mid - 1
+    return best
+
+
+@needs_shaping
+@pytest.mark.parametrize("text", LONG_PATHS + ("अत्यधिक लम्बा प्रमाणपत्र नाम जो चार पंक्तियों से अधिक है " * 3,))
+@pytest.mark.parametrize("usable, max_lines", [(38.0, 2), (52.0, 3), (77.0, 4), (120.0, 1)])
+def test_a_cell_over_its_line_cap_is_cut_where_the_bisection_cut_it(monkeypatch, text, usable, max_lines):
+    from reportlab.platypus import Paragraph
+
+    from backend.utilities.pdf import cbom_cert_register_pdf as register
+
+    wraps = []
+    original = Paragraph.wrap
+
+    def counting(self, *args):
+        wraps.append(1)
+        return original(self, *args)
+
+    monkeypatch.setattr(Paragraph, "wrap", counting)
+    para, shown = register._wrap_script_lines(text, usable, register._FONT, register.COLOR_BODY, max_lines)
+    used = len(wraps)
+    wraps.clear()
+    assert shown == _bisected(text, usable, max_lines)
+    bisection = len(wraps) + 1  # and the "…" it wrapped first
+    assert len(para.blPara.lines) <= max_lines
+    assert used <= min(bisection, 7), (used, bisection)  # 3.8 on average over these cases, against 7.1
+
+
+@needs_shaping
+def test_a_repeated_script_cell_is_set_once_per_table():
+    from backend.utilities.pdf import cbom_cert_register_pdf as register
+
+    args = ("भारतीय स्टेट बैंक प्रमाणन", 60.0, register._FONT, register.COLOR_BODY, 3)
+    with register._sharing_cells():
+        first = register._script_lines(*args)
+        assert register._script_lines(*args) is first
+        assert register._script_lines(args[0], 61.0, *args[2:]) is not first  # another column width
+    assert register._script_lines(*args) is not first  # nothing is kept after the table is made
+
+
+def _typed_lines(para):
+    """The text of each line of a wrapped Paragraph, shaped glyph codes read back as the text they stand for."""
+    from reportlab.pdfbase.pdfmetrics import getFont
+
+    lines = []
+    for line in para.blPara.lines:
+        text = ""
+        for word in line.words:
+            font = getFont(word.fontName)
+            text_of = getattr(font, "text_of", None)
+            text += "".join(text_of(ord(ch)) if text_of else ch for ch in getattr(word, "text", ""))
+        lines.append(text)
+    return lines
+
+
+@needs_shaping
+@pytest.mark.parametrize("text, usable", [
+    ("src 976: certs/क्षेत्रीय/श्रृंखला/गहरा/गहरा/प्रमाणपत्र-153.pem", 52.0),
+    ("certs/支付服务.银行.中国/证书-153.pem", 40.0),
+    ("tls/கடவு/ஸ்ரீ/சான்றிதழ்-41.pem", 45.0),
+])
+def test_a_long_mixed_script_path_breaks_after_its_punctuation(text, usable):
+    """Review 6154912951 nit: the Latin part of a mixed-script path broke between any two letters (``153.p`` / ``em``)
+    where the register's Latin cells break at ``.`` and ``/``. A cut word now ends its line after such punctuation
+    or before a "-", when there is one in the second half of the line (not after "-": pdftotext drops a hyphen that
+    ends a line)."""
+    from backend.utilities.pdf import cbom_cert_register_pdf as register
+
+    para, shown = register._wrap_script_lines(text, usable, register._FONT, register.COLOR_BODY, 12)
+    lines = _typed_lines(para)
+    assert shown == text and "".join(lines).replace(" ", "") == text.replace(" ", "")
+    assert len(lines) >= 3
+    for line, following in zip(lines, lines[1:]):  # no line ends inside a Latin token ("153.p" | "em")
+        assert not (line[-1:].isascii() and line[-1:].isalnum() and following[:1].isascii() and following[:1].isalnum()), lines
+    assert not any(line.endswith("-") for line in lines[:-1])
+
+
+def test_the_punctuation_cut_keeps_at_least_half_the_line():
+    from backend.utilities.pdf.report_fonts import _punctuation_cut, _syllables
+
+    text = "a/bcdefghijklmnop"
+    cuts = _syllables(text) + [len(text)]
+    assert _punctuation_cut(text, cuts, 0, 1, 12) is None  # "a/" is less than half of "a/bcdefghij"
+    text = "abcdef/ghijklmnop"
+    cuts = _syllables(text) + [len(text)]
+    assert cuts[_punctuation_cut(text, cuts, 0, 1, 10)] == 7  # "abcdef/" | "ghij..."
+    text = "abcdef-ghijklmnop"
+    cuts = _syllables(text) + [len(text)]
+    assert cuts[_punctuation_cut(text, cuts, 0, 1, 10)] == 6  # "abcdef" | "-ghij...": a hyphen never ends a line
+    assert _punctuation_cut(text, cuts, 0, 1, len(cuts) - 1) is None  # the word ends on this line

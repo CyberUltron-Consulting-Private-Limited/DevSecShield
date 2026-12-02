@@ -95,7 +95,13 @@ from backend.utilities.pdf.report_branding import (
     make_footer_callback,
     masthead_cover_rows,
 )
-from backend.utilities.pdf.report_fonts import keeps_in_text, needs_unicode_font, unicode_paragraph
+from backend.utilities.pdf.report_fonts import (
+    _JOINERS,
+    _syllables,
+    keeps_in_text,
+    needs_unicode_font,
+    unicode_paragraph,
+)
 
 TEMPLATE_VERSION = "1.0"
 
@@ -157,11 +163,20 @@ def _fold_winansi(text: str, *, keep_scripts: bool = True) -> str:
     """``text`` with what Helvetica cannot draw folded to ASCII (``>=``, ``->``) or ``?``. With ``keep_scripts`` a
     character the report's Noto faces draw (Hindi, Tamil, Bengali... Chinese, Japanese, Latin Extended; review
     6136318080 M2) is kept: every Paragraph draws it in its script's face (``report_fonts.localize_paragraph``). Text
-    drawn straight on the canvas in Helvetica passes ``keep_scripts=False``."""
+    drawn straight on the canvas in Helvetica passes ``keep_scripts=False``.
+
+    A zero-width joiner or non-joiner (U+200D/U+200C, category Cf) right after a kept character is kept too: the shaper
+    needs it (Bengali র‍্য, Devanagari half forms, Malayalam chillus), and as ``?`` it left the next mark on a dotted
+    circle (review 6154912951 m1). Anywhere else (Latin text, an emoji sequence) it folds to ``?`` as before."""
     out: list[str] = []
     for ch in text:
         if _is_winansi(ch):
             out.append(ch)
+            continue
+        if ch in _JOINERS:
+            previous = out[-1] if out else ""
+            kept = keep_scripts and previous and not _is_winansi(previous) and previous not in _JOINERS
+            out.append(ch if kept and keeps_in_text(previous) else "?")
             continue
         mapped = _SYMBOL_MAP.get(ch)
         if mapped is not None:
@@ -199,8 +214,25 @@ def pdf_plain(value: object, *, limit: int = 300, keep_scripts: bool = True) -> 
         text = text[:bound]
     text = _fold_winansi(unicodedata.normalize("NFC", text), keep_scripts=keep_scripts)
     if len(text) > limit:
-        text = text[: limit - 1].rstrip() + "\u2026"
+        text = text[: _cut_at(text, limit - 1)].rstrip() + "\u2026"
     return text
+
+
+# a cut moves back at most this many code points to reach a syllable boundary (an Indian syllable is a few; a run of
+# stacked marks longer than this, "Zalgo" text, is cut inside it as before)
+_SYLLABLE_BACKTRACK = 12
+
+
+def _cut_at(text: str, end: int) -> int:
+    """The largest offset <= ``end`` where ``text`` may be cut between two syllables (``report_fonts._syllables``), so a
+    clamped name never ends on a virama or splits a conjunct before its ellipsis (review 6154912951 m2); ``end`` itself
+    for Windows-1252 text, and when no boundary is close enough."""
+    window = text[: end + 1]
+    if window.isascii() or end <= 0:
+        return end
+    start = max(0, end - _SYLLABLE_BACKTRACK)
+    best = max((start + c for c in _syllables(window[start:]) if c > 0), default=0)
+    return best if best > 0 and best >= end - _SYLLABLE_BACKTRACK else end
 
 
 def pdf_text(value: object, *, limit: int = 300) -> str:
