@@ -78,7 +78,7 @@ import { ConfigMentions, type ConfigMention } from "@/components/cbom/results/Co
 import { CodeChanges } from "@/components/cbom/sources/ChangesPanel";
 import { CodeWavesPanel } from "@/components/cbom/sources/WavesControls";
 import { CertInLanePosture } from "@/components/certin/CertInLanePosture";
-import { CbomDashboardCharts } from "@/components/cbom/results/CbomDashboardCharts";
+import { CbomDashboardCharts, DASHBOARD_CHART_PARTS } from "@/components/cbom/results/CbomDashboardCharts";
 import { getFindingStatusBadgeClass, getImpactBadgeClass, getRiskScoreBoxClass, getStrengthBadgeClass } from "@/components/cbom/results/badgeClasses";
 import { type CertInRollupData } from "@/components/certin/certinShared";
 import { InfoTip } from "@/components/ui/info-tip";
@@ -106,6 +106,7 @@ import { ResultsHero } from "@/components/cbom/results/views/ResultsHero";
 import { CoverageNotesCard, ImportNotesCard } from "@/components/cbom/results/views/ScanNotes";
 import { SectionView } from "@/components/cbom/results/views/SectionView";
 import { SummaryView } from "@/components/cbom/results/views/SummaryView";
+import { ScanSummaryKpis } from "@/components/cbom/results/views/SummaryKpis";
 import type { RunViewCtx } from "@/components/cbom/results/views/types";
 import { useResultsUrl, type DetailSection, type ResultsSection } from "@/components/cbom/results/views/url";
 import { useSectionNav } from "@/components/cbom/results/views/sectionNav";
@@ -862,6 +863,9 @@ export default function CbomResults({
         ) : null}
       </div>
 
+      {/* the headline first: the same tiles and values as a run's summary (pre-staging QA 3, N16) */}
+      <ScanSummaryKpis dashboard={teamDashboard ?? dashboard} />
+
       <ImportNotesCard report={importReport} />
 
       <CoverageNotesCard report={coverageReport} />
@@ -1002,7 +1006,8 @@ export default function CbomResults({
 
           {/* Dashboard */}
           {dashboard && cardData && (
-            <CbomDashboardCharts dashboard={teamDashboard ?? dashboard} findingsList={findingsList ?? []} complianceNote={teamControls.note} />
+            <CbomDashboardCharts dashboard={teamDashboard ?? dashboard} findingsList={findingsList ?? []} complianceNote={teamControls.note}
+                                 parts={DASHBOARD_CHART_PARTS.filter((p) => p !== "kpis")} />
           )}
 
           {/* Findings */}

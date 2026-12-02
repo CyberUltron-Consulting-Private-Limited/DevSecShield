@@ -263,7 +263,8 @@ def test_certificate_hygiene_is_the_d8_list_and_never_names_a_deleted_source():
     folded = _with_estate(deleted=(521,))
     estate = unique_certificates(folded)
     listed = HYG.from_estate(estate, _dt.datetime(2026, 11, 24, 6, tzinfo=_dt.timezone.utc))
-    assert listed.counts()["certificates"] == len(estate) == 13 + 2  # 13 certificates + 2 private CAs (D8's rows)
+    # 13 certificates + 2 private CAs, one of which the provider reports deleted (QA3 Q3-08: not a row)
+    assert listed.counts()["certificates"] == len(estate) == 13 + 1
     assert {c.key for c in listed.certs} == {c.key for c in estate.certificates}
     names = {o["source_name"] for c in listed.certs for o in c.observations}
     assert names == {OLDER} and NEWER not in repr(HYG.page(listed, flagged_only=False))
@@ -463,5 +464,7 @@ def test_a_deleted_aws_private_ca_is_never_listed_as_valid():
     from backend.utilities.cbom_sources.cert_estate import unique_certificates
 
     folded = _with_estate()
-    pca = next(c for c in unique_certificates(folded).certificates if "AWS-PCA-Test" in c.subject)
-    assert pca.lifecycle == "deleted" and pca.status == "deleted" and pca.band.band == "VALID"
+    # pre-staging QA 3, Q3-08: a CA the provider reports deleted is no longer in the estate: not a row, counted
+    estate = unique_certificates(folded)
+    assert not [c for c in estate.certificates if "AWS-PCA-Test" in c.subject]
+    assert estate.provider_deleted == 1

@@ -236,6 +236,10 @@ class EstateResult:
     certificates: tuple[EstateCert, ...]
     deleted_only: int = 0  # certificates seen only by deleted sources (left out)
     bundles_skipped: int = 0  # trust-store bundle rows (not certificates)
+    # certificates or CAs the cloud provider reports deleted (AWS Private CA Status DELETED): no longer in the estate,
+    # so left out of the set and counted (pre-staging QA 3, Q3-08: D8 kept a deleted CA as a row)
+    provider_deleted: int = 0
+    provider_deleted_ids: tuple[str, ...] = ()  # their ARNs (else their keys), for the D8 note
 
     def __len__(self) -> int:
         return len(self.certificates)
@@ -276,6 +280,18 @@ def weak_crypto(cert: EstateCert) -> bool:
 PROVIDER_LIFECYCLE = {"DELETED": "deleted", "DISABLED": "disabled", "REVOKED": "revoked", "INACTIVE": "inactive",
                       "FAILED": "failed", "PENDING_CERTIFICATE": "not issued", "CREATING": "not issued",
                       "PENDING_VALIDATION": "not issued", "VALIDATION_TIMED_OUT": "not issued"}
+
+
+def _lifecycle_of_all(facts_list: Sequence[Mapping[str, Any]]) -> str:
+    """The provider lifecycle of a certificate seen by several sources: out of service only when every sighting says
+    so (review 6151264901 m4: the first sighting alone dropped a CA another source still saw live); sightings that
+    disagree on why ("deleted" and "revoked") keep the one that does not drop the row."""
+    states = [lifecycle_of(f) for f in facts_list] or [""]
+    if "" in states:
+        return ""
+    if len(set(states)) == 1:
+        return states[0]
+    return next(s for s in states if s != "deleted")
 
 
 def lifecycle_of(facts: Mapping[str, Any] | None) -> str:
@@ -506,7 +522,7 @@ def _estate_from_group(view: TeamCbomView, inputs: EstateInputs, items: Sequence
         pqc_class=_pqc_class(str(head.node_type), key_alg, head.row, facts_list[0], codes),
         impact=impact, finding_codes=codes, origin="both" if merged is not None and merged.locations_total > 1
         and any(not str(k).startswith("sources:") for k in merged.source_keys) else "sources", cert=cert,
-        members=tuple(items), lifecycle=lifecycle_of(facts_list[0]))
+        members=tuple(items), lifecycle=_lifecycle_of_all(facts_list))
 
 
 def _grouped(sightings: Sequence[Sighting]) -> tuple[tuple[str, str], ...]:
@@ -568,9 +584,12 @@ def unique_certificates(view: TeamCbomView) -> EstateResult:
         if cert.key.startswith("src:") and inputs.rows:
             continue  # a Sources certificate: built from its rows above (or seen only by a deleted source)
         certs.append(_estate_from_code(view, cert))
-    certs = _link_issuers(certs)
+    gone = [c for c in certs if c.lifecycle == "deleted"]
+    certs = _link_issuers([c for c in certs if c.lifecycle != "deleted"])
     certs.sort(key=lambda c: c.key)
-    return EstateResult(certificates=tuple(certs), deleted_only=deleted_only, bundles_skipped=bundles)
+    ids = tuple(sorted(next((loc for loc in c.locations if str(loc).startswith("arn:")), c.key) for c in gone))
+    return EstateResult(certificates=tuple(certs), deleted_only=deleted_only, bundles_skipped=bundles,
+                        provider_deleted=len(gone), provider_deleted_ids=ids)
 
 
 def count_phrase(count: int) -> str:

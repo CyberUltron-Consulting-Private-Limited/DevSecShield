@@ -248,6 +248,8 @@ STANDARD_ALGORITHMS: dict[str, dict] = {
               "quantum_vulnerable": True},
     "x25519": {"primitive": "key-agree", "strength": _STRONG,
                "quantum_vulnerable": True},
+    "x448": {"primitive": "key-agree", "strength": _STRONG,
+             "quantum_vulnerable": True},
     "dh": {"primitive": "key-agree", "strength": _STRONG, "quantum_vulnerable": True},
     "ecdh": {"primitive": "key-agree", "strength": _STRONG,
              "quantum_vulnerable": True},
@@ -316,7 +318,7 @@ ALGORITHM_NORMALIZE: dict[str, str] = {
     "rsa": "RSA", "rsa-512": "RSA-512", "rsa-1024": "RSA-1024",
     "rsa-2048": "RSA-2048", "rsa-4096": "RSA-4096",
     "ecdsa": "ECDSA", "ed25519": "Ed25519", "ed448": "Ed448", "x25519": "X25519",
-    "dh": "Diffie-Hellman", "ecdh": "ECDH", "dsa": "DSA",
+    "x448": "X448", "dh": "Diffie-Hellman", "ecdh": "ECDH", "dsa": "DSA",
     "eddsa": "EdDSA", "elgamal": "ElGamal", "mgf1": "MGF1",
     "concat-kdf": "ConcatenationKDF",
     "pbkdf2": "PBKDF2", "scrypt": "scrypt", "argon2": "Argon2", "bcrypt": "bcrypt",
@@ -363,7 +365,7 @@ LITERAL_ALGO_ALIASES: dict[str, str] = {
     "rsa": "rsa", "rsa512": "rsa-512", "rsa1024": "rsa-1024",
     "rsa2048": "rsa-2048", "rsa4096": "rsa-4096",
     "ecdsa": "ecdsa", "ed25519": "ed25519", "ed448": "ed448", "x25519": "x25519",
-    "ecdh": "ecdh", "diffiehellman": "dh", "dsa": "dsa",
+    "x448": "x448", "ecdh": "ecdh", "diffiehellman": "dh", "dsa": "dsa",
     "hmac": "hmac", "cmac": "cmac",
     "pbkdf2": "pbkdf2", "scrypt": "scrypt", "bcrypt": "bcrypt",
     "argon2": "argon2", "hkdf": "hkdf",
@@ -681,7 +683,8 @@ _MODE_RE = re.compile(
 # Named elliptic curve.
 _CURVE_RE = re.compile(
     r"\b(SECP256R1|SECP384R1|SECP521R1|SECP256K1|PRIME256V1|"
-    r"P-?256|P-?384|P-?521|Curve25519|Ed25519|X25519|BrainpoolP\d+)\b",
+    r"P-?256|P-?384|P-?521|Curve25519|Curve448|Ed25519|Ed448|X25519|X448|"
+    r"BrainpoolP\d+)\b",
     re.IGNORECASE,
 )
 # AES key size implied by the symmetric KEY-length argument is NOT reliably on

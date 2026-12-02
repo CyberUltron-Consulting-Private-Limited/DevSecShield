@@ -6,7 +6,8 @@
  * regenerated on a later commit, except deliberately: staging QA round 2 on D3 (fix/cbom-d3-qa2) changed code mode on
  * purpose (the risk tile shows the API's 0-100 risk score and words, the weak-crypto bars are coloured by impact, a
  * scan lists its own certificates, the findings table shows impact and risk under the name on phones, the KPI tiles
- * take one row only from 2xl and the risk tile reads "56 · D" over "of 100 · High risk").
+ * take one row only from 2xl and the risk tile reads "56 · D" over "of 100 · High risk"). Pre-staging QA 3
+ * (fix/cbom-crypto-qa3) regenerated it once more: the CNSA 2.0 card labels its prefer-by and exclusively-by years (N15).
  * Run (frontend/): npx --yes tsx@4.23.15 components/cbom/results/codeModeSnapshot.test.ts
  */
 import "./__tests__/cssStub";

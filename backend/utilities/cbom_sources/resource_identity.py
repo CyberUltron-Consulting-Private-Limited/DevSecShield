@@ -463,8 +463,58 @@ def kept_clause(fold_: RunFold):
     return CbomCollectedAsset.id.notin_(fold_.dropped_ids)  # type: ignore[union-attr]
 
 
+def history_jobs(session: Any, team_id: int, run_ids: Any) -> dict[int, tuple[int, ...]]:
+    """Per run: its collect jobs whose source was deleted (``removal.remove_source`` detaches them). Their rows are the
+    run's history: the run's assets list still shows them (badged "deleted source"), but no figure of the run counts
+    them (pre-staging QA 3 Q1-01: run #1 was graded 100 F only by a deleted appliance's SSLv3 / 3DES endpoint, while
+    D14 said the deleted source's assets are "not counted in any figure"). A row another live job of the run also read
+    is already dropped for the live one (``rank``: a source that still exists first), so what is left of these jobs is
+    what only deleted sources read. One query for the jobs, one for the team's source ids."""
+    from sqlmodel import select
+
+    from backend.new_models import CbomCollectionJob, CbomCollectionSource
+
+    ids = sorted({int(i) for i in run_ids})
+    out: dict[int, tuple[int, ...]] = {i: () for i in ids}
+    if not ids:
+        return out
+    jobs = session.exec(select(CbomCollectionJob.id, CbomCollectionJob.run_id, CbomCollectionJob.source_id).where(
+        CbomCollectionJob.team_id == team_id, CbomCollectionJob.run_id.in_(ids),  # type: ignore[union-attr]
+        CbomCollectionJob.kind == "collect")).all()
+    live = {int(s) for s in session.exec(select(CbomCollectionSource.id).where(
+        CbomCollectionSource.team_id == team_id)).all()}
+    found: dict[int, list[int]] = {}
+    for job_id, run_id, source_id in jobs:
+        if source_id is None or int(source_id) not in live:
+            found.setdefault(int(run_id), []).append(int(job_id))
+    for run_id, job_ids in found.items():
+        out[run_id] = tuple(sorted(job_ids))
+    return out
+
+
+def counted_clause(fold_: RunFold, history: Any = ()) -> Any:
+    """A SQL predicate: a row the run's figures count (``kept_clause``, and not a row of a deleted source's job,
+    ``history_jobs``). The run's assets list uses ``kept_clause`` alone, so it still shows the history rows."""
+    from sqlalchemy import and_
+
+    from backend.new_models import CbomCollectedAsset
+
+    history = sorted(int(j) for j in history or ())
+    if not history:
+        return kept_clause(fold_)
+    return and_(kept_clause(fold_), CbomCollectedAsset.job_id.notin_(history))  # type: ignore[union-attr]
+
+
+def run_counted(session: Any, team_id: int, run_id: int) -> Any:
+    """``counted_clause`` of one run (its fold and its deleted sources' jobs)."""
+    return counted_clause(run_fold(session, team_id, run_id), history_jobs(session, team_id, [run_id])[int(run_id)])
+
+
 __all__ = [
     "PREFIX",
+    "counted_clause",
+    "history_jobs",
+    "run_counted",
     "Fold",
     "Observation",
     "RunFold",

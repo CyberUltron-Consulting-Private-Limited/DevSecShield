@@ -557,7 +557,7 @@ def _lines(
     bullet: bool = False,
 ) -> list[_Line]:
     """Sanitise, clamp and wrap ``text`` into drawable lines (a bulleted entry hangs its text)."""
-    plain = pdf_plain(text, limit=limit)
+    plain = pdf_plain(text, limit=limit, keep_scripts=False)  # drawn on the canvas in Helvetica (_TextBlock)
     indent = _BULLET_INDENT if bullet else 0.0
     wrapped = _wrap(plain, usable - indent, font, max_lines=max_lines)
     return [_Line(part, font, color, indent, bullet and i == 0) for i, part in enumerate(wrapped)]
@@ -841,6 +841,11 @@ def _scope_note(estate: EstateResult, view: TeamCbomView | None = None) -> str:
     if estate.deleted_only:
         parts.append(f"{count_phrase(estate.deleted_only)} seen only by deleted sources "
                      f"{'is' if estate.deleted_only == 1 else 'are'} not listed.")
+    if estate.provider_deleted:
+        parts.append(f"{count_phrase(estate.provider_deleted)} the cloud provider reports deleted "
+                     f"{'is' if estate.provider_deleted == 1 else 'are'} not listed: "
+                     f"{'; '.join(estate.provider_deleted_ids[:10])}"
+                     f"{f' and {estate.provider_deleted - 10} more' if estate.provider_deleted > 10 else ''}.")
     if estate.bundles_skipped:
         parts.append(f"{estate.bundles_skipped} trust-store bundle file row{'s' if estate.bundles_skipped != 1 else ''} "
                      "(a file of CA roots, not one certificate) not counted.")

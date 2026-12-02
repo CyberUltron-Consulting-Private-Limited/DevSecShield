@@ -2362,9 +2362,11 @@ FROZEN_FIELDS = {
         # remediation: WP10 (loader only, not compared); collections: M1x (CBOM Sources results, merge_collections);
         # register: CB-23 (the quantum risk register for deliverable #2; loader only, not compared)
         # regulated_entity: FIX-A3; estate: FIX-B2 (loader only, not compared); regulatory_profile, grade_inputs,
-        # cross_scope, previous_issue: PR #485 review M1 / M4 / M6 / M7 (loader only, not compared)
+        # cross_scope, previous_issue: PR #485 review M1 / M4 / M6 / M7 (loader only, not compared); unread_sources,
+        # counted_elsewhere: pre-staging QA 3 Q1-02 / N11 (loader / merge only, not compared)
         "compliance_legacy_excluded warnings posture collections remediation register regulated_entity "
-        "regulatory_profile grade_inputs cross_scope previous_issue methodology estate vendors"
+        "regulatory_profile grade_inputs cross_scope previous_issue methodology estate unread_sources counted_elsewhere "
+        "vendors"
     ),
 }
 

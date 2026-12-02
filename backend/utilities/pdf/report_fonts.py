@@ -179,12 +179,50 @@ def _moved(data, offset: int):
     return moved
 
 
+_shapable_fonts: Dict[str, bool] = {}
+
+
+def _shapable(name: str) -> bool:
+    known = _shapable_fonts.get(name)
+    if known is None:
+        known = _shapable_fonts[name] = bool(getattr(pdfmetrics.getFont(name), "shapable", False))
+    return known
+
+
+_shaped_words: Dict[Tuple[str, float, str], tuple] = {}
+_SHAPED_WORDS_MAX = 20_000  # (font, size, text) -> (width, shaped text); emptied when full
+
+
 def _shape_by_font(original):
     """ReportLab's ``shapeFragWord`` for words that switch font: each font run shaped on its own, then joined."""
 
     def shape(word, *args, **kwargs):
         if isinstance(word, ShapedFragWord):
             return word
+        if not any(_shapable(frag.fontName) for frag, _t in word[1:] if not hasattr(frag, "cbDefn")):
+            return word  # Helvetica/Courier words: nothing to shape (ReportLab would try, and fail, at every wrap)
+        shaped = _shape_word(word, *args, **kwargs)
+        if shaped is not word and isinstance(shaped, ShapedFragWord):
+            shaped._zs_typed = word  # what was typed, for _split_by_syllable (a shaped word cannot be cut by character)
+        return shaped
+
+    def _shape_word(word, *args, **kwargs):
+        if len(word) == 2 and not args and not kwargs and not hasattr(word[1][0], "cbDefn"):
+            # one frag, one font: the commonest word. ReportLab shapes a paragraph's words again each time it is
+            # wrapped, and a long paragraph is wrapped again at every page it continues on (review 6136318080 m3:
+            # quadratic in HarfBuzz calls); the result depends only on font, size and text, so it is kept
+            frag, text = word[1]
+            key = (frag.fontName, frag.fontSize, str(text))
+            hit = _shaped_words.get(key)
+            if hit is None:
+                shaped = _copy_as_typed(word, original(word))
+                if shaped is word or len(shaped) != 2:
+                    return shaped
+                hit = (shaped[0], shaped[1][1])
+                if len(_shaped_words) >= _SHAPED_WORDS_MAX:
+                    _shaped_words.clear()
+                _shaped_words[key] = hit
+            return makeShapedFragWord(word)([hit[0], (frag, hit[1])])
         names = {frag.fontName for frag, _text in word[1:] if not hasattr(frag, "cbDefn")}
         if len(names) < 2:
             return _copy_as_typed(word, original(word, *args, **kwargs))
@@ -211,6 +249,110 @@ def _shape_by_font(original):
 
     shape._zs_by_font = True
     return shape
+
+
+def _syllables(text: str) -> List[int]:
+    """Offsets where ``text`` may be cut without breaking what is drawn as one: never before a mark, a joiner or a
+    variation selector, nor after a virama (ॎ्, Tamil pulli...) or a joiner, so a conjunct stays whole."""
+    cuts = [0]
+    for i in range(1, len(text)):
+        ch, prev = text[i], text[i - 1]
+        if (unicodedata.category(ch)[0] == "M" or ch in _JOINERS or 0xFE00 <= ord(ch) <= 0xFE0F
+                or prev in _JOINERS or unicodedata.combining(prev) == 9):
+            continue
+        cuts.append(i)
+    return cuts
+
+
+def _piece(chars: List[Tuple[object, str]], start: int, end: int) -> list:
+    """The frag word of ``chars[start:end]`` ((frag, character) pairs), one pair per run of one frag, with its width."""
+    pairs: list = []
+    for frag, ch in chars[start:end]:
+        if pairs and pairs[-1][0] is frag:
+            pairs[-1] = (frag, pairs[-1][1] + ch)
+        else:
+            pairs.append((frag, ch))
+    pairs = [(frag.clone(text=text), text) for frag, text in pairs]
+    return [sum(pdfmetrics.stringWidth(t, f.fontName, f.fontSize) for f, t in pairs), *pairs]
+
+
+def _split_by_syllable(original):
+    """ReportLab's ``_splitFragWord`` (a word wider than its line, cut to fit) for a shaped word: ReportLab cuts the
+    shaped glyph codes one by one, which separates a conjunct's glyphs from its text (boxes, copied as private-use
+    codes; review 6136318080 M1). The typed text is cut instead, only between syllables (``_syllables``), and each
+    piece is shaped on its own; any other word goes to ReportLab as before."""
+
+    def split(w, maxWidth, maxWidths, lineno):
+        typed = getattr(w, "_zs_typed", None)
+        if typed is None or any(hasattr(frag, "cbDefn") for frag, _t in typed[1:]):
+            return original(w, maxWidth, maxWidths, lineno)
+        import reportlab.platypus.paragraph as P  # noqa: PLC0415
+
+        shape = P.shapeFragWord
+        chars = [(frag, ch) for frag, text in typed[1:] for ch in text]
+        text = "".join(ch for _f, ch in chars)
+        cuts = _syllables(text) + [len(text)]
+        maxlineno = len(maxWidths) - 1
+        pieces: list = []
+        start = 0
+        k = 1  # index in cuts of the next candidate end
+        limit = maxWidth
+        while start < len(text):
+            end = cuts[k]
+            typed_best = _piece(chars, start, end)
+            best = shape(typed_best)  # one syllable always goes on a line...
+            if best[0] > limit and not pieces and best[0] <= maxWidths[min(maxlineno, lineno + 1)]:
+                # ...but not on what is left of the first line when it fits on the next (as ReportLab does)
+                frag = chars[0][0]
+                empty = [0.0, (frag.clone(text=""), "")]
+                pieces.append((empty, empty))
+                lineno += 1
+                limit = maxWidths[min(maxlineno, lineno)]
+                continue
+            while k + 1 < len(cuts):
+                typed_trial = _piece(chars, start, cuts[k + 1])
+                trial = shape(typed_trial)
+                if trial[0] > limit:
+                    break
+                k += 1
+                end, best, typed_best = cuts[k], trial, typed_trial
+            pieces.append((best, typed_best))
+            start = end
+            k += 1
+            lineno += 1
+            limit = maxWidths[min(maxlineno, lineno)]
+        out = []
+        for n, (piece, typed_piece) in enumerate(pieces):
+            klass = P._SplitFrag if n + 1 < len(pieces) else (
+                P._SplitFragHS if isinstance(w, P._HSFrag) else P._SplitFragH)
+            # still a shaped word (ReportLab keeps the line's words as the paragraph's frags and does not shape them
+            # again when it wraps the paragraph anew), and still splittable by syllable at another width
+            made = makeShapedFragWord(klass())(list(piece))
+            made._zs_typed = typed_piece
+            out.append(made)
+        return out
+
+    split._zs_by_syllable = True
+    return split
+
+
+def _rejoin_typed(original):
+    """ReportLab's ``_rejoinSplitFragWords``: when it wraps a paragraph again it joins a word's split pieces back into
+    one word and shapes it anew. Pieces cut by ``_split_by_syllable`` are joined from their typed text (joining the
+    shaped pieces would hand glyph codes to HarfBuzz); any other pieces as before."""
+
+    def rejoin(F):
+        typed = [getattr(f, "_zs_typed", None) for f in F]
+        if not F or any(t is None for t in typed):
+            return original(F)
+        import reportlab.platypus.paragraph as P  # noqa: PLC0415
+
+        pairs = [pair for t in typed for pair in t[1:] if pair[1]]
+        word = P._reconstructSplitFrags(F[-1])([sum(t[0] for t in typed), *pairs])
+        return word
+
+    rejoin._zs_typed = True
+    return rejoin
 
 
 ZWJ = "\u200d"
@@ -416,6 +558,10 @@ def ensure_registered() -> None:
         _shared = frozenset(chr(c) for c in latin & devanagari if _script_of(chr(c)) != DEVANAGARI)
         if not getattr(paragraph_module.shapeFragWord, "_zs_by_font", False):
             paragraph_module.shapeFragWord = _shape_by_font(paragraph_module.shapeFragWord)
+        if not getattr(paragraph_module._rejoinSplitFragWords, "_zs_typed", False):
+            paragraph_module._rejoinSplitFragWords = _rejoin_typed(paragraph_module._rejoinSplitFragWords)
+        if not getattr(paragraph_module._splitFragWord, "_zs_by_syllable", False):
+            paragraph_module._splitFragWord = _split_by_syllable(paragraph_module._splitFragWord)
         if not getattr(PDFTextObject._formatText, "_zs_actual_text", False):
             PDFTextObject._formatText = _with_actual_text(PDFTextObject._formatText)
         _ready = True
@@ -470,5 +616,284 @@ def unicode_paragraph(text: str, style: ParagraphStyle, *, bold: bool, before: s
     return Paragraph(lead + unicode_markup(text, bold=bold), noto)
 
 
-__all__ = ["DEVANAGARI", "FACES", "FONT_DIR", "LATIN", "ensure_registered", "needs_unicode_font", "script_runs",
+# ----------------------------------------------------------------------------------------------- body text
+# Scan data (a finding title, a description, a file path, a fix) is not limited to what the user may type in the
+# report options: an Indian bank's findings carry Hindi, Marathi, Tamil, Bengali... and Chinese or Japanese text. Every
+# Paragraph a report builds goes through ``localize_paragraph``: each run of characters its own font cannot draw
+# (Helvetica and Courier draw Windows-1252 only, and printed the rest as ZapfDingbats boxes) is drawn in the Noto face
+# of its script, shaped with HarfBuzz, with the same ToUnicode and /ActualText handling as the masthead. Text the
+# paragraph's fonts draw keeps them: a Windows-1252 paragraph is not touched (same objects, same bytes).
+BENGALI, GUJARATI, GURMUKHI, KANNADA, MALAYALAM, ORIYA, TAMIL, TELUGU, CJK = (
+    "bengali", "gujarati", "gurmukhi", "kannada", "malayalam", "oriya", "tamil", "telugu", "cjk")
+#: script -> (Unicode blocks, Noto family, has a bold face). Indian scripts: the Eighth Schedule languages written in
+#: Brahmic scripts. CJK: Han (Chinese and Japanese kanji), kana, CJK punctuation and full-width forms, drawn with Noto
+#: Sans SC (one regular face: a bold CJK run is drawn regular); Hangul is not in that font.
+BODY_SCRIPTS: Dict[str, Tuple[Tuple[Tuple[int, int], ...], str, bool]] = {
+    DEVANAGARI: (_DEVANAGARI_BLOCKS, "NotoSansDevanagari", True),
+    BENGALI: (((0x0980, 0x09FF),), "NotoSansBengali", True),
+    GURMUKHI: (((0x0A00, 0x0A7F),), "NotoSansGurmukhi", True),
+    GUJARATI: (((0x0A80, 0x0AFF),), "NotoSansGujarati", True),
+    ORIYA: (((0x0B00, 0x0B7F),), "NotoSansOriya", True),
+    TAMIL: (((0x0B80, 0x0BFF),), "NotoSansTamil", True),
+    TELUGU: (((0x0C00, 0x0C7F),), "NotoSansTelugu", True),
+    KANNADA: (((0x0C80, 0x0CFF),), "NotoSansKannada", True),
+    MALAYALAM: (((0x0D00, 0x0D7F),), "NotoSansMalayalam", True),
+    CJK: (((0x2E80, 0x2FDF), (0x3000, 0x30FF), (0x31F0, 0x31FF), (0x3400, 0x4DBF), (0x4E00, 0x9FFF),
+           (0xF900, 0xFAFF), (0xFE30, 0xFE4F), (0xFF00, 0xFFEF), (0x20000, 0x2FA1F)), "NotoSansSC", False),
+}
+#: scripts whose vowel signs sit above and below the letters: their lines get ``DEVANAGARI_LEADING``
+_TALL_SCRIPTS = frozenset(s for s in BODY_SCRIPTS if s != CJK)
+#: the danda and double danda (U+0964/5) close sentences in most Indian scripts: they follow the run before them
+_SHARED_MARKS = frozenset("।॥")
+_body_lock = threading.Lock()
+_DERIVED = "+scripts"  # suffix of a style localize_paragraph derived
+_glyph_tables: Optional[Dict[str, Dict[str, str]]] = None
+
+
+def _body_script(ch: str) -> Optional[str]:
+    code = ord(ch)
+    if code < 0x0900 or ch in _SHARED_MARKS:
+        return None
+    for script, (blocks, _family, _bold) in BODY_SCRIPTS.items():
+        if any(low <= code <= high for low, high in blocks):
+            return script
+    return None
+
+
+def body_face(script: str, bold: bool) -> str:
+    """The registered font name for ``script`` (a ``BODY_SCRIPTS`` key or ``LATIN``), registering it on first use."""
+    if script == LATIN or script == DEVANAGARI:
+        ensure_registered()
+        return FACES[(script, bold)]
+    _blocks, family, has_bold = BODY_SCRIPTS[script]
+    name = f"{family}-Bold" if bold and has_bold else family
+    ensure_registered()
+    if name in _body_registered:
+        return name
+    global _glyph_tables
+    with _body_lock:
+        if name not in _body_registered:
+            if _glyph_tables is None:
+                _glyph_tables = json.loads((FONT_DIR / "glyph_text.json").read_text(encoding="utf-8"))
+            filename = f"{family}-Bold.ttf" if name.endswith("-Bold") else f"{family}-Regular.ttf"
+            if name in pdfmetrics.getRegisteredFontNames():
+                if not isinstance(pdfmetrics.getFont(name), _ReportFont):
+                    raise RuntimeError(f"PDF font name {name!r} is already registered to a font that is not report_fonts'")
+            else:
+                pdfmetrics.registerFont(_ReportFont(name, FONT_DIR / filename, _glyph_tables[family]))
+            _body_registered.add(name)
+    return name
+
+
+_body_registered: set[str] = set()
+_WINANSI = "WinAnsiEncoding"
+
+
+def _draws(font, text: str) -> bool:
+    """``font`` has a glyph for every character of ``text``. A standard font draws Windows-1252 and, as ReportLab
+    has always drawn them, the symbols its substitution fonts encode (Symbol's maths, ZapfDingbats' ■ ✓ ★): the
+    severity legend's ■ stays exactly as it was."""
+    if isinstance(font, TTFont):
+        glyphs = font.face.charToGlyph
+        return all(ord(ch) in glyphs for ch in text)
+    return is_cp1252(text) or all(is_cp1252(ch) or _substituted(font, ch) for ch in text)
+
+
+def _substituted(font, ch: str) -> bool:
+    """A symbol (not a letter: Greek letters go to Noto Sans with their accents) a substitution font encodes."""
+    if unicodedata.category(ch)[0] not in "SPN":
+        return False
+    for sub in getattr(font, "substitutionFonts", ()):
+        try:
+            ch.encode(sub.encName)
+        except (UnicodeEncodeError, LookupError):
+            continue
+        return True
+    return False
+
+
+_fonts_seen: Dict[str, object] = {}
+
+
+def _font_of(name: str):
+    """The frag's font when this module can tell what it draws (a TrueType font, or a standard font in WinAnsi, which
+    draws Windows-1252); None for a symbol font (ZapfDingbats, Symbol), whose text is left alone."""
+    if name in _fonts_seen:
+        return _fonts_seen[name]
+    try:
+        font = pdfmetrics.getFont(name)
+    except (KeyError, AttributeError):
+        return None
+    encoding = getattr(getattr(font, "encoding", None), "name", "")
+    known = font if isinstance(font, TTFont) or encoding == _WINANSI else None
+    _fonts_seen[name] = known  # a registered name keeps its font (ensure_registered refuses another under ours)
+    return known
+
+
+def _clusters(text: str) -> List[str]:
+    """``text`` cut before each character that is not a combining mark, a joiner or a variation selector: a letter
+    and the marks on it are drawn in one font."""
+    out: List[str] = []
+    for ch in text:
+        if out and (unicodedata.category(ch)[0] == "M" or ch in _JOINERS or 0xFE00 <= ord(ch) <= 0xFE0F):
+            out[-1] += ch
+        else:
+            out.append(ch)
+    return out
+
+
+def _fallback(cluster: str, bold: bool, previous: Optional[str]) -> Optional[str]:
+    """The face that draws ``cluster``: its script's, or for a character of no script block (a symbol, an accented
+    Latin letter, a danda) the face before it, then Noto Sans; None if none of them has the glyphs."""
+    script = next((s for s in map(_body_script, cluster) if s is not None), None)
+    candidates = [body_face(script, bold)] if script is not None else []
+    if previous is not None:
+        candidates.append(previous)
+    candidates.append(body_face(LATIN, bold))
+    for name in candidates:
+        font = pdfmetrics.getFont(name)
+        if _draws(font, cluster):
+            return name
+    return candidates[0] if script is not None else None
+
+
+_BOLD_HINTS = ("Bold", "Black", "Heavy")
+
+
+def localize_frags(frags: list) -> Optional[Tuple[list, set]]:
+    """``frags`` (a parsed Paragraph) with each run its font cannot draw in the Noto face of its script, and the faces
+    used; None when every frag's font draws all of its text (nothing to change)."""
+    if all(getattr(f, "text", "").isascii() for f in frags):
+        return None
+    out: list = []
+    used: set = set()
+    for frag in frags:
+        text = getattr(frag, "text", "")
+        font = None if not text or text.isascii() or hasattr(frag, "cbDefn") else _font_of(frag.fontName)
+        if font is None or _draws(font, text):
+            out.append(frag)
+            continue
+        bold = any(hint in frag.fontName for hint in _BOLD_HINTS)
+        pieces: List[Tuple[Optional[str], str]] = []  # (face or None for the frag's own font, text)
+        previous: Optional[str] = None
+        for cluster in _clusters(text):
+            face = None if _draws(font, cluster) else _fallback(cluster, bold, previous)
+            if face is not None:
+                previous = face
+            if pieces and pieces[-1][0] == face:
+                pieces[-1] = (face, pieces[-1][1] + cluster)
+            else:
+                pieces.append((face, cluster))
+        if all(face is None for face, _piece in pieces):
+            out.append(frag)
+            continue
+        for face, piece in pieces:
+            out.append(frag.clone(text=piece) if face is None else frag.clone(text=piece, fontName=face))
+            if face is not None:
+                used.add(face)
+    return (out, used) if used else None
+
+
+def _script_of_face(name: str) -> Optional[str]:
+    for script, (_blocks, family, _bold) in BODY_SCRIPTS.items():
+        if name == family or name == f"{family}-Bold":
+            return script
+    return None
+
+
+def localize_paragraph(para: Paragraph) -> None:
+    """Give ``para`` (just parsed) the Noto faces its text needs and a shaping style; no change for text its fonts
+    draw. Without HarfBuzz (``uharfbuzz`` missing) the paragraph is left as it was: the report still builds."""
+    frags = getattr(para, "frags", None)
+    if not frags or not _shaping_available():
+        return
+    done = localize_frags(frags)
+    if done is None:
+        return
+    new_frags, used = done
+    style = para.style
+    leading = style.leading
+    if any(_script_of_face(name) in _TALL_SCRIPTS for name in used):
+        size = max(getattr(f, "fontSize", style.fontSize) for f in new_frags)
+        leading = max(leading, size * DEVANAGARI_LEADING)
+    # ReportLab shapes a paragraph when its style asks for it and the style's own font can be shaped (its frags keep
+    # their fonts: the Windows-1252 runs stay Helvetica/Courier and are not shaped)
+    para.frags = new_frags
+    # spaceShrinkage 0: ReportLab's space shrinking re-measures every frag of the line for each word it adds, and a
+    # mixed-script line has a frag per script run, so a long Hindi/Tamil/CJK description became quadratic (review
+    # 6136318080 m3: 15k words 18.9 s). Such a line is set with its spaces at their full width.
+    para.style = ParagraphStyle(f"{style.name}{_DERIVED}", parent=style, leading=leading, shaping=1,
+                                fontName=sorted(used)[0], spaceShrinkage=0)
+
+
+def base_style(style: ParagraphStyle) -> ParagraphStyle:
+    """The report's own style of a paragraph ``localize_paragraph`` gave a derived shaping style (that style otherwise):
+    new text in it starts again from the report's fonts."""
+    while style.name.endswith(_DERIVED) and isinstance(getattr(style, "parent", None), ParagraphStyle):
+        style = style.parent
+    return style
+
+
+_drawable: Dict[str, bool] = {}
+
+
+def body_draws(ch: str) -> bool:
+    """A character outside Windows-1252 that a report Paragraph draws (``localize_paragraph``: a letter, mark or sign
+    of a ``BODY_SCRIPTS`` script, or what Noto Sans has: Latin Extended, Greek, Cyrillic...). False without HarfBuzz,
+    and for what no report font has (Arabic script, Hangul, emoji): sanitisers that fold text for Helvetica keep the
+    first and still fold the rest (``cbom_deliverable_common.pdf_plain``)."""
+    known = _drawable.get(ch)
+    if known is not None:
+        return known
+    if not _shaping_available() or unicodedata.category(ch)[0] == "C":
+        result = False
+    else:
+        script = DEVANAGARI if ch in _SHARED_MARKS else _body_script(ch)
+        name = body_face(script, False) if script is not None else body_face(LATIN, False)
+        result = ord(ch) in pdfmetrics.getFont(name).face.charToGlyph
+    if len(_drawable) < 65_536:  # bounded: hostile text cannot grow it without end
+        _drawable[ch] = result
+    return result
+
+
+def keeps_in_text(ch: str) -> bool:
+    """``ch`` (not Windows-1252) is text a sanitiser should keep rather than fold: a letter, mark or digit, or a sign
+    of a ``BODY_SCRIPTS`` block (a danda, CJK punctuation), or a currency sign (₹), that ``body_draws``. Other
+    symbols and emoji are not."""
+    category = unicodedata.category(ch)
+    if category[0] not in "LMN" and category != "Sc" and _body_script(ch) is None and ch not in _SHARED_MARKS:
+        return False
+    return body_draws(ch)
+
+
+_shaping: Optional[bool] = None
+
+
+def _shaping_available() -> bool:
+    global _shaping
+    if _shaping is None:
+        import importlib.util  # noqa: PLC0415
+
+        _shaping = importlib.util.find_spec("uharfbuzz") is not None
+    return _shaping
+
+
+def install_body_fonts() -> None:
+    """Every Paragraph (and XPreformatted) parsed from markup goes through ``localize_paragraph``; once per process.
+    A Paragraph made from frags (the halves of a split paragraph) already has them."""
+    setup = Paragraph._setup
+    if getattr(setup, "_zs_body_fonts", False):
+        return
+
+    def _setup(self, text, style, bulletText, frags, cleaner):
+        setup(self, text, style, bulletText, frags, cleaner)
+        if frags is None:
+            localize_paragraph(self)
+
+    _setup._zs_body_fonts = True
+    Paragraph._setup = _setup
+
+
+__all__ = ["BODY_SCRIPTS", "CJK", "DEVANAGARI", "FACES", "FONT_DIR", "LATIN", "base_style", "body_draws", "body_face", "keeps_in_text", "ensure_registered",
+           "install_body_fonts", "localize_frags", "localize_paragraph", "needs_unicode_font", "script_runs",
            "unicode_markup", "unicode_paragraph"]

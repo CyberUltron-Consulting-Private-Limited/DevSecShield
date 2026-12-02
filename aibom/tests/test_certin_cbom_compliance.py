@@ -53,8 +53,11 @@ def test_oid_unknown_is_nbe(certin_cbom_result) -> None:
         r["id"]: r
         for r in certin_cbom_result.compliance["cert_in_cbom"]["requirements"]
     }
-    for rid in ("T9-Algorithms-OID", "T9-Protocols-OID"):
-        assert by_id[rid]["verdict"] == "not_bom_evidenceable", rid
+    # pre-staging QA 3, Q2-04: an OID is never invented; the algorithms that pin one
+    # carry it, so the requirement passes with the count of those that cannot
+    oid = by_id["T9-Algorithms-OID"]
+    assert oid["verdict"] == "pass" and "none is invented" in oid["evidence"]
+    assert by_id["T9-Protocols-OID"]["verdict"] == "not_bom_evidenceable"
 
 
 def test_manuals_are_nbe(certin_cbom_result) -> None:
