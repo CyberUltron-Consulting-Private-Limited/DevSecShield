@@ -259,13 +259,15 @@ def _shape_by_font(original):
 
 def _syllables(text: str) -> List[int]:
     """Offsets where ``text`` may be cut without breaking what is drawn as one: never before a mark, a joiner or a
-    variation selector, nor after a virama (ॎ्, Tamil pulli...) or a joiner, so a conjunct stays whole."""
+    variation selector, nor between a virama (ॎ्, Tamil pulli...) or a joiner and the letter after it, so a conjunct
+    stays whole."""
     cuts = [0]
     for i in range(1, len(text)):
         ch, prev = text[i], text[i - 1]
-        if (unicodedata.category(ch)[0] == "M" or ch in _JOINERS or 0xFE00 <= ord(ch) <= 0xFE0F
-                or prev in _JOINERS or unicodedata.combining(prev) == 9):
+        if unicodedata.category(ch)[0] == "M" or ch in _JOINERS or 0xFE00 <= ord(ch) <= 0xFE0F:
             continue
+        if (prev in _JOINERS or unicodedata.combining(prev) == 9) and unicodedata.category(ch)[0] == "L":
+            continue  # a virama or joiner binds the letter after it; before "-", "/" or a digit it binds nothing
         cuts.append(i)
     return cuts
 
@@ -349,6 +351,31 @@ def _longest_fitting(chars, cuts: List[int], start: int, first: int, first_width
     return low
 
 
+#: a long word (a path, a host name) is cut after one of these, or before a "-", where there is one near the end of
+#: the line. Not after "-": text extractors (pdftotext) take a hyphen ending a line for a soft one and drop it
+_BREAK_AFTER = frozenset("._/@:;,+=&?#")
+
+
+def _ends_after_punctuation(text: str, cut: int) -> bool:
+    return text[cut - 1] in _BREAK_AFTER or text[cut] == "-"
+
+
+def _punctuation_cut(text: str, cuts: List[int], start: int, first: int, k: int) -> Optional[int]:
+    """The index in ``cuts`` (between ``first`` and ``k``, the longest piece that fits) that ends the line after
+    ``_BREAK_AFTER`` punctuation or before a "-", keeping at least half of the piece; None when the piece already ends
+    so, when the word ends there, or when there is none (review 6154912951 nit: a mixed-script path broke as ``153.p``
+    / ``em``, where the register's Latin cells break at punctuation)."""
+    end = cuts[k]
+    if end >= len(text) or _ends_after_punctuation(text, end):
+        return None
+    for j in range(k - 1, first - 1, -1):
+        if (cuts[j] - start) * 2 < end - start:
+            return None
+        if _ends_after_punctuation(text, cuts[j]):
+            return j
+    return None
+
+
 def _split_by_syllable(original):
     """ReportLab's ``_splitFragWord`` (a word wider than its line, cut to fit) for a shaped word: ReportLab cuts the
     shaped glyph codes one by one, which separates a conjunct's glyphs from its text (boxes, copied as private-use
@@ -386,10 +413,16 @@ def _split_by_syllable(original):
             # 6154912951 m3); the search starts at the estimate ``_syllable_width`` gives and checks it by shaping.
             # A line's width grows with each syllable added, so this ends on the same syllable as trying them in turn.
             tried: dict = {}
+            first = k
             k = _longest_fitting(chars, cuts, start, k, best[0], limit, shape, tried)
             if k in tried:
                 best, typed_best = tried[k]
                 end = cuts[k]
+            punctuation = _punctuation_cut(text, cuts, start, first, k)
+            if punctuation is not None:  # a path or host name ends its line after a "/" or "." ("153.|pem"), or before "-"
+                k, end = punctuation, cuts[punctuation]
+                typed_best = _piece(chars, start, end)
+                best = shape(typed_best)
             pieces.append((best, typed_best))
             start = end
             k += 1

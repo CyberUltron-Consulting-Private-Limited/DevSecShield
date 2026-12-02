@@ -668,3 +668,54 @@ def test_a_repeated_script_cell_is_set_once_per_table():
         assert register._script_lines(args[0], 61.0, *args[2:]) is not first  # another column width
     assert register._script_lines(*args) is not first  # nothing is kept after the table is made
 
+
+def _typed_lines(para):
+    """The text of each line of a wrapped Paragraph, shaped glyph codes read back as the text they stand for."""
+    from reportlab.pdfbase.pdfmetrics import getFont
+
+    lines = []
+    for line in para.blPara.lines:
+        text = ""
+        for word in line.words:
+            font = getFont(word.fontName)
+            text_of = getattr(font, "text_of", None)
+            text += "".join(text_of(ord(ch)) if text_of else ch for ch in getattr(word, "text", ""))
+        lines.append(text)
+    return lines
+
+
+@needs_shaping
+@pytest.mark.parametrize("text, usable", [
+    ("src 976: certs/क्षेत्रीय/श्रृंखला/गहरा/गहरा/प्रमाणपत्र-153.pem", 52.0),
+    ("certs/支付服务.银行.中国/证书-153.pem", 40.0),
+    ("tls/கடவு/ஸ்ரீ/சான்றிதழ்-41.pem", 45.0),
+])
+def test_a_long_mixed_script_path_breaks_after_its_punctuation(text, usable):
+    """Review 6154912951 nit: the Latin part of a mixed-script path broke between any two letters (``153.p`` / ``em``)
+    where the register's Latin cells break at ``.`` and ``/``. A cut word now ends its line after such punctuation
+    or before a "-", when there is one in the second half of the line (not after "-": pdftotext drops a hyphen that
+    ends a line)."""
+    from backend.utilities.pdf import cbom_cert_register_pdf as register
+
+    para, shown = register._wrap_script_lines(text, usable, register._FONT, register.COLOR_BODY, 12)
+    lines = _typed_lines(para)
+    assert shown == text and "".join(lines).replace(" ", "") == text.replace(" ", "")
+    assert len(lines) >= 3
+    for line, following in zip(lines, lines[1:]):  # no line ends inside a Latin token ("153.p" | "em")
+        assert not (line[-1:].isascii() and line[-1:].isalnum() and following[:1].isascii() and following[:1].isalnum()), lines
+    assert not any(line.endswith("-") for line in lines[:-1])
+
+
+def test_the_punctuation_cut_keeps_at_least_half_the_line():
+    from backend.utilities.pdf.report_fonts import _punctuation_cut, _syllables
+
+    text = "a/bcdefghijklmnop"
+    cuts = _syllables(text) + [len(text)]
+    assert _punctuation_cut(text, cuts, 0, 1, 12) is None  # "a/" is less than half of "a/bcdefghij"
+    text = "abcdef/ghijklmnop"
+    cuts = _syllables(text) + [len(text)]
+    assert cuts[_punctuation_cut(text, cuts, 0, 1, 10)] == 7  # "abcdef/" | "ghij..."
+    text = "abcdef-ghijklmnop"
+    cuts = _syllables(text) + [len(text)]
+    assert cuts[_punctuation_cut(text, cuts, 0, 1, 10)] == 6  # "abcdef" | "-ghij...": a hyphen never ends a line
+    assert _punctuation_cut(text, cuts, 0, 1, len(cuts) - 1) is None  # the word ends on this line
