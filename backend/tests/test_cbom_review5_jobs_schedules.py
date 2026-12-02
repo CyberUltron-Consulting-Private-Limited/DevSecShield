@@ -26,7 +26,7 @@ from backend.new_models import (  # noqa: E402
     CbomScanNode,
     Team,
 )
-from backend.routers import cbom_ops, cbom_sources  # noqa: E402
+from backend.routers import cbom_node, cbom_ops, cbom_sources  # noqa: E402
 from backend.utilities import ratelimit  # noqa: E402
 from backend.utilities.cbom_sources import azure_collect  # noqa: E402
 from backend.utilities.cbom_sources import jobs as J  # noqa: E402
@@ -134,7 +134,9 @@ class _Clock:
 
 def _frozen(monkeypatch, start: dt.datetime) -> _Clock:
     clock = _Clock(start)
-    for module in (cbom_sources, cbom_ops):
+    # the node routes too: a registration token made at the frozen time was checked against the real clock at
+    # enrolment, so these tests failed once the real date passed the token's lifetime after 2026-12-01
+    for module in (cbom_sources, cbom_ops, cbom_node):
         monkeypatch.setattr(module, "utcnow", clock)
     return clock
 
