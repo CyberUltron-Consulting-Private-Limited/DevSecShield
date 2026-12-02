@@ -95,7 +95,7 @@ from backend.utilities.pdf.report_branding import (
     make_footer_callback,
     masthead_cover_rows,
 )
-from backend.utilities.pdf.report_fonts import needs_unicode_font, unicode_paragraph
+from backend.utilities.pdf.report_fonts import keeps_in_text, needs_unicode_font, unicode_paragraph
 
 TEMPLATE_VERSION = "1.0"
 
@@ -153,7 +153,11 @@ def _is_winansi(ch: str) -> bool:
     return 0x20 <= code <= 0x7E or 0xA0 <= code <= 0xFF or ch in _WINANSI_EXTRA
 
 
-def _fold_winansi(text: str) -> str:
+def _fold_winansi(text: str, *, keep_scripts: bool = True) -> str:
+    """``text`` with what Helvetica cannot draw folded to ASCII (``>=``, ``->``) or ``?``. With ``keep_scripts`` a
+    character the report's Noto faces draw (Hindi, Tamil, Bengali... Chinese, Japanese, Latin Extended; review
+    6136318080 M2) is kept: every Paragraph draws it in its script's face (``report_fonts.localize_paragraph``). Text
+    drawn straight on the canvas in Helvetica passes ``keep_scripts=False``."""
     out: list[str] = []
     for ch in text:
         if _is_winansi(ch):
@@ -163,17 +167,27 @@ def _fold_winansi(text: str) -> str:
         if mapped is not None:
             out.append(mapped)
             continue
-        for part in unicodedata.normalize("NFKC", ch):
-            out.append(part if _is_winansi(part) else _SYMBOL_MAP.get(part, "?"))
+        folded = unicodedata.normalize("NFKC", ch)
+        if keep_scripts and not all(_is_winansi(part) for part in folded) and keeps_in_text(ch):
+            out.append(ch)  # (a compatibility form NFKC makes Windows-1252, full-width "Ａ", still folds)
+            continue
+        for part in folded:
+            if _is_winansi(part):
+                out.append(part)
+            elif keep_scripts and keeps_in_text(part):
+                out.append(part)
+            else:
+                out.append(_SYMBOL_MAP.get(part, "?"))
     return "".join(out)
 
 
-def pdf_plain(value: object, *, limit: int = 300) -> str:
+def pdf_plain(value: object, *, limit: int = 300, keep_scripts: bool = True) -> str:
     """Sanitised, clamped, NOT escaped text (for helpers that escape, and PDF metadata).
 
     ``None`` becomes ``""``.  C0/C1 controls and NUL are removed; tabs and line breaks become a
     space; the text is NFC-composed and every character Helvetica cannot draw is folded to
-    ASCII (``>=``, ``->``, ``Yes``) or ``?`` (one per code point).  Longer than ``limit``
+    ASCII (``>=``, ``->``, ``Yes``) or ``?`` (one per code point), except, with ``keep_scripts``,
+    the letters and marks of the scripts the report's Noto faces draw (``_fold_winansi``).  Longer than ``limit``
     characters it is cut and ends with an ellipsis, so the result never exceeds ``limit``.
     """
     if limit <= 0:
@@ -183,7 +197,7 @@ def pdf_plain(value: object, *, limit: int = 300) -> str:
     bound = limit * _WORK_FACTOR + 32
     if len(text) > bound:
         text = text[:bound]
-    text = _fold_winansi(unicodedata.normalize("NFC", text))
+    text = _fold_winansi(unicodedata.normalize("NFC", text), keep_scripts=keep_scripts)
     if len(text) > limit:
         text = text[: limit - 1].rstrip() + "\u2026"
     return text

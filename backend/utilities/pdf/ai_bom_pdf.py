@@ -408,6 +408,25 @@ SCOPE_LIST_INLINE = 3
 SCOPE_LIST_SHOWN = 25
 
 
+def notebook_paths(value: str) -> List[str]:
+    """The notebook paths of ``aibom:notebooks_unreadable`` (the engine joins them with ", "). A path may itself hold
+    a comma ("eval, v2.ipynb"), so pieces are joined until one ends in ``.ipynb``: such a path is one notebook, not two
+    (review 6131653658 n4). A value with no ``.ipynb`` in it is split at each comma, as before."""
+    pieces = value.split(",")
+    if not any(p.strip().lower().endswith(".ipynb") for p in pieces):
+        return [p.strip() for p in pieces if p.strip()]
+    out: List[str] = []
+    current: Optional[str] = None
+    for piece in pieces:
+        current = piece if current is None else f"{current},{piece}"
+        if current.strip().lower().endswith(".ipynb"):
+            out.append(current.strip())
+            current = None
+    if current is not None and current.strip():
+        out.append(current.strip())
+    return out
+
+
 def _scope_lists(payload: Any) -> Dict[str, tuple]:
     """{measure label: (items, BOM metadata property, value printed beside the measure, items the BOM counted)} for
     the measures whose value is a list: the model calls whose model is not identified and the unreadable notebooks."""
@@ -420,7 +439,7 @@ def _scope_lists(payload: Any) -> Dict[str, tuple]:
         counted = int(unnamed) if str(unnamed).isdigit() else len(calls)
         out[UNNAMED_CALLS_LABEL] = (calls, "aibom:model_unnamed_detail",
                                     f"{unnamed}" + (f" ({library})" if library else ""), counted)
-    notebooks = [p.strip() for p in props.get("aibom:notebooks_unreadable", "").split(",") if p.strip()]
+    notebooks = notebook_paths(props.get("aibom:notebooks_unreadable", ""))
     if notebooks:
         out[NOTEBOOKS_LABEL] = (notebooks, "aibom:notebooks_unreadable", f"{len(notebooks)}, listed below",
                                 len(notebooks))
@@ -443,9 +462,15 @@ def _scope_table_rows(payload: Any, rows: List[tuple], styles: Dict[str, Any]) -
         out.extend([Paragraph("- " + escape_html(item), styles["table_cell"]), ""] for item in shown)
         more = counted - len(shown)
         if more > 0:
-            where = (f"see the AI BOM JSON, metadata property {prop}" if len(items) > len(shown)
-                     else f"the AI BOM names the first {len(items)}")
-            out.append([Paragraph(escape_html(f"+{more} more ({where})"), styles["muted"]), ""])
+            if counted > len(items) > len(shown):
+                # the BOM names more than are printed but counts more than it names: say only what its JSON holds
+                # (review 6131653658 n1; "+375 more (see the AI BOM JSON)" claimed 370 calls it never named)
+                note = f"+{more} more; the AI BOM names the first {len(items)} (metadata property {prop})"
+            elif len(items) > len(shown):
+                note = f"+{more} more (see the AI BOM JSON, metadata property {prop})"
+            else:
+                note = f"+{more} more (the AI BOM names the first {len(items)})"
+            out.append([Paragraph(escape_html(note), styles["muted"]), ""])
     return out
 
 

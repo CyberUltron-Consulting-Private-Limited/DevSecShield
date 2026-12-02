@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import io
 import logging
+import math
 import os
 import re
 import unicodedata
@@ -28,6 +29,7 @@ from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch, mm
 from reportlab.lib.utils import ImageReader
+from reportlab.pdfbase import pdfmetrics  # noqa: E402 (as the imports around it)
 from reportlab.pdfgen import canvas
 from reportlab.platypus import (
     Image as PlatypusImage,
@@ -41,7 +43,15 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from backend.utilities.pdf.report_fonts import needs_unicode_font, unicode_paragraph  # noqa: E402 (as the imports above)
+from backend.utilities.pdf.report_fonts import (  # noqa: E402 (as the imports above)
+    base_style,
+    install_body_fonts,
+    needs_unicode_font,
+    unicode_paragraph,
+)
+
+# every Paragraph of every report: text Helvetica/Courier cannot draw (Indian scripts, CJK, ...) in its Noto face
+install_body_fonts()
 
 BRAND_NAME = "Zero Shield"
 BRAND_URL = "zeroshield.ai"
@@ -1242,6 +1252,129 @@ MAX_ROW_HEIGHT = 220.0
 _TALL = 1_000_000.0
 
 
+_SHAPED: Dict[str, bool] = {}
+_WIDEST: Dict[str, float] = {}
+
+
+def _shaped_font(name: str) -> bool:
+    """A TrueType font: its text may be shaped (ligatures, kerning), so its widths are not its characters' widths."""
+    if name not in _SHAPED:
+        from reportlab.pdfbase.ttfonts import TTFont  # noqa: PLC0415
+
+        font = pdfmetrics.getFont(name)
+        _SHAPED[name] = isinstance(font, TTFont)
+        if not _SHAPED[name]:  # the widest glyph of the font's encoding, in 1/1000 em
+            _WIDEST[name] = float(max(font.widths))
+    return _SHAPED[name]
+
+
+def _paragraph_height_bound(para: Paragraph, width: float, exact: bool) -> Optional[float]:
+    """At least the height ``para.wrap(width, ...)`` gives, computed from its text's width without breaking lines (review
+    6131653658 m3: wrapping every cell and card once more only to test its height cost about 15% on large reports).
+
+    ReportLab breaks lines greedily: a line ends only when the next word does not fit, so a line plus the first word
+    of the next is wider than the line width less one space. Each character is counted at most twice that way, so a
+    paragraph of total advance ``T`` in lines at least ``a`` wide less one space has at most ``ceil(2T / a)`` lines,
+    plus one per explicit line break; its height is lines x leading. ``T`` is the characters' count times the font's
+    widest glyph; with ``exact``, where that gives more than one line, also the text's ``stringWidth`` (the widths
+    ReportLab breaks lines with), and the smaller count is kept. None (the
+    caller wraps it) for what this does not model: a bullet, CJK wrapping, autoLeading, a TrueType run (it may be
+    shaped). Text in the standard fonts is Windows-1252 here (``report_fonts`` moved the rest to TrueType faces)."""
+    style = para.style
+    auto = getattr(para, "autoLeading", getattr(style, "autoLeading", ""))
+    if para.bulletText or style.wordWrap or auto not in ("", "off", None):
+        return None
+    rough = exact_total = 0.0
+    breaks = 0
+    widest_space = exact_space = 0.0
+    texts = []
+    for frag in para.frags:
+        text = getattr(frag, "text", None)
+        if text is None or hasattr(frag, "cbDefn") or _shaped_font(frag.fontName):
+            return None
+        if getattr(frag, "lineBreak", False):
+            breaks += 1
+        if text:
+            widest = _WIDEST[frag.fontName] * frag.fontSize / 1000.0
+            rough += len(text) * widest
+            widest_space = max(widest_space, widest)
+            texts.append((text, frag))
+    base = width - style.leftIndent - style.rightIndent - max(style.firstLineIndent, 0.0)
+
+    def lines(total: float, space: float) -> Optional[int]:
+        line = base - space
+        if line <= 1.0:
+            return None
+        return breaks + max(1, math.ceil(2.0 * total / line)) + (1 if breaks else 0)
+
+    count = lines(rough, widest_space)
+    least = breaks + 1 + (1 if breaks else 0)  # what lines() gives for any text: the rough bound cannot be beaten
+    if exact and (count is None or count > least):  # the rough bound may be loose: measure the text
+        for text, frag in texts:
+            exact_total += pdfmetrics.stringWidth(text, frag.fontName, frag.fontSize)
+            exact_space = max(exact_space, pdfmetrics.stringWidth(" ", frag.fontName, frag.fontSize))
+        measured = lines(exact_total, exact_space)
+        count = measured if count is None or (measured is not None and measured < count) else count
+    return None if count is None else count * style.leading
+
+
+def fits_within(flowable: Any, width: float, limit: float) -> bool:
+    """``flowable`` is surely no taller than ``limit`` at ``width`` (``height_bound``). False means "not shown": the
+    caller wraps it."""
+    bound = height_bound(flowable, width)
+    return bound is not None and bound <= limit
+
+
+def height_bound(flowable: Any, width: float, *, exact: bool = True) -> Optional[float]:
+    """At least the height ``flowable`` takes at ``width``, without laying out its text (``_paragraph_height_bound``):
+    Paragraphs, Spacers, Preformatted text and Tables of fixed column widths made of them; None for anything else, or
+    when a part has no bound (the caller then wraps it, as before)."""
+    if type(flowable) is Paragraph:  # not XPreformatted (its own line rules)
+        # kept on the paragraph per width: a card's cells were bounded at the same widths by bound_row_heights
+        key = (width, exact)
+        cached = flowable.__dict__.get("_zs_height_bound")
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        bound = _paragraph_height_bound(flowable, width, exact)
+        flowable._zs_height_bound = (key, bound)
+        return bound
+    if isinstance(flowable, Spacer):
+        return float(flowable.height)
+    if isinstance(flowable, Preformatted):
+        return flowable.style.leading * len(flowable.lines)
+    if isinstance(flowable, Table):
+        return _table_height_bound(flowable, exact)
+    return None
+
+
+def _table_height_bound(table: Table, exact: bool) -> Optional[float]:
+    widths = table._argW
+    if table._spanCmds or not widths or not all(isinstance(w, (int, float)) for w in widths):
+        return None
+    minimum = getattr(table, "_minRowHeights", None) or [0.0] * len(table._cellvalues)
+    total = 0.0
+    for i, (values, cell_styles) in enumerate(zip(table._cellvalues, table._cellStyles)):
+        if table._argH[i] is not None:
+            total += table._argH[i]
+            continue
+        tallest = 0.0
+        for value, cell, w in zip(values, cell_styles, widths):
+            if isinstance(value, (list, tuple, Flowable)):
+                inner = w - cell.leftPadding - cell.rightPadding
+                height = 0.0
+                for part in (value if isinstance(value, (list, tuple)) else [value]):
+                    bound = height_bound(part, inner, exact=exact)
+                    if bound is None:
+                        return None
+                    height += bound + part.getSpaceBefore() + part.getSpaceAfter()
+            else:
+                lines = len((value is not None and str(value) or "").split("\n"))
+                height = (cell.leading or 1.2 * cell.fontsize) * lines
+            tallest = max(tallest, height + cell.topPadding + cell.bottomPadding)
+        total += max(minimum[i], tallest)
+    return total
+
+
 def _paragraph_parts(cell: Paragraph, width: float, budget: float) -> List[Any]:
     """``cell`` cut, at line breaks, into pieces of at most ``budget`` points high (one piece when it fits)."""
     parts: List[Any] = []
@@ -1264,36 +1397,59 @@ def bound_row_heights(
     v_pad: float,
     max_height: float = MAX_ROW_HEIGHT,
     continued_style: Optional[ParagraphStyle] = None,
+    continued_suffix: str = "(continued)",
 ) -> List[List[Any]]:
     """``rows`` with every row whose text would be taller than ``max_height`` split into continuation rows.
 
     A long list in one cell (the model calls of every AI sub-project, every unreadable notebook) is cut at line breaks
     into consecutive rows of the same table, so the table continues on the next page under its repeated header and
     no text is lost or shrunk. Only ``Paragraph`` cells are cut; other cells (a badge, a nested table) stay on the
-    first row. A first-column cell with nothing left reads "(continued)". ``h_pad`` / ``v_pad`` are the table's
-    left+right / top+bottom cell padding, each side. Rows that fit are returned as they are (the same objects)."""
+    first row. On a continuation row the first column at least an inch wide, when its own text is used up, repeats
+    that text (shortened) followed by ``continued_suffix``: "Sources (continued)" in a key/value table, the finding's
+    name with "(cont.)" in a catalog, so a row that starts a page says what it continues (a narrow "#" column stays
+    blank). ``h_pad`` / ``v_pad`` are the table's left+right / top+bottom cell padding, each side. Rows that fit are
+    returned as they are (the same objects)."""
     out: List[List[Any]] = []
     budget = max_height - 2 * v_pad
     for row in rows:
         cells = list(row)
         widths = [max(float(w) - 2 * h_pad, 1.0) for w in col_widths]
-        heights = [c.wrap(w, _TALL)[1] if isinstance(c, Paragraph) else 0.0 for c, w in zip(cells, widths)]
+        heights = []  # wrapped only when the cheap bound cannot show the cell fits (review 6131653658 m3)
+        for c, w in zip(cells, widths):
+            if isinstance(c, Paragraph):
+                heights.append(0.0 if fits_within(c, w, budget) else c.wrap(w, _TALL)[1])
         if not heights or max(heights) <= budget:
             out.append(row)  # type: ignore[arg-type]
             continue
         parts = [_paragraph_parts(c, w, budget) if isinstance(c, Paragraph) else [c] for c, w in zip(cells, widths)]
+        named = next((i for i, w in enumerate(col_widths) if float(w) >= inch), None)  # a narrow "#" stays blank
         for k in range(max(len(p) for p in parts)):
             new_row: List[Any] = []
             for i, p in enumerate(parts):
                 if k < len(p):
                     new_row.append(p[k])
-                elif i == 0 and k > 0 and float(col_widths[0]) >= inch:  # a narrow "#" column stays blank
-                    style = continued_style or (cells[0].style if isinstance(cells[0], Paragraph) else None)
-                    new_row.append(Paragraph("(continued)", style) if style is not None else "(continued)")
+                elif i == named and k > 0:
+                    new_row.append(_continued_cell(cells[i], continued_style, continued_suffix))
                 else:
                     new_row.append("")
             out.append(new_row)
     return out
+
+
+#: how much of a cell's text a continuation row repeats before its "(continued)"
+CONTINUED_NAME_MAX = 60
+
+
+def _continued_cell(cell: Any, style: Optional[ParagraphStyle], suffix: str) -> Any:
+    """The cell a continuation row shows under ``cell`` once ``cell``'s text is used up: its text (shortened), then
+    ``suffix``, in ``cell``'s own style (the report's style, not the one ``report_fonts`` derived for its scripts)."""
+    if isinstance(cell, Paragraph):
+        name = " ".join("".join(getattr(f, "text", "") for f in cell.frags).split())
+        style = style or base_style(cell.style)
+    else:
+        name = " ".join(str(cell or "").split())
+    label = f"{clip_text(name, CONTINUED_NAME_MAX)} {suffix}" if name else suffix
+    return Paragraph(escape_html(label), style) if style is not None else label
 
 
 #: the longest masthead title printed (a repository or project name), in characters
@@ -2360,7 +2516,7 @@ def append_findings_catalog(
     counts: List[int] = []  # findings each panel begins
     height, budget = 0.0, BLOCK_MAX_HEIGHT - 70  # less the panel's title bar and the table's header row
     for number, finding in enumerate(normalized, start=1):
-        for k, row in enumerate(bound_row_heights([finding], widths, h_pad=8, v_pad=7)):
+        for k, row in enumerate(bound_row_heights([finding], widths, h_pad=8, v_pad=7, continued_suffix="(cont.)")):
             h = row_height(row, widths, h_pad=8, v_pad=7)
             if not chunks or height + h > budget or (k == 0 and counts[-1] >= chunk_size):
                 chunks.append([])
@@ -2465,6 +2621,43 @@ def evidence_flowable(code_text: str, style: ParagraphStyle) -> Flowable:
     return XPreformatted(_code_markup("\n".join(lines), style), style)
 
 
+#: a description or fix longer than this, in scripts Helvetica cannot draw, is set as consecutive paragraphs
+LONG_TEXT_CHUNK = 2000
+
+
+def text_paragraphs(text: str, style: ParagraphStyle) -> List[Paragraph]:
+    """``text`` as Paragraphs in ``style``: one, as always, unless it is long and not Windows-1252.
+
+    ReportLab breaks a paragraph's lines again each time it continues on a new page, so the work grows with its
+    length times its pages; for shaped, mixed-script text (one frag per script run, ReportLab's slow path) a 15,000-word
+    description took 19 s (review 6136318080 m3). Such text is cut into paragraphs of at most ``LONG_TEXT_CHUNK``
+    characters, after a sentence where there is one in the second half of the window, else at a space, with no space
+    between them: the work is then linear in the length, and nothing is lost or reordered."""
+    from backend.utilities.pdf.report_options import is_cp1252
+
+    if len(text) <= 2 * LONG_TEXT_CHUNK or is_cp1252(text):
+        return [Paragraph(escape_html(text), style)]
+    pieces: List[str] = []
+    rest = text
+    while len(rest) > LONG_TEXT_CHUNK:
+        window = rest[LONG_TEXT_CHUNK // 2:LONG_TEXT_CHUNK]
+        ends = [window.rfind(mark) for mark in (". ", "। ", "。", "! ", "? ")]
+        end = max(ends)
+        if end >= 0:  # after a sentence: the new paragraph reads as one
+            cut = LONG_TEXT_CHUNK // 2 + end + (1 if window[end] in "。" else 2)
+        else:
+            space = rest.rfind(" ", LONG_TEXT_CHUNK // 2, LONG_TEXT_CHUNK)
+            cut = space if space > 0 else LONG_TEXT_CHUNK
+        pieces.append(rest[:cut].rstrip(" "))
+        rest = rest[cut:].lstrip(" ")
+    pieces.append(rest)
+    middle = ParagraphStyle(f"{style.name}+cont", parent=style, spaceBefore=0, spaceAfter=0)
+    first = ParagraphStyle(f"{style.name}+first", parent=style, spaceAfter=0)
+    last = ParagraphStyle(f"{style.name}+last", parent=style, spaceBefore=0)
+    return [Paragraph(escape_html(piece), first if i == 0 else last if i == len(pieces) - 1 else middle)
+            for i, piece in enumerate(pieces)]
+
+
 def build_finding_section(
     *,
     index: int,
@@ -2538,7 +2731,7 @@ def build_finding_section(
     if description:
         blocks.append(Spacer(1, 6))
         blocks.append(Paragraph("DESCRIPTION", styles["section_kicker"]))
-        blocks.append(Paragraph(escape_html(description), styles["body"]))
+        blocks.extend(text_paragraphs(description, styles["body"]))
 
     if evidence:
         blocks.append(Spacer(1, 4))
@@ -2571,7 +2764,7 @@ def build_finding_section(
     if recommended_fix:
         blocks.append(Spacer(1, 6))
         blocks.append(Paragraph("REMEDIATION", styles["section_kicker"]))
-        blocks.append(Paragraph(escape_html(recommended_fix), styles["body"]))
+        blocks.extend(text_paragraphs(recommended_fix, styles["body"]))
 
     if standards_rows:
         blocks.append(Spacer(1, 6))
@@ -2607,7 +2800,8 @@ def build_finding_section(
 
     inner = padded_block(blocks, pad=12, width=CONTENT_WIDTH - 18)
     card = card_shell(inner, severity=severity)
-    if card.wrap(CONTENT_WIDTH, _TALL)[1] > BLOCK_MAX_HEIGHT:
+    # a card that surely fits is not wrapped once more only to measure it (review 6131653658 m3)
+    if not fits_within(card, CONTENT_WIDTH, BLOCK_MAX_HEIGHT) and card.wrap(CONTENT_WIDTH, _TALL)[1] > BLOCK_MAX_HEIGHT:
         # a card is one table cell and cannot split: a finding with a very long description, fix or list would make
         # it taller than a page (LayoutError). Its blocks are laid out on their own instead, each of which splits
         # (paragraphs by line, tables by row), under a severity rule so the finding still reads as one.

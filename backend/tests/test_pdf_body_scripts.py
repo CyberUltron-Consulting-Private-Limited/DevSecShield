@@ -1,0 +1,346 @@
+"""Indian and CJK scripts in the body of every PDF report: finding cards, catalog rows, key/value cells.
+
+Scan data is not limited to Windows-1252: a finding title, a description, a file path or a fix can carry Hindi,
+Marathi, Tamil, Bengali or Chinese/Japanese text (an Indian bank's code comments, resource names, translated
+advisories). Before this, only the masthead title and "Prepared for" were drawn with the vendored Noto fonts
+(``report_fonts.unicode_paragraph``); every other Paragraph used Helvetica/Courier (WinAnsi), so that text printed as
+empty boxes (ReportLab's ZapfDingbats ``■``, which also copies as ``■``; the severity legend's squares are real ``■``
+characters, so the tests assert the typed text itself). ``report_fonts.localize_paragraph`` now gives
+each run of characters the report font cannot draw the Noto face of its script, shaped with HarfBuzz, in every
+Paragraph a report builds; Windows-1252 text keeps Helvetica, unchanged byte for byte.
+
+Each case below extracts the PDF with pdftotext (poppler, as CI installs it; exact code point for code point, as in
+``test_report_fonts``) and asserts the typed text in the finding card (title, description, fix), the catalog row and
+a key/value cell. Visual check: ``pdftoppm`` renders of the same PDFs, looked at by hand (PR description).
+"""
+from __future__ import annotations
+
+import copy
+import importlib.util
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+_TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(_TESTS))
+sys.path.insert(0, str(_TESTS / "fixtures"))
+
+import test_pdf_export_smoke as smoke  # noqa: E402
+
+from backend.utilities.pdf.combined import generate_pdf_for_type, prepare_pdf_export_payload  # noqa: E402
+
+needs_shaping = pytest.mark.skipif(
+    shutil.which("pdftotext") is None or importlib.util.find_spec("uharfbuzz") is None,
+    reason="pdftotext (poppler-utils) or uharfbuzz not installed")
+
+HINDI = "भुगतान सेवा की कुंजी"  # conjunct-free but with matras, a reordered-looking ि is avoided here (see FIX)
+MARATHI = "प्रमाणपत्र बदला आणि क्षेत्र तपासा"  # conjuncts प्र, क्ष, त्र
+TAMIL = "கடவுச்சொல் சேமிப்பு"  # two-part vowel ொ, pre-base ே
+BENGALI = "নিরাপত্তা ত্রুটি"  # pre-base ি, conjunct ত্ত and ত্র
+CHINESE = "密钥泄露"
+JAPANESE = "パスワード管理"
+
+TITLE = f"Hardcoded key in {HINDI}"
+DESCRIPTION = f"The key leaks through {TAMIL} and {BENGALI} logs ({CHINESE}, {JAPANESE})."
+FIX = f"Rotate it: {MARATHI}"
+LOCATION = f"src/支付/{BENGALI.split()[0]}.py"
+SCRIPTS = (HINDI, MARATHI, TAMIL, BENGALI, CHINESE, JAPANESE)
+
+_WORKER_SHAPED = ("sbom_sca", "mcp", "llm", "cbom", "ai_bom")
+_TITLE_KEYS = ("title", "issue_text", "algorithm_name", "component_name")
+
+
+def _first_finding(value):
+    if isinstance(value, dict):
+        if "impact" in value and any(k in value for k in _TITLE_KEYS) and not value.get("inventory_only"):
+            return value
+        children = value.values()
+    elif isinstance(value, list):
+        children = value
+    else:
+        return None
+    for child in children:
+        found = _first_finding(child)
+        if found is not None:
+            return found
+    return None
+
+
+def payload(scan_type: str):
+    shape = smoke._worker_persist_payload if scan_type in _WORKER_SHAPED else smoke._typical_payload
+    data = copy.deepcopy(shape(scan_type))
+    finding = _first_finding(data)
+    assert finding is not None, scan_type
+    for key in _TITLE_KEYS:
+        if key in finding:
+            finding[key] = TITLE
+    finding["description"] = DESCRIPTION
+    finding["suggested_fix"] = FIX
+    for key in ("location", "url"):
+        if key in finding:
+            finding[key] = LOCATION if key == "location" else f"https://example.test/{CHINESE}"
+    return data
+
+
+def pdftotext(path: Path) -> str:
+    out = subprocess.run(["pdftotext", "-enc", "UTF-8", str(path), "-"], capture_output=True, check=True, timeout=120)
+    return " ".join(out.stdout.decode("utf-8").split())
+
+
+def build(tmp_path: Path, scan_type: str) -> tuple[Path, str]:
+    out = tmp_path / f"{scan_type}-scripts.pdf"
+    generate_pdf_for_type(scan_type, prepare_pdf_export_payload(scan_type, payload(scan_type)), str(out))
+    return out, pdftotext(out)
+
+
+@needs_shaping
+@pytest.mark.parametrize("scan_type", smoke._SCAN_TYPES)
+def test_non_latin_finding_text_prints_and_copies_as_typed(tmp_path, scan_type):
+    """dev and #521: every non-Latin character below printed as ■ (Helvetica cannot draw it)."""
+    _path, text = build(tmp_path, scan_type)
+    # the card: title (and the catalog row: the title is printed there too, so it appears at least twice)
+    assert text.count(TITLE) >= 2, (scan_type, text[:3000])
+    assert DESCRIPTION in text, scan_type
+    assert FIX in text, scan_type
+    for sample in SCRIPTS:
+        assert sample in text, (scan_type, sample)
+
+
+@needs_shaping
+@pytest.mark.parametrize("scan_type", ("sast", "iac", "cbom", "ai_bom"))
+def test_non_latin_location_prints_in_the_catalog_row_and_the_key_value_cell(tmp_path, scan_type):
+    _path, text = build(tmp_path, scan_type)
+    assert text.count(LOCATION) >= 2, (scan_type, text[:3000])  # catalog "Location" and the card's key/value row
+
+
+@needs_shaping
+def test_key_value_and_catalog_cells_directly(tmp_path):
+    """The shared helpers every builder uses: a key/value value, a key/value label and a catalog row."""
+    from reportlab.platypus import SimpleDocTemplate
+
+    from backend.utilities.pdf.report_branding import append_findings_catalog, get_report_styles, key_value_table
+
+    styles = get_report_styles()
+    story: list = [key_value_table([(f"Owner {CHINESE}", f"{TAMIL} team"), ("Branch", f"{HINDI} / main")],
+                                   styles=styles)]
+    append_findings_catalog(story, catalog_rows=[["1", "High", f"{BENGALI} weak cipher", f"lib/{JAPANESE}.c"]],
+                            styles=styles)
+    out = tmp_path / "cells.pdf"
+    SimpleDocTemplate(str(out)).build(story)
+    text = pdftotext(out)
+    for expected in (f"Owner {CHINESE}", f"{TAMIL} team", f"{HINDI} / main", f"{BENGALI} weak cipher",
+                     f"lib/{JAPANESE}.c"):
+        assert expected in text, (expected, text)
+    assert "■" not in text  # nothing else on this page draws a box
+
+
+def test_latin_paragraphs_are_left_exactly_as_they_were():
+    """Windows-1252 text keeps the report's own fonts and ReportLab's own code path (no shaping)."""
+    from reportlab.platypus import Paragraph
+
+    from backend.utilities.pdf.report_branding import get_report_styles
+
+    style = get_report_styles()["body"]
+    para = Paragraph("Société Générale – “Zürich” € <b>bold</b> &amp; x", style)
+    assert para.style is style
+    assert {f.fontName for f in para.frags} <= {"Helvetica", "Helvetica-Bold"}
+
+
+@needs_shaping
+def test_a_long_cjk_run_with_no_spaces_wraps_inside_its_cell(tmp_path):
+    """CJK has no spaces: a long run still wraps by character inside the column, nothing lost."""
+    from reportlab.platypus import Paragraph, SimpleDocTemplate
+
+    from backend.utilities.pdf.report_branding import get_report_styles
+
+    text = (CHINESE + "数据库连接字符串") * 60
+    para = Paragraph(text, get_report_styles()["body"])
+    _width, height = para.wrap(300, 10_000)
+    assert height > 100  # many lines, not one line running off the page
+    out = tmp_path / "cjk.pdf"
+    SimpleDocTemplate(str(out)).build([Paragraph(text, get_report_styles()["body"])])
+    assert "".join(pdftotext(out).split()) == text
+
+
+def _forms(script: str) -> list[str]:
+    """Every consonant with every dependent vowel sign, and the virama conjuncts of the first twelve consonants with
+    every consonant, of an Indian script's block (NFC, as text is stored)."""
+    import unicodedata
+
+    from backend.utilities.pdf import report_fonts as RF
+
+    low, high = RF.BODY_SCRIPTS[script][0][0]
+    chars = [chr(c) for c in range(low, high + 1) if unicodedata.category(chr(c)) != "Cn"]
+    consonants = [c for c in chars if unicodedata.category(c) == "Lo" and "LETTER" in unicodedata.name(c, "")
+                  and "VOWEL" not in unicodedata.name(c, "")]
+    signs = [c for c in chars if unicodedata.category(c) in ("Mn", "Mc") and "VOWEL SIGN" in unicodedata.name(c, "")]
+    virama = [c for c in chars if "VIRAMA" in unicodedata.name(c, "") or "PULLI" in unicodedata.name(c, "")]
+    words = [k + s for k in consonants for s in signs]
+    words += [a + virama[0] + b for a in consonants[:12] for b in consonants] if virama else []
+    return [unicodedata.normalize("NFC", w) for w in words]
+
+
+@needs_shaping
+@pytest.mark.parametrize("script", ["devanagari", "bengali", "gurmukhi", "gujarati", "oriya", "tamil", "telugu",
+                                    "kannada", "malayalam"])
+def test_every_vowel_sign_and_conjunct_of_each_indian_script_copies_as_typed(tmp_path, script):
+    """Shaped clusters whose glyphs are drawn in another order than typed (a pre-base vowel sign, a two-part vowel,
+    a reph) extract exactly as typed in poppler, in a body paragraph of the report's Helvetica style."""
+    from reportlab.platypus import Paragraph, SimpleDocTemplate
+
+    from backend.utilities.pdf.report_branding import get_report_styles
+
+    words = _forms(script)
+    assert len(words) > 500
+    out = tmp_path / f"{script}.pdf"
+    style = get_report_styles()["body"]
+    SimpleDocTemplate(str(out)).build([Paragraph(" ".join(words[i:i + 8]), style) for i in range(0, len(words), 8)])
+    got = set(pdftotext(out).split())
+    assert [w for w in words if w not in got] == []
+
+
+def test_continuation_rows_say_what_they_continue():
+    """Review 6131653658 n2/n3: a catalog row split over rows repeats the finding's name with "(cont.)"; a key/value
+    row repeats its label with "(continued)"; a narrow "#" column stays blank."""
+    from reportlab.platypus import Paragraph
+
+    from backend.utilities.pdf.report_branding import bound_row_heights, get_report_styles, key_value_table
+
+    styles = get_report_styles()
+    widths = [0.35 * 72, 0.85 * 72, 3.55 * 72, 2.25 * 72]
+    row = ["1", "", Paragraph("Weak cipher suite", styles["table_cell"]),
+           Paragraph("/srv/" * 400, styles["mono_cell"])]
+    rows = bound_row_heights([row], widths, h_pad=8, v_pad=7, continued_suffix="(cont.)")
+    assert len(rows) > 1
+    for cont in rows[1:]:
+        assert cont[0] == "" and isinstance(cont[2], Paragraph)
+        assert cont[2].text == "Weak cipher suite (cont.)"
+
+    table = key_value_table([("Sources", ", ".join(f"edge-{i}.bank.example" for i in range(300)))], styles=styles)
+    labels = [r[0].text for r in table._cellvalues]
+    assert labels[0] == "Sources" and len(labels) > 1
+    assert set(labels[1:]) == {"Sources (continued)"}
+
+
+_LONG_WORDS = {
+    "devanagari": "src/" + "प्रमाणपत्र/" * 8 + "x.py",
+    "tamil": "/srv/" + "கடவுச்சொல்/" * 8,
+    "bengali": "data/" + "নিরাপত্তা_ত্রুটি/" * 6 + "log.txt",
+    "devanagari-only": "प्रमाणपत्र" * 12,
+    "mixed": "ENDT1" + "प्रमाणपत्र" * 3 + "密钥泄露" * 6 + "W" * 40,
+}
+
+
+def _private_use(text: str) -> list[str]:
+    return [f"U+{ord(ch):04X}" for ch in text if 0xE000 <= ord(ch) <= 0xF8FF or ord(ch) >= 0xF0000]
+
+
+@needs_shaping
+@pytest.mark.parametrize("style", ["mono_cell", "table_cell", "body"])
+@pytest.mark.parametrize("case", list(_LONG_WORDS))
+def test_a_shaped_word_wider_than_its_column_wraps_and_copies_as_typed(tmp_path, case, style):
+    """Review 6136318080 M1: ReportLab cut a shaped word (a long path with Hindi or Tamil folder names) glyph code by
+    glyph code, so it printed boxes and copied as private-use codes ("src/माणप/माणप..."). It is now cut between
+    syllables and each piece shaped on its own."""
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Table
+
+    from backend.utilities.pdf.report_branding import get_report_styles
+
+    text = _LONG_WORDS[case]
+    out = tmp_path / f"{case}-{style}.pdf"
+    para = Paragraph(text, get_report_styles()[style])
+    # wrapped at two widths first (a table measures, then draws; a split cell is wrapped again elsewhere)
+    para.wrap(90, 1e6)
+    SimpleDocTemplate(str(out)).build([Table([[para]], colWidths=[150])])
+    got = "".join(pdftotext(out).split())
+    assert got == text, got
+    assert _private_use(got) == []
+    import pypdf
+
+    flat = "".join("".join(p.extract_text() or "" for p in pypdf.PdfReader(str(out)).pages).split())
+    assert _private_use(flat) == []
+
+
+@needs_shaping
+def test_a_long_non_latin_path_in_the_catalog_and_the_card(tmp_path):
+    """The real place M1 showed: the catalog's Location column and the card's "Where it was found" cell."""
+    data = payload("sast")
+    finding = _first_finding(data)
+    finding["location"] = _LONG_WORDS["devanagari"]
+    out = tmp_path / "sast-long-path.pdf"
+    generate_pdf_for_type("sast", prepare_pdf_export_payload("sast", data), str(out))
+    flat = "".join(pdftotext(out).split())
+    assert flat.count(_LONG_WORDS["devanagari"]) >= 2
+    assert _private_use(flat) == []
+
+
+DELIVERABLE_TEAM = "भारतीय स्टेट बैंक கடவுச்சொல் 银行"
+DELIVERABLE_FINDING = "RSA-1024 प्रमाणपत्र சேமிப்பு"
+DELIVERABLE_LOCATION = "src/भुगतान/கடவு.py"
+DELIVERABLE_SCAN = "भुगतान-सेवा கடவுச்சொல்"
+
+
+@pytest.fixture(scope="module")
+def indic_view():
+    import test_cbom_deliverable_board_report as board
+
+    rows = [board._row(DELIVERABLE_FINDING, impact="High", codes=["WEAK_ALGORITHM", "QUANTUM_VULNERABLE"],
+                       location=DELIVERABLE_LOCATION, quantum_vulnerable=True, quantum_safe=False, key_size="1024")]
+    return board.run_fold([board.synth(1, board.full_blob(rows, (), {}), title=DELIVERABLE_SCAN)],
+                          name=DELIVERABLE_TEAM)
+
+
+@needs_shaping
+@pytest.mark.parametrize("number, expected", [
+    (1, (DELIVERABLE_TEAM,)),
+    (2, (DELIVERABLE_TEAM, DELIVERABLE_SCAN)),
+    (12, (DELIVERABLE_TEAM,)),
+    (14, (DELIVERABLE_TEAM, DELIVERABLE_FINDING, DELIVERABLE_LOCATION)),
+])
+def test_cbom_deliverables_print_hindi_and_tamil_names(tmp_path, indic_view, number, expected):
+    """Review 6136318080 M2: the deliverables' sanitiser folded every non-Windows-1252 character to '?' before the
+    Paragraph existed ("State Bank ?????? ?? ??????????"). It now keeps what the report fonts draw."""
+    from backend.utilities.pdf.cbom_deliverables import DELIVERABLES
+
+    spec = next(s for s in DELIVERABLES.values() if s.number == number)
+    out = tmp_path / f"d{number}.pdf"
+    out.write_bytes(spec.build(indic_view))
+    text = pdftotext(out)
+    for value in expected:
+        assert value in text, (number, value)
+    assert "??" not in text  # no folded name left (the limits text has one quoted '?')
+    assert _private_use(text) == []
+    assert b"NotoSansDevanagari" in out.read_bytes() and b"NotoSansTamil" in out.read_bytes()
+
+
+def test_deliverable_sanitiser_keeps_drawable_scripts_and_still_folds_the_rest():
+    from backend.utilities.pdf.cbom_deliverable_common import pdf_plain, pdf_text
+
+    shaping = importlib.util.find_spec("uharfbuzz") is not None
+    assert pdf_text("key ≥ 2048 → ok ✓") == "key &gt;= 2048 -&gt; ok Yes"  # Latin folding unchanged
+    assert pdf_text("שלום \U0001f600") == "???? ?"  # no report font: still '?'
+    for text in ("भारतीय रिज़र्व बैंक।", "கடவுச்சொல்", "নিরাপত্তা", "密钥泄露。", "Łódź", "₹ 500"):
+        assert pdf_plain(text) == (text if shaping else pdf_plain(text, keep_scripts=False))
+    assert pdf_plain("भारतीय", keep_scripts=False) == "??????"  # canvas-drawn text (cert register) still folds
+
+
+def test_a_long_non_latin_description_is_set_as_consecutive_paragraphs_in_order():
+    """Review 6136318080 m3: a 15k-word mixed-script description took 19 s (ReportLab re-breaks the whole rest of a
+    paragraph at every page). Long non-Windows-1252 text is set in chunks; Latin text stays one paragraph."""
+    from backend.utilities.pdf.report_branding import LONG_TEXT_CHUNK, get_report_styles, text_paragraphs
+
+    style = get_report_styles()["body"]
+    latin = "word " * 3000
+    assert len(text_paragraphs(latin, style)) == 1
+    short = "भारतीय " * 100
+    assert len(text_paragraphs(short, style)) == 1
+    words = ["भारतीय", "密钥", "கடவுச்சொல்", "নিরাপত্তা", "key."]
+    text = " ".join(f"{words[i % 5]}{i}" for i in range(3000))
+    paras = text_paragraphs(text, style)
+    assert len(paras) > 5 and all(len("".join(f.text for f in p.frags)) <= LONG_TEXT_CHUNK for p in paras)
+    joined = " ".join(" ".join("".join(f.text for f in p.frags).split()) for p in paras)
+    assert joined == text  # nothing lost, nothing reordered
+    assert paras[0].style.spaceAfter == 0 and paras[1].style.spaceBefore == 0

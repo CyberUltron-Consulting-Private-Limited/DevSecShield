@@ -557,7 +557,7 @@ def _lines(
     bullet: bool = False,
 ) -> list[_Line]:
     """Sanitise, clamp and wrap ``text`` into drawable lines (a bulleted entry hangs its text)."""
-    plain = pdf_plain(text, limit=limit)
+    plain = pdf_plain(text, limit=limit, keep_scripts=False)  # drawn on the canvas in Helvetica (_TextBlock)
     indent = _BULLET_INDENT if bullet else 0.0
     wrapped = _wrap(plain, usable - indent, font, max_lines=max_lines)
     return [_Line(part, font, color, indent, bullet and i == 0) for i, part in enumerate(wrapped)]

@@ -1045,8 +1045,9 @@ METHOD_LIMITS = (
     "that scanned code references.",
     "Outside Python, Java and Go, algorithm detection relies on literal patterns and can miss "
     "indirect usage.",
-    "Names that contain characters outside the Latin alphabet are printed with '?' because "
-    "of the PDF font.",
+    "Names are printed in the Latin alphabet, Indian scripts (Devanagari, Bengali, Gujarati, Gurmukhi, Kannada, "
+    "Malayalam, Odia, Tamil, Telugu), Chinese and Japanese; characters of other scripts (for example Urdu, Korean "
+    "or emoji) are printed with '?' because of the PDF fonts.",
 )
 RACI_ACTIVITIES = (
     "Run and schedule CBOM scans",
