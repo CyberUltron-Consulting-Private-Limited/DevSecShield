@@ -17,6 +17,8 @@ from helpers.agent.session_auth import (
     CapturedSession,
     DastAuthError,
     _bounding_box_actionable,
+    _click_locator_resilient,
+    _click_xpath_resilient,
     _fill_otp_or_pin,
     _wait_for_otp_field,
     build_session_nuclei_template,
@@ -128,6 +130,29 @@ def _make_otp_server():
                 document.getElementById('enable-a11y').addEventListener('click', function () {
                   this.remove();
                   document.getElementById('a11y-form').style.display = 'block';
+                });
+                </script>
+                </body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html)
+                return
+
+            if path == "/flutter-verify-offbox":
+                # P0 staging QA: otp_form Verify is flt-semantics with off-box geometry;
+                # plain locator.click() times out 60s; JS el.click() (Session Import) works.
+                html = b"""<!doctype html><html><body>
+                <flt-semantics role="button" tabindex="0" id="verify"
+                  style="position:fixed;left:-1px;top:-1px;width:1px;height:1px;opacity:0.01;overflow:hidden">
+                  Verify
+                </flt-semantics>
+                <div id="status">idle</div>
+                <script>
+                window.__verifyClicks = 0;
+                document.getElementById('verify').addEventListener('click', function () {
+                  window.__verifyClicks += 1;
+                  document.getElementById('status').textContent = 'verified';
                 });
                 </script>
                 </body></html>"""
@@ -814,6 +839,77 @@ def test_bounding_box_actionable_rejects_flutter_offbox_geometry() -> None:
     assert _bounding_box_actionable({"x": 10, "y": 10, "width": 40, "height": 20}) is True
     assert _bounding_box_actionable({"x": -1, "y": -1, "width": 1, "height": 1}) is False
     assert _bounding_box_actionable(None) is False
+
+
+def test_otp_login_verify_uses_resilient_click_not_plain_locator_click() -> None:
+    """P0 lock: otp_form Verify/Get OTP/MPIN must not bare-call locator.click() (Chola flt-semantics)."""
+    import inspect
+
+    from helpers.agent import session_auth as sa
+
+    src = inspect.getsource(sa.login_with_otp_form)
+    assert "_click_xpath_resilient(" in src
+    assert src.count("_click_xpath_resilient(") >= 3  # send OTP + Verify + MPIN submit
+    # No leftover plain wait+click on the three CTA xpaths inside login_with_otp_form.
+    assert "submit_btn.click()" not in src
+    assert "send_btn.click()" not in src
+    assert "mpin_btn.click()" not in src
+
+
+def test_click_locator_resilient_falls_back_to_js_when_click_fails() -> None:
+    """Unit: invalid box → force fail → JS evaluate succeeds (Session Import parity)."""
+
+    class _Loc:
+        def __init__(self) -> None:
+            self.clicks: list[str] = []
+
+        def bounding_box(self) -> dict[str, float]:
+            return {"x": -1, "y": -1, "width": 1, "height": 1}
+
+        def click(self, *args: object, **kwargs: object) -> None:
+            self.clicks.append("click")
+            raise TimeoutError("Locator.click: timeout 60000ms")
+
+        def evaluate(self, script: str) -> None:
+            self.clicks.append("evaluate")
+            assert "el.click" in script
+
+    loc = _Loc()
+    assert _click_locator_resilient(loc, budget_ms=200) is True
+    # Skipped normal (bad box); force .click() fails → JS evaluate.
+    assert loc.clicks == ["click", "evaluate"]
+
+
+def test_click_xpath_resilient_js_clicks_offbox_verify(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Playwright: off-box flt-semantics Verify is clicked via resilient JS fallback."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    srv, port, _state, _cookie, _bearer = _make_otp_server()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.goto(f"{base}/flutter-verify-offbox", wait_until="domcontentloaded")
+                loc = page.locator("xpath=//*[@role='button' and contains(., 'Verify')]").first
+                box = loc.bounding_box()
+                assert box is not None
+                assert _bounding_box_actionable(box) is False
+                _click_xpath_resilient(
+                    page,
+                    "//*[@role='button' and contains(., 'Verify')]",
+                    timeout_ms=5_000,
+                )
+                assert page.evaluate("window.__verifyClicks") == 1
+                assert page.locator("#status").inner_text() == "verified"
+            finally:
+                browser.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_auth_login_cdn_hosts_cover_consent_and_gstatic() -> None:
