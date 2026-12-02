@@ -18,8 +18,10 @@ interface DastAuthFieldsProps {
   onChange: (next: DastAuthFormState) => void;
   /** "sidebar" matches the dark DAST options sidebar; "card" matches the light/dark Profiles card. */
   variant?: "sidebar" | "card";
-  /** True when editing an existing saved profile (blank secrets keep stored encrypted values). */
+  /** True when editing an existing saved profile with unchanged mode/source (blank secrets keep stored values). */
   isEditing?: boolean;
+  /** Allow interactive live SMS/email OTP (manual scans only; disabled on scheduled/CI profiles). */
+  allowInteractive?: boolean;
   /** Prefix for DOM ids so sidebar and profiles never collide. */
   idPrefix?: string;
 }
@@ -29,6 +31,7 @@ export function DastAuthFields({
   onChange,
   variant = "sidebar",
   isEditing = false,
+  allowInteractive = false,
   idPrefix = "dast-auth",
 }: DastAuthFieldsProps) {
   const isSidebar = variant === "sidebar";
@@ -342,6 +345,11 @@ export function DastAuthFields({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className={contentClass}>
+                {allowInteractive ? (
+                  <SelectItem value="interactive" className={itemClass}>
+                    Live SMS / Email OTP (prompt during scan)
+                  </SelectItem>
+                ) : null}
                 <SelectItem value="static" className={itemClass}>
                   Static test OTP (UAT / Staging)
                 </SelectItem>
@@ -351,7 +359,11 @@ export function DastAuthFields({
               </SelectContent>
             </Select>
           </div>
-          {value.otpSource === "static" ? (
+          {value.otpSource === "interactive" ? (
+            <p className={hintClass}>
+              When the scan starts, DevSecShield enters your mobile/email, clicks Send OTP, and prompts you right on the scan page to enter the live OTP.
+            </p>
+          ) : value.otpSource === "static" ? (
             <div className="space-y-1.5">
               <FieldLabel htmlFor={`${idPrefix}-otp-code`} infoId="dast.cfg.otp_code" labelClassName={labelClass} required={!isEditing}>
                 Static OTP code

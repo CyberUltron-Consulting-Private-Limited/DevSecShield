@@ -62,12 +62,30 @@ const t = (v: string | null | undefined): string => (v ?? "").trim();
 
 /** Mirror backend `_MAX_STORAGE_JSON_BYTES` (65_536). */
 const MAX_STORAGE_JSON_BYTES = 65_536;
+const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
+const FORBIDDEN_HEADERS = new Set(["host", "content-length", "transfer-encoding", "connection", "cookie"]);
 
-/** Mirror backend `validate_totp_secret` shape checks (length + Base32 alphabet) without decoding. */
+function hasCrlf(value: string | null | undefined): boolean {
+  return Boolean(value && /[\r\n]/.test(value));
+}
+
+/** Mirror backend `validate_totp_secret` shape checks (supports otpauth:// URIs and '=' padding). */
 function isLikelyBase32Secret(secret: string): boolean {
-  const cleaned = secret.replace(/[\s-]+/g, "").toUpperCase();
+  let raw = (secret ?? "").trim();
+  if (raw.toLowerCase().startsWith("otpauth://")) {
+    try {
+      const parsed = new URL(raw);
+      raw = parsed.searchParams.get("secret") ?? "";
+    } catch {
+      return false;
+    }
+  }
+  const cleaned = raw.replace(/[\s-]+/g, "").replace(/=+$/, "").toUpperCase();
   if (cleaned.length < 8) return false;
-  return /^[A-Z2-7]+$/.test(cleaned);
+  if (!/^[A-Z2-7]+$/.test(cleaned)) return false;
+  const rem = cleaned.length % 8;
+  // Valid unpadded Base32 lengths never have remainder 1, 3, or 6.
+  return rem !== 1 && rem !== 3 && rem !== 6;
 }
 
 /** Mirror backend `validate_storage_json` (object, primitive values, size). */
@@ -152,6 +170,19 @@ export function validateDastAuthForm(
   }
 
   if (form.authType === "session") {
+    if (hasCrlf(form.sessionCookie) || hasCrlf(form.authHeaderName) || hasCrlf(form.authHeaderValue)) {
+      return {
+        valid: false,
+        message: "Cookie and auth header fields must not contain newline characters.",
+      };
+    }
+    const hdrName = t(form.authHeaderName);
+    if (hdrName && (!HEADER_NAME_RE.test(hdrName) || FORBIDDEN_HEADERS.has(hdrName.toLowerCase()))) {
+      return {
+        valid: false,
+        message: `Invalid auth header name: "${hdrName}". Use letters, numbers, and hyphens only (not Host or Cookie).`,
+      };
+    }
     const hasSecret = Boolean(
       t(form.sessionCookie) ||
         t(form.authHeaderValue) ||
@@ -199,8 +230,10 @@ export function validateDastAuthForm(
       return { valid: false, message: "TOTP authenticator secret (Base32) is required." };
     }
     if (t(form.totpSecret) && !isLikelyBase32Secret(form.totpSecret)) {
-      return { valid: false, message: "TOTP secret must be valid Base32 (A–Z and 2–7, optional spaces/dashes)." };
+      return { valid: false, message: "TOTP secret must be valid Base32 (A–Z and 2–7, optional spaces/dashes/padding or otpauth:// URI)." };
     }
+  } else if (form.otpSource === "interactive") {
+    // Live SMS / Email OTP is entered interactively once the scan starts; no upfront OTP secret required.
   } else if (requireSecrets && !t(form.otpCode)) {
     return { valid: false, message: "Static test OTP code is required (e.g. 123456)." };
   }
@@ -240,8 +273,11 @@ export function buildDastAuthPayload(
     if (t(form.authHeaderValue)) {
       out.auth_header_name = t(form.authHeaderName) || "Authorization";
       out.auth_header_value = t(form.authHeaderValue);
-    } else if (t(form.authHeaderName) && form.authHeaderName.trim() !== "Authorization") {
-      out.auth_header_name = t(form.authHeaderName);
+    } else if (t(form.authHeaderName)) {
+      // Include auth_header_name even when reset back to "Authorization" during profile edits.
+      if (omitBlank || form.authHeaderName.trim() !== "Authorization") {
+        out.auth_header_name = t(form.authHeaderName);
+      }
     }
     if (t(form.localStorageJson)) out.local_storage_json = t(form.localStorageJson);
     if (t(form.sessionStorageJson)) out.session_storage_json = t(form.sessionStorageJson);
@@ -261,8 +297,8 @@ export function buildDastAuthPayload(
   if (t(form.xpathSendOtp)) out.xpath_of_send_otp_button = t(form.xpathSendOtp);
   if (form.otpSource === "totp") {
     if (!omitBlank || t(form.totpSecret)) out.totp_secret = t(form.totpSecret);
-  } else if (!omitBlank || t(form.otpCode)) {
-    out.otp_code = t(form.otpCode);
+  } else if (form.otpSource === "static") {
+    if (!omitBlank || t(form.otpCode)) out.otp_code = t(form.otpCode);
   }
   if (t(form.mpin)) out.mpin = t(form.mpin);
   if (t(form.xpathMpin)) out.xpath_of_mpin_field = t(form.xpathMpin);
@@ -276,6 +312,8 @@ export function authFormFromPublic(pub: DastProfileAuthPublic | null | undefined
   const a = pub ?? {};
   const authType: DastAuthType =
     a.auth_type === "session" || a.auth_type === "otp_form" ? a.auth_type : "password";
+  const otpSource: DastOtpSource =
+    a.otp_source === "totp" || a.otp_source === "interactive" ? a.otp_source : "static";
   return {
     ...EMPTY_DAST_AUTH_FORM,
     authType,
@@ -289,7 +327,7 @@ export function authFormFromPublic(pub: DastProfileAuthPublic | null | undefined
     loggedInIndicator: a.logged_in_indicator ?? "",
     xpathSendOtp: a.xpath_of_send_otp_button ?? "",
     xpathOtp: a.xpath_of_otp_field ?? "",
-    otpSource: a.otp_source === "totp" ? "totp" : "static",
+    otpSource,
     xpathMpin: a.xpath_of_mpin_field ?? "",
     xpathMpinSubmit: a.xpath_of_mpin_submit_button ?? "",
   };

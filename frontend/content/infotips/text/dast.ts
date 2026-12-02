@@ -109,9 +109,9 @@ const TEXT = {
     why: "If the session is expired or OTP login failed, the scan fails immediately and refunds credits instead of scanning the login page.",
     example: "https://portal.example.com/dashboard.",
   },
-  // src: RabbitMQ/dast_worker/helpers/agent/session_auth.py:349-387 — optional substring expected when signed in
+  // src: RabbitMQ/dast_worker/helpers/agent/session_auth.py:349-387 — required substring expected when signed in
   "dast.cfg.logged_in_indicator": {
-    what: "Optional text that appears only when signed in (checked case-insensitively on the Session check URL).",
+    what: "Required text that appears only when signed in (checked case-insensitively on the Session check URL).",
     why: "Catches sites that return HTTP 200 on a soft login wall so an unauthenticated scan is rejected up front.",
     example: "Logout or My Loans.",
   },
@@ -129,9 +129,21 @@ const TEXT = {
   },
   // src: backend/utilities/dast/schemas.py:23, RabbitMQ/dast_worker/helpers/agent/session_auth.py:248-252 — static test code or RFC 6238 TOTP secret
   "dast.cfg.otp_source": {
-    what: "Where the OTP comes from: a fixed test OTP on staging/UAT (such as 123456), or a Base32 TOTP secret for an authenticator app.",
-    why: "Lets scheduled and automated scans complete the OTP step without a human holding a phone.",
-    example: "Static test OTP for UAT; TOTP authenticator for RFC 6238 apps.",
+    what: "Where the OTP comes from: a live SMS/email code entered during a manual scan, a fixed UAT/staging test OTP (such as 123456), or a Base32 TOTP secret for an authenticator app.",
+    why: "Supports live SMS portals interactively during manual runs and unattended scans via TOTP or static test OTPs.",
+    example: "Live SMS OTP for interactive manual scans; Static test OTP or TOTP for scheduled profiles.",
+  },
+  // src: backend/routers/scans.py:1550 — live interactive OTP verification during manual DAST scan
+  "dast.live_otp.card": {
+    what: "Live OTP prompt shown while the scanner pauses right after triggering Send OTP on your target application.",
+    why: "Lets you enter a single-use SMS or email OTP once without storing credentials; the code is wiped immediately after use.",
+    example: "6-digit SMS code sent to your test phone number.",
+  },
+  // src: backend/utilities/dast/otp_challenge.py:55 — submitted OTP code validated and wiped atomically by worker
+  "dast.live_otp.code": {
+    what: "The one-time verification code just delivered to the configured test mobile number or email address.",
+    why: "Submitted directly to the active browser session so the DAST scanner can verify login and continue crawling.",
+    example: "818574.",
   },
   // src: backend/utilities/dast/auth_crypto.py:8-18, RabbitMQ/dast_worker/helpers/agent/session_auth.py:250-252 — write-only static test OTP
   "dast.cfg.otp_code": {

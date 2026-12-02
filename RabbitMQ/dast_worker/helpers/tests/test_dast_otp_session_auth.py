@@ -1345,18 +1345,18 @@ def test_flutter_semantics_otp_login_with_input_xpath(monkeypatch: pytest.Monkey
         srv.server_close()
 
 
-def test_estimate_credits_establishes_otp_session_like_run() -> None:
-    """Estimate must call establish_session for otp_form (parity with `_run`), not skip auth."""
+def test_estimate_credits_avoids_otp_burn_and_reraises_auth_ssrf() -> None:
+    """Estimate must verify session import, skip OTP burn for otp_form, and re-raise DastAuthError/DastSsrfError."""
     import inspect
 
     from helpers.agent import main as agent_main
 
     src = inspect.getsource(agent_main.DASTAgent.estimate_credits)
-    assert 'auth_type in ("session", "otp_form")' in src
+    assert 'auth_type == "otp_form"' in src
+    assert 'auth_type == "session"' in src
     assert "establish_session(" in src
     assert "discover_authenticated_urls(" in src
-    # Regression: session-only shortcut under-quoted OTP scans sharing input_digest with /start.
-    assert '== "session"' not in src.split("establish_session", 1)[0]
+    assert "except (DastAuthError, DastSsrfError):" in src
 
 
 def test_error_scrubbing_handles_long_secrets_and_suppresses_cause() -> None:
@@ -1370,20 +1370,32 @@ def test_error_scrubbing_handles_long_secrets_and_suppresses_cause() -> None:
     assert "[REDACTED]" in scrubbed
 
     class _FailingEgress:
-        def urlopen(self, _req, timeout=10):
-            raise RuntimeError(f"boom {long_jwt} and topsecret_ls_99")
+        called = False
 
+        def urlopen(self, _req, timeout=10):
+            self.called = True
+            raise RuntimeError(f"boom {long_jwt} and topsecret_ls_99 and bare_cookie_val_888")
+
+    egress = _FailingEgress()
     sess = CapturedSession(
         origin="https://app.example.com",
+        cookie_header="a=1; sid=bare_cookie_val_888",
         extra_headers={"Authorization": long_jwt},
         local_storage={"tok": "topsecret_ls_99"},
     )
-    auth = AuthRequirements(auth_type="session", auth_header_value=long_jwt)
+    # Include logged_in_indicator so verify_session actually invokes _FailingEgress.urlopen()!
+    auth = AuthRequirements(
+        auth_type="session",
+        auth_header_value=long_jwt,
+        logged_in_indicator="Welcome",
+    )
     with pytest.raises(DastAuthError) as exc_info:
-        verify_session(sess, auth, "https://app.example.com/dashboard", egress=_FailingEgress())  # type: ignore[arg-type]
+        verify_session(sess, auth, "https://app.example.com/dashboard", egress=egress)  # type: ignore[arg-type]
+    assert egress.called is True
     assert exc_info.value.__cause__ is None
     assert "aaaaaaa" not in str(exc_info.value)
     assert "topsecret_ls_99" not in str(exc_info.value)
+    assert "bare_cookie_val_888" not in str(exc_info.value)
 
 
 def test_captured_session_repr_and_nuclei_doc_scrubbing_and_yaml_fail_closed() -> None:
@@ -1466,5 +1478,270 @@ def test_egress_redirect_handler_strips_auth_headers_on_origin_or_scheme_change(
     assert "cookie" not in cross_hdrs
     assert "authorization" not in cross_hdrs
     assert "x-api-key" not in cross_hdrs
+
+
+def test_totp_accepts_otpauth_uri_and_base32_padding() -> None:
+    expected = generate_totp("JBSWY3DPEHPK3PXP", timestamp=1_700_000_000)
+    assert generate_totp("JBSWY3DPEHPK3PXP====", timestamp=1_700_000_000) == expected
+    assert generate_totp("jbsw-y3dp ehpk 3pxp==", timestamp=1_700_000_000) == expected
+    assert (
+        generate_totp(
+            "otpauth://totp/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Example",
+            timestamp=1_700_000_000,
+        )
+        == expected
+    )
+
+
+def test_is_login_redirect_handles_flutter_hash_routes() -> None:
+    from helpers.agent.session_auth import _is_login_redirect
+
+    assert _is_login_redirect(
+        "https://www.cholaone.com/",
+        "https://www.cholaone.com/#/login",
+        "https://www.cholaone.com/#/login",
+    ) is True
+    assert _is_login_redirect(
+        "https://www.cholaone.com/#/dashboard",
+        "https://www.cholaone.com/#/login",
+        "https://www.cholaone.com/#/login",
+    ) is True
+    assert _is_login_redirect(
+        "https://www.cholaone.com/#/dashboard",
+        "https://www.cholaone.com/#/dashboard",
+        "https://www.cholaone.com/#/login",
+    ) is False
+    assert _is_login_redirect(
+        "https://www.cholaone.com/",
+        "https://www.cholaone.com/#/home",
+        "https://www.cholaone.com/#/login",
+    ) is False
+
+
+def test_page_has_logged_in_indicator_works_without_playwright_accessibility_api() -> None:
+    from helpers.agent.session_auth import page_has_logged_in_indicator
+
+    class _NoCount:
+        def count(self) -> int:
+            return 0
+
+    class _FakePage158:
+        """Simulates Playwright 1.58 where page.accessibility attribute does not exist."""
+
+        def content(self) -> str:
+            return "<html><body><flt-glass-pane></flt-glass-pane></body></html>"
+
+        def inner_text(self, _sel: str) -> str:
+            return ""
+
+        def get_by_text(self, _needle: str, exact: bool = False) -> _NoCount:
+            return _NoCount()
+
+        def evaluate(self, _js: str) -> str:
+            return "Welcome back, Ansh\nPay EMI"
+
+    assert page_has_logged_in_indicator(_FakePage158(), "Welcome back") is True
+    assert page_has_logged_in_indicator(_FakePage158(), "Missing Banner") is False
+
+
+def test_egress_unpin_hosts_removes_only_extra_cdn_hosts() -> None:
+    from helpers.net.address_rule import OperatorAllowlist
+    from helpers.net.egress import AUTH_LOGIN_CDN_HOSTS, EgressRefused, ScanEgress
+
+    def _resolve(host: str) -> list[str]:
+        return ["93.184.216.34"] if host == "app.example.com" else ["93.184.216.35"]
+
+    egress = ScanEgress(["https://app.example.com/"], rules=OperatorAllowlist(()), resolve=_resolve)
+    added = egress.allow_hosts(AUTH_LOGIN_CDN_HOSTS)
+    assert "www.gstatic.com" in added
+    assert "fonts.googleapis.com" in added
+    assert egress.addresses_for("www.gstatic.com") == ("93.184.216.35",)
+
+    removed = egress.unpin_hosts(AUTH_LOGIN_CDN_HOSTS | {"app.example.com"})
+    assert "www.gstatic.com" in removed
+    assert "app.example.com" not in removed
+    # Target host stays pinned; CDN host is now refused!
+    assert egress.addresses_for("app.example.com") == ("93.184.216.34",)
+    with pytest.raises(EgressRefused):
+        egress.addresses_for("www.gstatic.com")
+
+
+def test_mpin_wait_does_not_include_otp_fallbacks() -> None:
+    from helpers.agent.session_auth import _otp_locator_candidates
+
+    class _DummyPage:
+        def __init__(self) -> None:
+            self.seen: list[str] = []
+
+        def locator(self, sel: str) -> str:
+            self.seen.append(sel)
+            return sel
+
+    p_otp = _DummyPage()
+    c_otp = _otp_locator_candidates(p_otp, "//input[@name='otp']", allow_otp_fallbacks=True)
+    assert len(c_otp) > 1
+
+    p_mpin = _DummyPage()
+    c_mpin = _otp_locator_candidates(p_mpin, "//input[@name='mpin']", allow_otp_fallbacks=False)
+    assert c_mpin == ["xpath=//input[@name='mpin']"]
+
+
+def test_materialize_session_template_injects_into_all_headless_blocks() -> None:
+    sess = CapturedSession(
+        origin="https://app.example.com",
+        cookie_header="sid=tok_multi_block_99",
+        extra_headers={"Authorization": "Bearer jwt_multi_99"},
+    )
+    raw = (
+        "id: multi\n"
+        "info:\n  name: multi\n  author: t\n  severity: high\n"
+        "headless:\n"
+        "  - steps:\n"
+        "      - action: navigate\n        args:\n          url: https://app.example.com/a\n"
+        "  - steps:\n"
+        "      - action: navigate\n        args:\n          url: https://app.example.com/b\n"
+    )
+    out = yaml.safe_load(materialize_session_template(raw, sess))
+    assert len(out["headless"]) == 2
+    for block in out["headless"]:
+        keys = [s["args"]["key"] for s in block["steps"] if s.get("action") == "setheader"]
+        assert "Cookie" in keys
+        assert "Authorization" in keys
+
+
+def test_native_crawler_filters_static_assets_and_keeps_start_url_fallback() -> None:
+    from helpers.crawler.native_crawler import _is_static_asset_url, crawl
+    from helpers.net.address_rule import OperatorAllowlist
+    from helpers.net.egress import ScanEgress
+
+    assert _is_static_asset_url("https://www.cholaone.com/favicon.png") is True
+    assert _is_static_asset_url("https://www.cholaone.com/flutter.js") is True
+    assert _is_static_asset_url("https://www.cholaone.com/manifest.json") is True
+    assert _is_static_asset_url("https://www.cholaone.com/dashboard") is False
+
+    class _FakeResp:
+        def __init__(self, ct: str, body: bytes) -> None:
+            self.headers = {"Content-Type": ct}
+            self._body = body
+
+        def read(self) -> bytes:
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class _FakeEgress(ScanEgress):
+        def __init__(self) -> None:
+            super().__init__(
+                ["https://spa.example.com/"],
+                rules=OperatorAllowlist(()),
+                resolve=lambda _h: ["93.184.216.34"],
+            )
+
+        def urlopen(self, req, timeout=15):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.endswith("/"):
+                return _FakeResp(
+                    "text/html",
+                    b'<link href="/favicon.png"><script src="/flutter.js"></script><a href="/about">a</a>',
+                )
+            if url.endswith("/about"):
+                return _FakeResp("text/html", b"<html>about</html>")
+            return _FakeResp("application/octet-stream", b"bin")
+
+    urls = crawl("https://spa.example.com/", max_urls=10, egress=_FakeEgress())
+    assert urls == ["https://spa.example.com/", "https://spa.example.com/about"]
+
+
+def test_otp_challenge_store_lifecycle_atomic_consume_and_redelivery_guard() -> None:
+    from helpers.agent.otp_challenge import OtpChallengeStore, mask_identifier
+
+    assert mask_identifier("7011554991") == "***4991"
+    assert mask_identifier("alice@example.com") == "a***@example.com"
+
+    class _InMemCollection:
+        def __init__(self) -> None:
+            self.docs: dict[str, dict] = {}
+
+        def create_index(self, *a, **kw) -> None:
+            pass
+
+        def insert_one(self, doc: dict) -> None:
+            self.docs[doc["_id"]] = dict(doc)
+
+        def find_one(self, query: dict, _proj=None):
+            for doc in self.docs.values():
+                if self._matches(doc, query):
+                    return dict(doc)
+            return None
+
+        def update_many(self, query: dict, update: dict) -> None:
+            for doc in self.docs.values():
+                if self._matches(doc, query):
+                    doc.update(update.get("$set", {}))
+
+        def update_one(self, query: dict, update: dict):
+            matched = 0
+            for doc in self.docs.values():
+                if self._matches(doc, query):
+                    doc.update(update.get("$set", {}))
+                    for k in update.get("$unset", {}):
+                        doc.pop(k, None)
+                    matched = 1
+                    break
+
+            class _Res:
+                matched_count = matched
+
+            return _Res()
+
+        def find_one_and_update(self, query: dict, update: dict, **_kw):
+            for doc in self.docs.values():
+                if self._matches(doc, query):
+                    before = dict(doc)
+                    doc.update(update.get("$set", {}))
+                    for k in update.get("$unset", {}):
+                        doc.pop(k, None)
+                    return before
+            return None
+
+        @staticmethod
+        def _matches(doc: dict, query: dict) -> bool:
+            for k, v in query.items():
+                if isinstance(v, dict) and "$in" in v:
+                    if doc.get(k) not in v["$in"]:
+                        return False
+                elif doc.get(k) != v:
+                    return False
+            return True
+
+    col = _InMemCollection()
+    store = OtpChallengeStore(collection=col)
+    assert store.has_existing_challenge(42, "task-1") is False
+
+    meta = store.create_challenge(42, 2, "task-1", "Enter OTP sent to ***4991", ttl_seconds=60)
+    cid = meta["challenge_id"]
+    assert store.has_existing_challenge(42, "task-1") is True
+
+    # Simulate backend POST /otp setting status=submitted + otp_value
+    col.docs[cid]["status"] = "submitted"
+    col.docs[cid]["otp_value"] = "654321"
+
+    got = store.wait_for_otp(cid, timeout_seconds=5, poll_interval=0.02)
+    assert got == "654321"
+    # Atomic consume MUST have wiped otp_value and marked consumed!
+    assert col.docs[cid]["status"] == "consumed"
+    assert "otp_value" not in col.docs[cid]
+
+    # Timeout marks expired atomically
+    meta2 = store.create_challenge(43, 2, "task-2", "Enter OTP", ttl_seconds=60)
+    cid2 = meta2["challenge_id"]
+    with pytest.raises(DastAuthError, match="timed out"):
+        store.wait_for_otp(cid2, timeout_seconds=0.05, poll_interval=0.02)
+    assert col.docs[cid2]["status"] == "expired"
+
 
 
