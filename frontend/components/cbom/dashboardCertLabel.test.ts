@@ -1,5 +1,5 @@
 /**
- * Staging QA stg3 Q4-14: the team CBOM dashboard's "Certificates" card read 161 while D8 read "155 unique certificates".
+ * Staging QA stg3 item 14 of lane four: the team CBOM dashboard's "Certificates" card read 161 while D8 read "155 unique certificates".
  * They count different things: the card counts certificate rows (one per scan or source that read a certificate, a
  * served chain's certificates included), D8 the unique current certificates (one per certificate, a certificate the
  * provider deleted left out). The card now says what it counts and its tip points to D8's number.

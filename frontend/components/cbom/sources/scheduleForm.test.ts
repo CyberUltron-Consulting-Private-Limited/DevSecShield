@@ -44,7 +44,7 @@ assert.equal(created.expected_version, undefined);
 assert.equal(created.weekday, 6);
 assert.equal(scheduleBody({ ...scheduleDraft(), frequency: "monthly", monthday: 28, name: "  Monthly  " }).name, "Monthly");
 
-// staging QA stg3 Q4-12: the form names the sources it scans. A new schedule starts with none selected and cannot be
+// staging QA stg3 item 12 of lane four: the form names the sources it scans. A new schedule starts with none selected and cannot be
 // saved until one is picked: never "every range of the team", public test ranges included, by default
 const fresh = scheduleDraft();
 assert.deepEqual(fresh.sourceIds, []);
@@ -77,7 +77,7 @@ assert.deepEqual(deleteScheduleText(saved), {
 const card = fs.readFileSync(path.join(__dirname, "SchedulesCard.tsx"), "utf8");
 assert.ok(card.includes("aria-label={`Edit ${s.name}`}"), "each schedule has an Edit button");
 assert.ok(card.includes("updateCbomSchedule(teamId, editing.id, scheduleBody(draft, editing, allSources))"), "Edit saves with PATCH");
-assert.ok(card.includes("disabled={save.isPending || !!problem}"), "no save until a source is picked (Q4-12)");
+assert.ok(card.includes("disabled={save.isPending || !!problem}"), "no save until a source is picked (item 12 of lane four)");
 assert.ok(card.includes("onClick={() => setDeleting(s)}"), "the delete button opens the confirmation");
 assert.equal((card.match(/remove\.mutate\(/g) ?? []).length, 1, "only the confirmation deletes");
 assert.ok(card.includes("onConfirm={() => deleting && remove.mutate(deleting)}"));

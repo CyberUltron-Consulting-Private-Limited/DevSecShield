@@ -18,7 +18,7 @@ export interface ScheduleDraft {
   groups: Record<string, boolean>;
   minCrit: string; // "any" | low | medium | high | critical
   soc: boolean;
-  /** Staging QA stg3 Q4-12: the sources the schedule scans. Starts empty and must be picked: a schedule never scans
+  /** Staging QA stg3 item 12 of lane four: the sources the schedule scans. Starts empty and must be picked: a schedule never scans
    * every source (every network range, public test ranges included) because nothing was chosen. */
   sourceIds: number[];
 }

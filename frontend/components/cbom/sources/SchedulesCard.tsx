@@ -59,7 +59,7 @@ function ScheduleForm({ teamId, timezone, editing, onDone }: {
   const set = <K extends keyof ScheduleDraft>(key: K, value: ScheduleDraft[K]) => setDraft((d) => ({ ...d, [key]: value }));
   const [error, setError] = useState<string | null>(null);
   const prefix = editing ? `sched-${editing.id}` : "sched";
-  // staging QA stg3 Q4-12: the sources the schedule scans are picked here (none by default)
+  // staging QA stg3 item 12 of lane four: the sources the schedule scans are picked here (none by default)
   const sourcesQuery = useQuery({
     queryKey: cbomSourcesKeys.sources(teamId),
     queryFn: () => listCbomSources(teamId),

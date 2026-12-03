@@ -1,5 +1,5 @@
 /**
- * Staging QA stg3 Q4-13: on Sources > Network TLS at 1366 px the Network appliances card sits in a half-width column and
+ * Staging QA stg3 item 13 of lane four: on Sources > Network TLS at 1366 px the Network appliances card sits in a half-width column and
  * its table was clipped (the Actions column cut to "Ac"). The table now has five columns (the vendor under the name),
  * the actions column stays pinned at the right edge of its scroll container, and buttons are named.
  * Run: npx --yes tsx components/cbom/sources/appliancesLayout.test.ts

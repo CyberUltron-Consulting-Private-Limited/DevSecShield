@@ -77,7 +77,7 @@ export default function AppliancesSection({ teamId, nodes, onNavigate }: { teamI
           <EmptyState title="No appliances yet" body="Add a Cisco, FortiGate, Palo Alto or F5 device to read its crypto configuration." />
         ) : (
           appliances.length > 0 && (
-            // staging QA stg3 Q4-13: the card is half the page at 1366 px; five columns (vendor under the name) and the
+            // staging QA stg3 item 13 of lane four: the card is half the page at 1366 px; five columns (vendor under the name) and the
             // actions pinned at the right edge, so nothing is clipped and a narrow card scrolls the middle columns
             <div className="overflow-x-auto" data-testid="appliances-scroll">
               <Table>
