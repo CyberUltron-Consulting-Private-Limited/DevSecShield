@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Any
 
-SOURCES_SHA256 = "c7571b4634dc304d72ea37f519d3076afb6f40bd672bfefa0787d975877201d8"
+SOURCES_SHA256 = "81c99f10254a3bfa567f4131afd78e6f8deba4767550bb86a51d03011de6f85e"
 
 # canonical name -> (family_label, primitive, standard, status, parameter_set,
 #                    nist_category, construction, quantum, key_size, components)
@@ -1563,6 +1563,7 @@ OIDS: Mapping[str, str] = MappingProxyType({
     "1.3.132.0.33": "P-224",
     "1.3.132.0.34": "P-384",
     "1.3.132.0.35": "P-521",
+    "1.3.132.1.12": "ECDH",
     "2.16.840.1.101.3.4.3.1": "dsa-with-SHA224",
     "2.16.840.1.101.3.4.3.2": "dsa-with-SHA256",
     "2.16.840.1.101.3.4.3.3": "dsa-with-SHA384",
@@ -2081,6 +2082,7 @@ ALIASES: Mapping[str, str] = MappingProxyType({
     "eccsisha256": "eccsi_sha256",
     "eccsiwithsha256": "eccsi-with-sha256",
     "ecdh": "ECDH",
+    "ecdhe": "ECDH",
     "ecdhpopstaticsha224hmacsha224": "ecdhPop-static-sha224-hmac-sha224",
     "ecdhpopstaticsha256hmacsha256": "ecdhPop-static-sha256-hmac-sha256",
     "ecdhpopstaticsha384hmacsha384": "ecdhPop-static-sha384-hmac-sha384",
@@ -2219,6 +2221,7 @@ ALIASES: Mapping[str, str] = MappingProxyType({
     "mceliece": "Classic McEliece",
     "md2withrsaencryption": "md2WithRSAEncryption",
     "md4withrsaencryption": "md4WithRSAEncryption",
+    "md5rsa": "md5WithRSAEncryption",
     "md5withrsaencryption": "md5WithRSAEncryption",
     "mldsa": "ML-DSA",
     "mldsa44": "ML-DSA-44",
@@ -2349,10 +2352,18 @@ ALIASES: Mapping[str, str] = MappingProxyType({
     "sect409r1": "sect409r1",
     "sect571k1": "sect571k1",
     "sect571r1": "sect571r1",
+    "sha1ecdsa": "ecdsa-with-SHA1",
+    "sha1rsa": "sha1WithRSAEncryption",
     "sha1withrsaencryption": "sha1WithRSAEncryption",
     "sha224withrsaencryption": "sha224WithRSAEncryption",
+    "sha256ecdsa": "ecdsa-with-SHA256",
+    "sha256rsa": "sha256WithRSAEncryption",
     "sha256withrsaencryption": "sha256WithRSAEncryption",
+    "sha384ecdsa": "ecdsa-with-SHA384",
+    "sha384rsa": "sha384WithRSAEncryption",
     "sha384withrsaencryption": "sha384WithRSAEncryption",
+    "sha512ecdsa": "ecdsa-with-SHA512",
+    "sha512rsa": "sha512WithRSAEncryption",
     "sha512withrsaencryption": "sha512WithRSAEncryption",
     "slhdsa": "SLH-DSA",
     "slhdsasha2128f": "SLH-DSA-SHA2-128f",

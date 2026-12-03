@@ -311,7 +311,7 @@ def test_strong_nginx_cipher_is_not_a_weak_suite(tmp_path) -> None:
 
 
 def test_mixed_nginx_cipher_list_names_only_the_weak_suites(tmp_path) -> None:
-    """Q4-01: a declared list with one strong ECDHE-GCM suite must not call that suite weak."""
+    """Q4-01: a strong ECDHE-GCM suite in a declared list is never called weak."""
     from aibom.cbom.normalize import normalize_crypto
     from aibom.cbom.pipeline import scan_crypto
 
