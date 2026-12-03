@@ -346,3 +346,31 @@ def test_r_hw_on_an_appliance_is_inferred_until_the_firmware_is_read():
     gw = AG.evaluate("node", "ike_endpoint", ["IKE_NO_PQ"], {}, {**NODE, "source_kind": "appliance"})
     assert (gw["fix_class"], gw["confidence"], _by_code(gw)["IKE_NO_PQ"]["rule"]) == \
         ("hardware-fixed", "inferred", "R-HW")
+
+
+def test_q4_09_private_ca_leaf_is_configurable_and_aws_sso_saml_rows_agree():
+    """Staging QA stg3 Q4-09: a leaf certificate issued by the team's own private CA (no public trust path and no AIA
+    issuer, or an ACM certificate issued by the team's AWS Private CA) fell to vendor-fixed (inferred); the AWS SSO
+    SAML provider's certificate read configurable (self-signed) while its signing-key row read vendor-fixed.  The
+    deciding facts are in the memo key (#528): two certificates that differ only in them never share a class."""
+    ctx = AG.node_context()
+    codes = ["QUANTUM_VULNERABLE"]
+    lab = {"subject": "CN=shop.lab", "issuer": "O=ZeroShield Lab,CN=ZS CBOM Lab Root CA", "self_signed": False,
+           "chain_issuer": "missing", "aia_ca_issuers": False}
+    assert AG.evaluate("node", "certificate", codes, lab, ctx, "10.232.0.45:443#chain[0]")["fix_class"] == "configurable"
+    # the same leaf with an AIA issuer (a public CA's leaf whose intermediate the server did not send) stays the CA's
+    public = {**lab, "issuer": "CN=R11,O=Let's Encrypt,C=US", "aia_ca_issuers": True}
+    assert AG.evaluate("node", "certificate", codes, public, ctx, "10.232.0.46:443#chain[0]")["fix_class"] == \
+        "vendor-fixed"
+    pca = {"subject": "CN=api.internal", "issuer": "CN=Corp Issuing CA", "aws_type": "PRIVATE"}
+    acm_arn = "arn:aws:acm:ap-south-1:111122223333:certificate/abc"
+    assert AG.evaluate("node", "certificate", codes, pca, ctx, acm_arn)["fix_class"] == "configurable"
+    amazon = {**pca, "aws_type": "AMAZON_ISSUED", "issuer": "Amazon"}
+    assert AG.evaluate("node", "certificate", codes, amazon, ctx, acm_arn)["fix_class"] == "vendor-fixed"
+    saml = "arn:aws:iam::935951870001:saml-provider/AWSSSO_6afdf9f36ce84_DO_NOT_DELETE"
+    cert = {"subject": "C=US,O=Amazon,OU=IDAS,CN=amazonaws.com", "issuer": "C=US,O=Amazon,OU=IDAS,CN=amazonaws.com",
+            "self_signed": True}
+    cert_class = AG.evaluate("node", "certificate", codes, cert, ctx, saml)["fix_class"]
+    key_class = AG.evaluate("node", "signing_key", codes, {}, ctx, saml)["fix_class"]
+    assert cert_class == key_class == "vendor-fixed"
+    assert AG._deciding("certificate", lab, "x#chain[0]") != AG._deciding("certificate", public, "x#chain[0]")
