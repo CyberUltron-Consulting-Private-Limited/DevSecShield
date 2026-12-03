@@ -1744,4 +1744,34 @@ def test_otp_challenge_store_lifecycle_atomic_consume_and_redelivery_guard() -> 
     assert col.docs[cid2]["status"] == "expired"
 
 
+def test_fill_username_resilient_passes_budget_ms_not_timeout_ms() -> None:
+    from helpers.agent.session_auth import _fill_username_resilient
+
+    events: list[str] = []
+
+    class _FakeLoc:
+        @property
+        def first(self):
+            return self
+
+        def wait_for(self, state: str = "visible", timeout: int = 1000) -> None:
+            events.append(f"wait:{state}")
+
+        def bounding_box(self) -> dict[str, float]:
+            return {"x": 10.0, "y": 10.0, "width": 120.0, "height": 32.0}
+
+        def click(self, timeout: int = 1000, force: bool = False) -> None:
+            events.append(f"click:{force}")
+
+        def fill(self, val: str) -> None:
+            events.append(f"fill:{val}")
+
+    class _FakePage:
+        def locator(self, _sel: str) -> _FakeLoc:
+            return _FakeLoc()
+
+    _fill_username_resilient(_FakePage(), "//input[@id='mobile']", "7011554991", timeout_ms=10_000)
+    assert events == ["wait:visible", "click:False", "fill:7011554991"]
+
+
 
