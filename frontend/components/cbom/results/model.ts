@@ -455,6 +455,20 @@ export function viewCounts(page: Pick<CbomRunAssetPage, "findings_total" | "all_
   };
 }
 
+/** The "All assets" toggle's count (staging QA round 3 R3-02): the run's assets, the number its header, list row and
+ * card show, with its coverage gaps and deleted sources' rows named beside it ("50 · +1 coverage gap"), never one
+ * number that differs from the header. An older server (no split) shows all_total. */
+export function allAssetsLabel(page: Pick<CbomRunAssetPage, "all_total" | "asset_total" | "coverage_total" | "deleted_total"> | null | undefined): string {
+  if (!page || typeof page.all_total !== "number") return "—";
+  if (typeof page.asset_total !== "number") return page.all_total.toLocaleString();
+  const parts = [page.asset_total.toLocaleString()];
+  const gaps = page.coverage_total ?? 0;
+  const gone = page.deleted_total ?? 0;
+  if (gaps > 0) parts.push(`+${gaps.toLocaleString()} coverage gap${gaps === 1 ? "" : "s"}`);
+  if (gone > 0) parts.push(`+${gone.toLocaleString()} from deleted source${gone === 1 ? "" : "s"}`);
+  return parts.join(" · ");
+}
+
 export function pageCount(page: Pick<CbomRunAssetPage, "total" | "page_size"> | null | undefined): number {
   if (!page) return 1;
   return Math.max(1, Math.ceil(page.total / (page.page_size || 50)));

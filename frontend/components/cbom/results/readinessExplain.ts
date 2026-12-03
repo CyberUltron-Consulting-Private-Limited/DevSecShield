@@ -223,6 +223,10 @@ const WAVE_FALLBACK: Record<string, string> = {
 export function waveLegend(byWave: Record<string, number> | null | undefined,
                            rules?: Record<string, string> | null, scope: "run" | "code" = "run"): WaveLegendRow[] {
   const what = scope === "code" ? "scan" : "run";
+  // staging QA round 3 R3-06: a run that counts no asset (only coverage gaps, or what a since-deleted source read)
+  // has every wave empty for that reason, not because "every asset needs some remediation"
+  const counted = byWave ? Object.values(byWave).reduce((sum, v) => sum + n(v), 0) : null;
+  const nothing = counted === 0 ? `This ${what} counts no asset, so every wave is empty.` : null;
   return ["1", "2", "3", "4", "none"].map((key) => {
     const count = n(byWave?.[key]);
     const rule = rules?.[key] ?? WAVE_FALLBACK[key];
@@ -234,9 +238,9 @@ export function waveLegend(byWave: Record<string, number> | null | undefined,
     return {
       key, count, rule,
       label: key === "none" ? "No action" : `Wave ${key}`,
-      empty: count > 0 ? "" : key === "none"
+      empty: count > 0 ? "" : nothing ?? (key === "none"
         ? `Every asset of this ${what} needs some remediation.`
-        : `No asset of this ${what} matches this rule (and none was moved here by hand), so the wave is empty.${codeWave1}`,
+        : `No asset of this ${what} matches this rule (and none was moved here by hand), so the wave is empty.${codeWave1}`),
     };
   });
 }
