@@ -373,7 +373,7 @@ def test_post_refuses_what_the_get_refuses_with_the_same_words(api, body, field)
 def test_post_words_match_the_get_words(api):
     http, ids = api
     for query, body in (("label=secret", {"label": "secret"}), ("prepared_for=" + "A" * 121, {"prepared_for": "A" * 121}),
-                        ("prepared_for=%E6%9D%B1", {"prepared_for": "東"}), ("sections=", {"sections": ""})):
+                        ("prepared_for=%ED%95%9C", {"prepared_for": "한"}), ("sections=", {"sections": ""})):
         assert export(http, ids, query=query).json() == post_export(http, ids, body).json(), query
 
 
@@ -614,7 +614,7 @@ def test_deliverable_post_takes_the_cover_options_as_json(deliverable_api):
     marathi = client.post(url, json={"prepared_for": "महाराष्ट्र राज्य सहकारी बँक"})
     assert marathi.status_code == 200 and b"NotoSansDevanagari" in marathi.content
     for body, field in (({"severities": "high"}, "severities"), ({"title": "T"}, "title"),
-                        ({"prepared_for": "東"}, "prepared_for"), ({"label": 3}, "label")):
+                        ({"prepared_for": "한"}, "prepared_for"), ({"label": 3}, "label")):
         r = client.post(url, json=body)
         assert r.status_code == 422 and r.json()["detail"].startswith(f"{field}: "), (body, r.text)
     assert client.post(DROUTE.pdf_url(DROUTE.TEAM_ONE, "no-such-slug"), json={}).status_code == 404

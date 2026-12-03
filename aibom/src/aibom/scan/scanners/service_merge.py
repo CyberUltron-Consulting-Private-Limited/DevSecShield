@@ -39,11 +39,30 @@ def _is_ollama_server(c: object) -> bool:
 
 
 def _endpoint_unknown(c: object) -> bool:
-    """A server whose endpoint the scan could not read at all. Not one whose
-    configurations disagree (``conflicting``): which server it is stays unknown, so it
-    is never merged into one of them."""
+    """A server the scan knows nothing about but that it is called: no endpoint, no
+    environment variable naming one, no default, no candidates. A server whose
+    configurations disagree (``conflicting``) or that an environment variable / a
+    default names is a server of its own, never merged."""
     props = getattr(c, "properties", None) or {}
-    return props.get("service:endpoint_basis") == "unknown"
+    return props.get("service:endpoint_basis") == "unknown" and not any(
+        props.get(k)
+        for k in (
+            "service:endpoint",
+            "service:endpoint_env",
+            "service:endpoint_default",
+            "service:endpoint_candidates",
+        )
+    )
+
+
+def _endpoint_known(c: object) -> bool:
+    """A server the repository runs (a compose container) or whose endpoint was read."""
+    props = getattr(c, "properties", None) or {}
+    if getattr(c, "kind", None) == "container":
+        return True
+    return bool(props.get("service:endpoint")) and props.get(
+        "service:endpoint_basis"
+    ) not in ("unknown", "conflicting")
 
 
 def _facts(c: object) -> int:
@@ -113,7 +132,7 @@ class ServiceMerge(Scanner):
             _merge(ctx, bedrock[0], bedrock[1:])
         servers = [c for c in ctx.components if _is_ollama_server(c)]
         unknown = [c for c in servers if _endpoint_unknown(c)]
-        known = [c for c in servers if not _endpoint_unknown(c)]
+        known = [c for c in servers if _endpoint_known(c)]
         if unknown and known:
             # the server the repository runs (its compose container), else the one
             # whose endpoint the scan read

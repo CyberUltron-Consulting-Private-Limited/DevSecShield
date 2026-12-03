@@ -72,8 +72,11 @@ def test_ollama_seen_twice_is_one_server_with_a_provider(tmp_path: Path) -> None
         "services:\n  app:\n    build: .\n  ollama:\n    image: ollama/ollama:latest\n"
     )
     (tmp_path / "store.py").write_text(
-        "import os\nimport ollama\nc = ollama.Client(host=os.environ['OLLAMA_HOST'])\n"
-        "c.embeddings(model='nomic-embed-text', prompt='x')\n"
+        "import ollama\n\n\nclass Store:\n"
+        "    def __init__(self, url):\n        self.url = url\n\n"
+        "    def embed(self, text):\n"
+        "        c = ollama.Client(host=self.url)\n"
+        "        return c.embeddings(model='nomic-embed-text', prompt=text)\n"
     )
     result = scan_repo(tmp_path, level=4)
     servers = [
@@ -87,6 +90,23 @@ def test_ollama_seen_twice_is_one_server_with_a_provider(tmp_path: Path) -> None
     assert "store.py" in (servers[0].properties or {}).get(
         "discovery:also_found_in", ""
     )
+
+
+def test_servers_with_their_own_evidence_are_never_merged(tmp_path: Path) -> None:
+    """An Ollama server an environment variable or a default names, or one whose
+    configurations conflict, is a server of its own (no guess which it is)."""
+    (tmp_path / "d.py").write_text(
+        "import ollama, os\n"
+        'c = ollama.Client(host=os.getenv("OLLAMA_URL", "http://10.0.0.9:11434"))\n'
+        'c.chat(model="phi3:mini", messages=[])\n'
+        'd = ollama.Client(host=os.environ["OLLAMA_HOST"])\n'
+        'd.chat(model="phi3:mini", messages=[])\n'
+    )
+    (tmp_path / ".env").write_text("OLLAMA_HOST=http://10.0.0.5:11434\n")
+    (tmp_path / ".env.prod").write_text("OLLAMA_HOST=https://ollama.example.com\n")
+    result = scan_repo(tmp_path, level=4)
+    servers = [c for c in result.components if c.kind == "endpoint"]
+    assert len(servers) == 2, [(c.bom_ref, c.name) for c in servers]
 
 
 def test_sarif_results_carry_file_and_line(tmp_path: Path) -> None:

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import io
+import json
 import secrets
 import string
 import sys
@@ -90,6 +91,19 @@ def test_a_secret_row_is_never_unlicensed(monkeypatch, keyed):
     assert unlicensed_reason("LicenseRef-not-applicable", model=False, service=False) is None
     card = Q3._card(monkeypatch, Q3._scan(1, keyed, "keyed", Q3.datetime.now(Q3.timezone.utc)))["card_data"]
     assert card["total_unlicensed_assets"] == 7  # the seven weight files; the credential is not one
+
+
+def test_a_stored_six_character_mask_is_cut_to_four(tmp_path, page, keyed):
+    from backend.utilities.dashboard.aibom_secret import remask
+
+    assert remask("Hardcoded openai_api_key detected in app.py (sk-FAK…(47 chars)); move it") == (
+        "Hardcoded openai_api_key detected in app.py (sk-F…(47 chars)); move it")
+    stored = copy.deepcopy(keyed)  # a scan stored before: its description kept 6 characters of the key
+    row = next(r for r in stored["results"] if r["component_kind"] == "secret")
+    row["description"] = "Hardcoded openai_api_key detected in conf.py (sk-pro…(64 chars)); move it to a secret manager."
+    assert "sk-pro" not in _pdf(tmp_path, stored) and "sk-p…(64 chars)" in _pdf(tmp_path, stored)
+    body, _base = page[3](stored)
+    assert "sk-pro" not in json.dumps(body["data"]) and "sk-pro" not in json.dumps(body["findings"])
 
 
 def test_licence_and_provider_words():

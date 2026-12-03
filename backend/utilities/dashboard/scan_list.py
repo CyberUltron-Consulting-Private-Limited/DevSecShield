@@ -1965,7 +1965,17 @@ def ai_bom_current_scans(scans: list[Scan]) -> list[Scan]:
     basis of the tile's risk posture). Models, unlicensed, readiness, remediation and every distribution count these
     only, so the tile equals the sum of the results cards of those scans (Rule P; QA stg3 Q3-03: the counts read every
     historical scan while the posture read the latest)."""
-    return risk_rollup.latest_successful("ai_bom", scans)
+    from backend.utilities.pdf.aibom_posture import scan_succeeded
+
+    latest: dict[tuple, Scan] = {}
+    for scan in scans:
+        # any case of "success" (review 6065595627 of #498, m5); the scans of this list are AI BOM scans
+        if not scan_succeeded(scan):
+            continue
+        key = risk_rollup.target_key("ai_bom", scan)
+        if key not in latest or risk_rollup._when(scan) > risk_rollup._when(latest[key]):
+            latest[key] = scan
+    return list(latest.values())
 
 
 def _ai_bom_team_posture(scans: list[Scan]) -> dict:

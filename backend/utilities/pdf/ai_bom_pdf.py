@@ -24,6 +24,7 @@ from backend.utilities.dashboard.aibom_provider import (
     provider_label,
     resolve_aibom_provider,
 )
+from backend.utilities.dashboard.aibom_secret import remask
 from backend.utilities.dashboard.rbi_posture import build_rbi_csf_rollup
 from backend.utilities.pdf.report_context import ReportContext, details_note, join_parts
 from backend.utilities.pdf import aibom_posture as AIBOM_POSTURE
@@ -326,7 +327,8 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
                         ("Where it was found", finding_location(v)),
                         *([("Candidates", cands)] if (cands := candidates_text(v)) else []),
                     ],
-                    description=str(v.get("description") or ""),
+                    # a stored mask keeps at most 4 characters of a key (QA stg3 Q3-07)
+                    description=remask(v.get("description")),
                     evidence=str(v.get("snippet") or ""),
                     recommended_fix=str(v.get("suggested_fix") or ""),
                     standards_rows=standards or None,
@@ -631,7 +633,9 @@ def append_aibom_regulatory_checks(story: List[Any], payload: Any, styles: Dict[
         f"{ready['needs_evidence']} need evidence and are not counted). The results page's Governance readiness "
         "card shows this number."), styles["muted"]))
     for key, label in shown:
-        rows = _framework_rows(compliance[key], styles, no_component=not _normalize_results(payload))
+        # a partial scan that found nothing was not fully read: its grade is withheld, never "not assessed"
+        rows = _framework_rows(compliance[key], styles,
+                               no_component=not _normalize_results(payload) and not _partial(payload))
         if not rows:
             continue
         story.append(Spacer(1, 0.12 * inch))
