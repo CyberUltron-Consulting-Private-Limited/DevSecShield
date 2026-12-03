@@ -61,7 +61,9 @@ RUBRIC = (
     ("Key exchange (30 %)", ("Strength of the negotiated key exchange in RSA-equivalent bits: < 512 = 20, < 1024 = 40, "
                             "< 2048 = 80, < 4096 = 90, >= 4096 = 100 (X25519 / P-256 count as 3072, P-384 / P-521 / "
                             "X448 as 7680, a finite-field DH group as its modulus size, a post-quantum hybrid group as "
-                            "100). Static RSA key exchange counts the certificate key. When the probe recorded no key "
+                            "100). Static RSA key exchange counts the certificate key. TLS 1.3, or a TLS 1.2 ECDHE "
+                            "suite, with no recorded group is ephemeral over a RFC 8446 / RFC 8422 group and scores the "
+                            "2048-bit floor (ffdhe2048, the weakest such group). When the probe recorded no other key "
                             "exchange it scores 80 (the < 2048 tier), the grade is capped at B and the endpoint says "
                             "'key exchange not recorded'.")),
     ("Cipher strength (40 %)", ("Average of the strongest and the weakest accepted suite: 0 bits (NULL) = 0, < 128 = 20, "
@@ -235,6 +237,21 @@ def _kx_bits(facts: Mapping[str, Any], static_rsa: bool, leaf_bits: int | None) 
         if kind in ("ecdh", "ecdhe"):
             return _CURVE_RSA_BITS[named] if named else (_ec_rsa_bits(size) if size else None)
     return None
+
+
+# The weakest group TLS 1.3 (RFC 8446 s4.2.7: secp256r1+, x25519, x448, ffdhe2048+) and TLS 1.2 ECDHE (RFC 8422 s5.1.1:
+# secp256r1+, x25519, x448) can use, in RSA-equivalent bits: ffdhe2048.
+EPHEMERAL_KX_FLOOR = 2048
+
+
+def _ephemeral_ec_floor(offered: Sequence[str], facts: Mapping[str, Any], upper: Sequence[str]) -> bool:
+    """Whether an unrecorded key exchange is still known to be ephemeral over a group of at least
+    ``EPHEMERAL_KX_FLOOR`` bits: TLS 1.3 offered or negotiated (its key exchange is always (EC)DHE over a RFC 8446
+    group), or a TLS 1.2 ECDHE suite accepted.  A finite-field DHE suite (its group may be 1024 bits) or a TLS 1.2
+    endpoint with only static RSA keeps the "not recorded" cap."""
+    if any(("DHE" in n and "ECDHE" not in n) or re.search(r"(^|[_-])EDH[_-]", n) for n in upper):
+        return False
+    return "TLSv1.3" in offered or facts.get("negotiated_version") == "TLSv1.3" or any("ECDHE" in n for n in upper)
 
 
 def kx_score(bits: int | None) -> int:
@@ -423,6 +440,8 @@ def grade_tls(facts: Mapping[str, Any], as_of: Any = None, chain: Sequence[Any] 
                             or (bool(negotiated_group) and not _is_sentinel_group(negotiated_group))))
     static_rsa = bool(weak.get("static_rsa")) or any(re.match(r"TLS_RSA_WITH", n) for n in names)
     kx = _kx_bits(facts, static_rsa and not has_fs, leaf_bits)
+    if kx is None and _ephemeral_ec_floor(offered, facts, upper):
+        kx = EPHEMERAL_KX_FLOOR  # staging QA stg3 Q4-06: TLS 1.3 / ECDHE without a recorded group is not "unrecorded"
     bits = [_suite_bits(n) for n in names]
     strong, weakest = max(bits), min(bits)
     cipher = sum((0 if b == 0 else 20 if b < 128 else 80 if b < 256 else 100) for b in (strong, weakest)) / 2

@@ -537,12 +537,32 @@ def test_key_exchange_tiers_and_an_unrecorded_key_exchange_is_capped_and_said():
     from backend.utilities.cbom_sources import network_estate as NE
 
     assert [NE.kx_score(b) for b in (384, 512, 1024, 2048, 4096, None)] == [20, 40, 80, 90, 100, 80]
-    grade = NE.grade_tls(_tls(["TLSv1.3"], {"TLSv1.3": ["TLS_AES_256_GCM_SHA384"]}, group=""), NOW.date())
-    assert grade.letter == "B" and "key exchange not recorded (scored as < 2048 bits)" in grade.caps
+    # a DHE suite with no recorded group: the finite-field group may be 1024 bits, so it stays capped and said
+    dhe = NE.grade_tls(_tls(["TLSv1.2"], {"TLSv1.2": ["TLS_DHE_RSA_WITH_AES_256_GCM_SHA384"]}, group=""), NOW.date())
+    assert dhe.letter == "B" and "key exchange not recorded (scored as < 2048 bits)" in dhe.caps
     weak_dh = _tls(["TLSv1.2"], {"TLSv1.2": ["TLS_DHE_RSA_WITH_AES_256_GCM_SHA384"]}, group="")
     weak_dh["server_temp_key"] = "DH, 768 bits"
     assert NE.grade_tls(weak_dh, NOW.date()).letter == "F"
     assert any("< 512 = 20" in rule and "not recorded" in rule for _part, rule in NE.RUBRIC)
+
+
+def test_q4_06_tls13_or_ecdhe_without_a_recorded_group_is_not_capped():
+    """Staging QA stg3 Q4-06: TLS 1.3 key exchange is always ephemeral (EC)DHE over a RFC 8446 group (the weakest,
+    ffdhe2048, is 2048 bits) and a TLS 1.2 ECDHE suite uses a RFC 8422 curve (P-256 or stronger), so an unrecorded
+    group scores the 2048-bit floor, is not capped at B and is forward secret."""
+    from backend.utilities.cbom_sources import network_estate as NE
+
+    only13 = NE.grade_tls(_tls(["TLSv1.3"], {"TLSv1.3": ["TLS_AES_256_GCM_SHA384"]}, group=""), NOW.date())
+    assert only13.letter in ("A", "A-", "A+") and not any("key exchange" in c for c in only13.caps), only13
+    negotiated = {"versions": {}, "negotiated_version": "TLSv1.3", "negotiated_cipher": "TLS_AES_128_GCM_SHA256",
+                  "leaf": {"key_alg": "RSA", "key_size": 2048}}
+    g = NE.grade_tls(negotiated, NOW.date())
+    assert g.letter in ("A", "A-", "A+") and not any("key exchange" in c for c in g.caps), g
+    ecdhe12 = NE.grade_tls(_tls(["TLSv1.2"], {"TLSv1.2": ["TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"]}, group=""),
+                           NOW.date())
+    assert not any("key exchange" in c or "forward secrecy" in c for c in ecdhe12.caps), ecdhe12
+    assert ecdhe12.letter in ("A", "A-"), ecdhe12
+    assert any("2048-bit floor" in rule for _part, rule in NE.RUBRIC)
 
 
 def test_d8_sections_are_pdf_bookmarks(d8_pdf):
