@@ -127,6 +127,17 @@ def is_model_asset(asset: dict[str, Any]) -> bool:
     return kind == "model" or ctype in {"local_model_file", "huggingface_model", "embedding_model", "self_hosted_model"}
 
 
+def aibom_model_key(asset: dict[str, Any], provider: str) -> tuple:
+    """One model row's identity, the one rule of the results card, the list row and the team tile: the engine's
+    ``bom_ref`` (each model component of the CycloneDX file, so a weight file is keyed by its repository path and two
+    same-named files in different folders are two models; QA stg3 Q3-04), else ``(provider, name)`` for a row stored
+    without one."""
+    ref = asset.get("bom_ref")
+    if ref:
+        return ("bom_ref", str(ref))
+    return (provider, asset.get("component_name") or asset.get("title") or "Unknown")
+
+
 def resolve_aibom_provider(asset: dict[str, Any]) -> str:
     """Return a concrete provider for a finding / scan_data row.
 

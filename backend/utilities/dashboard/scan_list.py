@@ -1715,6 +1715,7 @@ from backend.utilities.dashboard.aibom_license import (
     unlicensed_reason,
 )
 from backend.utilities.dashboard.aibom_provider import (
+    aibom_model_key,
     is_flagged_finding,
     is_model_asset,
     is_service_asset,
@@ -1959,6 +1960,14 @@ def _ai_bom_results(scan: Scan) -> list:
     return scan.scan_data.get("results", []) or []
 
 
+def ai_bom_current_scans(scans: list[Scan]) -> list[Scan]:
+    """The scans EVERY AI BOM tile figure reads: the latest successful scan of each target (``risk_rollup``'s rule, the
+    basis of the tile's risk posture). Models, unlicensed, readiness, remediation and every distribution count these
+    only, so the tile equals the sum of the results cards of those scans (Rule P; QA stg3 Q3-03: the counts read every
+    historical scan while the posture read the latest)."""
+    return risk_rollup.latest_successful("ai_bom", scans)
+
+
 def _ai_bom_team_posture(scans: list[Scan]) -> dict:
     """The AI BOM tile: the posture over the latest successful scan of each target, grade withheld when one of them is
     partial. A scan that found no AI component adds nothing to the counts; when every current scan is such a scan the
@@ -1972,7 +1981,7 @@ def _ai_bom_team_posture(scans: list[Scan]) -> dict:
         withhold_posture,
     )
 
-    current = risk_rollup.latest_successful("ai_bom", scans)
+    current = ai_bom_current_scans(scans)
     field = withhold_posture(risk_rollup.team_posture("ai_bom", scans), any(partial_ai_bom_scan(s) for s in current))
     if current and all(scan_has_nothing_to_judge(s) for s in current):
         return {**not_assessed(TEAM_NOTHING_TO_JUDGE_REASON), "risk_posture_scope": field.get("risk_posture_scope")}
@@ -2008,8 +2017,10 @@ def generate_ai_bom_dashboard_data(scans: list[Scan], profile: Any = None) -> di
     total_unlicensed_assets = 0
     unlicensed_reasons: dict[str, int] = defaultdict(int)
     team_readiness: dict[str, Any] = add_readiness(None, {})
+    # every figure below reads the latest successful scan of each target, as the posture does (QA stg3 Q3-03)
+    current = ai_bom_current_scans(scans)
 
-    for scan in scans:
+    for scan in current:
         if not scan_succeeded(scan):  # any case (review 6065595627 of #498, m5)
             continue
         if partial_ai_bom_scan(scan):
@@ -2043,13 +2054,12 @@ def generate_ai_bom_dashboard_data(scans: list[Scan], profile: Any = None) -> di
             # from 'source' (ModelProvider value, e.g. openai/anthropic).
             asset_name = asset.get("component_name") or asset.get("title") or "Unknown"
             if is_model_asset(asset):
-                # distinct model by (provider, asset_name); a model the code uses without naming it is distinct per
-                # scan: two repositories' "unidentified model (ChatOpenAI)" can run different defaults (#498 round 4)
+                # each scan's models as its results card counts them (aibom_model_key), summed over the current scans
+                # of the targets (Rule P: the tile is the sum of those cards; QA stg3 Q3-03 / Q3-04)
+                model_key = (scan.id, *aibom_model_key(asset, provider))
+                distinct_models.add(model_key)
                 if asset.get("model_identified") is False:
-                    distinct_models.add((scan.id, provider, asset_name))
-                    unidentified_models.add((scan.id, provider, asset_name))
-                else:
-                    distinct_models.add((provider, asset_name))
+                    unidentified_models.add(model_key)
             if component_type == "external_provider":
                 # distinct provider among external_provider findings
                 distinct_external_providers.add(provider)
@@ -2140,7 +2150,7 @@ def generate_ai_bom_dashboard_data(scans: list[Scan], profile: Any = None) -> di
     total_not_started = 0
     total_ignored = 0
     all_findings_count = 0
-    for scan in scans:
+    for scan in current:
         if not scan_succeeded(scan):  # any case (review 6065595627 of #498, m5)
             continue
         # the flagged rows only, as the results card counts them (QA3 N19)
