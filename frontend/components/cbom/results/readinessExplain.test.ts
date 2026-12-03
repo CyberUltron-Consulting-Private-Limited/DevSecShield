@@ -97,7 +97,7 @@ test("waves: one legend row per wave, the plan's counts, and why a wave is empty
 });
 
 test("waves: a run that counts no asset says so, never 'every asset needs some remediation' (stg3 R3-06)", () => {
-  for (const plan of [{}, { "1": 0, "2": 0, "3": 0, "4": 0, none: 0 }]) {
+  for (const plan of [{}, { "1": 0, "2": 0, "3": 0, "4": 0, none: 0 }] as Record<string, number>[]) {
     const rows = waveLegend(plan, undefined);
     assert.ok(rows.every((r) => r.empty === "No asset of this run is counted, so every wave is empty."), JSON.stringify(rows));
   }
