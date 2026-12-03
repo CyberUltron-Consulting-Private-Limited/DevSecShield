@@ -9,6 +9,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import inch
 from reportlab.platypus import CondPageBreak, KeepTogether, Paragraph, Spacer, Table, TableStyle
 
+from backend.utilities.compliance import bom_applicability
 from backend.utilities.dashboard.rbi_posture import build_rbi_csf_rollup
 
 
@@ -50,6 +51,18 @@ def _table(rows: list[list[Any]], widths: list[float], color: str) -> Table:
         )
     )
     return table
+
+
+def _framework_name(key: str) -> str:
+    """A readable framework name (``ntia_minimum_elements`` -> "NTIA Minimum Elements"), never the raw key."""
+    from backend.utilities.compliance import aibom_applicability
+    from backend.utilities.pdf.cbom_deliverable_text import framework_label
+
+    label = bom_applicability.LABELS.get(key) or aibom_applicability.LABELS.get(key)
+    if label:
+        return label
+    text = framework_label(key)
+    return text if text != key.replace("_", " ") else text.replace("_", " ").title()
 
 
 def _coverage(fw: dict[str, Any]) -> str:
@@ -144,7 +157,9 @@ def append_rbi_compliance_pdf_section(
             return  # the RBI pillar rollup only where RBI binds the team
     else:
         story.append(Spacer(1, 0.2 * inch))
-        heading = Paragraph("RBI FREE-AI Compliance (Advisory)", heading_style)
+        is_sbom = compliance is scan_payload.get("sbom_compliance")
+        # the table lists every framework of the report, not only RBI's: say so (staging QA r3 N-Q2-7)
+        heading = Paragraph("Regulatory and standards mapping (Advisory)", heading_style)
         lead = [Paragraph(_escape((rollup or {}).get("disclaimer")
                                   or "Advisory mapping only; does not satisfy regulatory obligations."), small_style)]
         # A framework none of whose requirements applies (every one out of scope: the healthcare FDA / HIPAA / GMLP
@@ -154,14 +169,29 @@ def append_rbi_compliance_pdf_section(
             for k, v in compliance.items()
             if k != "disclaimer" and isinstance(v, dict) and not _out_of_scope(v)
         ]
+        # an SBOM lists only the frameworks that bind the team, as its results page does
+        # (bom_applicability.page_view); the others are named below the table, never dropped silently
+        view = bom_applicability.pdf_view("sbom_sca", scan_payload, compliance) if is_sbom else None
+        not_applicable: list[str] = []
+        if view is not None:
+            binding = set(view["binding"])
+            not_applicable = [str(x["label"]) for x in view["not_applicable"]]
+            frameworks = [(k, v) for k, v in frameworks if k in binding]
+            lead.append(Paragraph(_escape(f"Frameworks shown for this team's regulatory profile "
+                                          f"({view['basis']})."), small_style))
         if frameworks:
-            rows = [["Framework", "Pass", "Fail", "Coverage"]]
+            rows = [["Framework", "Pass", "Fail", "Not BOM-evidenceable", "Coverage"]]
             for key, fw in frameworks:
-                rows.append([_escape(key), str(fw.get("pass", 0)), str(fw.get("fail", 0)), _coverage(fw)])
-            _keep_heading(story, heading, lead, _table(rows, [2.4 * 72, 0.8 * 72, 0.8 * 72, 1.0 * 72], "#1E3A5F"),
-                          len(rows))
+                passed = int(fw.get("pass") or 0) + int(fw.get("pass_with_evidence") or 0)
+                rows.append([_escape(_framework_name(key)), str(passed), str(fw.get("fail", 0)),
+                             str(fw.get("not_bom_evidenceable", 0)), _coverage(fw)])
+            _keep_heading(story, heading, lead,
+                          _table(rows, [2.6 * 72, 0.6 * 72, 0.6 * 72, 1.5 * 72, 0.9 * 72], "#1E3A5F"), len(rows))
         else:
             story.append(KeepTogether([heading, *lead]))
+        if not_applicable:
+            story.append(Paragraph(_escape("Not applicable to this team's regulatory profile, so not listed: "
+                                           + ", ".join(not_applicable) + "."), small_style))
 
     pillars = (rollup or {}).get("rbi_csf_rollup") if isinstance(rollup, dict) else None
     if isinstance(pillars, dict) and pillars:

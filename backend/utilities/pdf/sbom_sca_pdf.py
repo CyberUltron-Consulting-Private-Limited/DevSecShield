@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.units import inch
-from reportlab.platypus import Flowable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, TableStyle
+from reportlab.platypus import Flowable, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 
 from backend.utilities.dashboard.risk_scale import (
     POSTURE_KEY,
@@ -122,6 +122,12 @@ def _short_finding_title(item: Dict[str, Any]) -> str:
         return title
     dep = _package_label(item)
     pkg = dep.split("==")[0].split("@")[0] if dep else ""
+    first = next(iter(item.get("cves") or {}), "")
+    vid = str(item.get("vuln_id") or "").strip() or (first.strip() if isinstance(first, str) else "")
+    if pkg and vid and not item.get("inventory_only"):
+        # a package name with a slash (a GitHub Action, an npm scope) is no path: the advisory, then the package
+        # (staging QA round 3, m-Q2-14: "Inventory: pypa/gh-action-pypi-publish" titled a Critical advisory)
+        return f"{vid} in {pkg.split(' (')[0].strip()}"
     if pkg:
         return f"Inventory: {pkg}"
     cleaned = relative_scan_path(title)
@@ -171,7 +177,6 @@ def version_label(version: str, guessed_from: Any = None) -> str:
 # The height a package panel may fill: a panel is one flowable, so it must fit on a page whole (frame 672 pt, less
 # the panel's title bar and the table header).
 _PANEL_BUDGET_PT = 560.0
-_CELL_PADDING_PT = 12.0
 
 
 def _package_chunks(cells: List[List[Any]], widths: List[float]) -> List[tuple]:
@@ -181,8 +186,9 @@ def _package_chunks(cells: List[List[Any]], widths: List[float]) -> List[tuple]:
     out: List[tuple] = []
     start, height = 0, 0.0
     for i, row in enumerate(cells):
-        h = max(cell.wrap(w - _CELL_PADDING_PT, 10_000)[1] if isinstance(cell, Flowable) else 0.0
-                for cell, w in zip(row, widths)) + _CELL_PADDING_PT
+        # styled_data_table pads cells 8 pt left/right and 7 pt top/bottom: measured with those, not less
+        h = max(cell.wrap(w - 16.0, 10_000)[1] if isinstance(cell, Flowable) else 0.0
+                for cell, w in zip(row, widths)) + 14.0
         if i > start and (i - start >= _PACKAGE_ROWS_PER_PANEL or height + h > _PANEL_BUDGET_PT):
             out.append((start, cells[start:i]))
             start, height = i, 0.0
@@ -196,9 +202,11 @@ def _append_package_panels(
     story: List[Any], *, title: str, intro: str, headers: List[str], lines: List[List[str]], styles: Dict[str, Any]
 ) -> None:
     """One compact table, a line per package, split into panels that fit a page (as the findings catalog)."""
-    story.append(Paragraph(escape_html(title), styles["title"]))
-    story.append(Paragraph(escape_html(intro), styles["muted"]))
-    story.append(Spacer(1, 0.1 * inch))
+    # the section heading and its intro travel with the first panel, and every panel (title bar and rows) is kept
+    # whole, so neither "Packages with no known vulnerability" nor a "(cont.)" title bar is left alone at a page
+    # foot (staging QA round 3, N-Q2-8)
+    lead: List[Any] = [Paragraph(escape_html(title), styles["title"]), Paragraph(escape_html(intro), styles["muted"]),
+                       Spacer(1, 0.1 * inch)]
     widths = [2.9 * inch, 1.3 * inch, 0.9 * inch, 1.9 * inch]
     all_cells = [
         [Paragraph(escape_html(c or "—"), styles["mono_cell" if i < 2 else "table_cell"]) for i, c in enumerate(row)]
@@ -219,8 +227,11 @@ def _append_package_panels(
         heading = title if offset == 0 else f"{title} (cont.)"
         table = styled_data_table(headers, cells, styles=styles, col_widths=widths)
         table.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0, COLOR_WHITE)]))  # the panel draws the box
-        story.append(panel_wrap(heading, meta, table, styles=styles))
+        story.append(KeepTogether([*lead, panel_wrap(heading, meta, table, styles=styles)]))
+        lead = []
         story.append(Spacer(1, 0.08 * inch))
+    if lead:
+        story.extend(lead)
 
 
 def _bom_licences(bom: Optional[Dict[str, Any]]) -> Dict[tuple, str]:
@@ -670,9 +681,13 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
             detail_rows = [("Severity", impact), ("Where it was found", loc)]
             if dependency:
                 detail_rows.append(("Affected package", dependency))
-            if v.get("version_guessed_from"):
+            guessed = str(v.get("version_guessed_from") or "")
+            if guessed.startswith("ref "):
+                detail_rows.append(("Version", f"unverified: {guessed[4:]}; pin it to a commit SHA or a fixed "
+                                    "version and rescan. Not counted in the totals"))
+            elif guessed:
                 detail_rows.append(("Version", "unverified: guessed from the manifest range "
-                                    f"{v.get('version_guessed_from')} (its lower bound); not counted in the totals"))
+                                    f"{guessed} (its lower bound); not counted in the totals"))
             if purl:
                 detail_rows.append(("PURL", purl))
             if license_val:

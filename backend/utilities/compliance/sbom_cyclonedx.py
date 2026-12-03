@@ -100,6 +100,10 @@ def _syft_locations(comp: dict[str, Any]) -> list[str]:
     return out
 
 
+# registry / ecosystem labels: distributors, never a component's supplier
+_REGISTRY_NAMES = frozenset(v.lower() for v in _PURL_SUPPLIER.values()) | {"maven central", "pypi.org", "npmjs"}
+
+
 def _github_org(purl: str) -> str | None:
     body = _canonical_purl(purl)
     if not body.startswith("pkg:github/"):
@@ -325,15 +329,19 @@ def _hashes(comp: dict[str, Any], row: dict[str, Any] | None) -> list[dict[str, 
 
 
 def _supplier(comp: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Who supplies the component (NTIA "supplier name"): its publisher, the owner of a GitHub Action, an npm scope or
+    a Maven group. A registry (PyPI, npm, GitHub) distributes packages, it does not supply them: a package whose
+    supplier is not known gets none, never the registry's name (staging QA round 3, m-Q2-15)."""
     purl = str(comp.get("purl") or "")
-    if _github_org(purl):
-        return {"name": "GitHub"}
+    org = _github_org(purl)
+    if org:
+        return {"name": "GitHub" if org.lower() in {"actions", "github"} else org}
     existing = comp.get("supplier")
     if isinstance(existing, dict) and str(existing.get("name") or "").strip():
         name = str(existing["name"]).strip()
-        if name.lower() not in {"actions", "github"}:
+        if name.lower() not in {"actions", "github"} and name.lower() not in _REGISTRY_NAMES:
             return copy.deepcopy(existing)
-    if isinstance(existing, str) and existing.strip():
+    if isinstance(existing, str) and existing.strip() and existing.strip().lower() not in _REGISTRY_NAMES:
         return {"name": existing.strip()}
     pub = str(comp.get("publisher") or "").strip()
     if pub:
@@ -351,10 +359,12 @@ def _supplier(comp: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any
     key = ptype.lower()
     if key == "maven" and "/" in rest:
         return {"name": rest.rsplit("/", 1)[0]}
-    label = _PURL_SUPPLIER.get(key)
-    if label:
-        return {"name": label}
-    if rest:
+    if key in _PURL_SUPPLIER and "/" not in rest:
+        return None  # an unscoped registry package: the registry is not its supplier
+    parts = rest.split("/")
+    if key == "golang" and len(parts) >= 3 and "." in parts[0]:
+        return {"name": parts[1]}  # github.com/<owner>/<repo>: the owner, never the host
+    if rest and "/" in rest:
         ns = rest.split("/")[0].replace("%40", "@")
         if ns:
             return {"name": ns}

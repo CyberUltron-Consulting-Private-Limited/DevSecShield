@@ -174,7 +174,14 @@ def _bom_identifiers(comp: dict[str, Any]) -> tuple[str, str]:
     """(CPE, SWID tag id) of a component: with the purl, NTIA's "other unique
     identifiers" (a bom-ref is local to one document and is not one)."""
     swid = comp.get("swid") if isinstance(comp.get("swid"), dict) else {}
-    return str(comp.get("cpe") or "").strip(), str(swid.get("tagId") or "").strip()
+    tag = str(swid.get("tagId") or "").strip()
+    # OmniBOR / SWHID ids (CycloneDX 1.6) are unique identifiers too, as the element
+    # table counts them
+    for key in ("omniborId", "swhid"):
+        ids = comp.get(key)
+        if not tag and isinstance(ids, list) and ids:
+            tag = str(ids[0]).strip()
+    return str(comp.get("cpe") or "").strip(), tag
 
 
 def _meta_prop(meta: dict[str, Any], name: str) -> str:

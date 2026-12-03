@@ -2529,13 +2529,20 @@ def append_findings_catalog(
     # Chunk so a single catalog panel never exceeds one page height
     # (ReportLab LayoutError when a wrapped table is taller than the frame).
     # (rows per panel: callers with tall rows pass fewer, e.g. the Sources run PDF)
-    widths = col_widths or [0.35 * inch, 0.85 * inch, 3.55 * inch, 2.25 * inch]
+    # "#" fits four digits on one line ("1000"): at 0.35 in a three-digit number wrapped, every row grew taller than
+    # its estimate and a panel overflowed its page, leaving its title bar alone (staging QA round 3, N-Q2-8)
+    widths = col_widths or [0.5 * inch, 0.85 * inch, 3.4 * inch, 2.25 * inch]
     # rows of a long finding title or location are split into continuation rows first (no row taller than
     # MAX_ROW_HEIGHT), then a panel takes at most ``chunk_size`` findings and never more than BLOCK_MAX_HEIGHT
     # (with long rows, 18 of them made a one-cell panel thousands of points high)
     for row in normalized:
         if len(row) > 1 and not isinstance(row[1], Flowable):
             row[1] = severity_badge(str(row[1]), styles, width=0.72 * inch)
+        for i, cell in enumerate(row):
+            if not isinstance(cell, Flowable) and str(cell):
+                # measured as drawn: styled_data_table would make the text a Paragraph after the height budget
+                # was spent, so an unmeasured cell that wraps could push a panel past its page
+                row[i] = Paragraph(escape_html(str(cell)), styles["table_cell"])
     chunks: List[List[List[Any]]] = []  # rows per panel
     firsts: List[int] = []  # the number of the first finding each panel shows
     continued: List[bool] = []  # the panel starts with the rest of a finding the panel before began

@@ -138,7 +138,13 @@ def _description(vuln: dict[str, Any], match: dict[str, Any]) -> str:
     return text[:_DESC_LIMIT]
 
 
-def _suggested_fix(name: str, version: str, fix_state: str, fix_versions: list[str], guessed: bool) -> str:
+def _suggested_fix(
+    name: str, version: str, fix_state: str, fix_versions: list[str], guessed: bool, ref: bool = False
+) -> str:
+    if ref:
+        target = f" (fixed in {', '.join(fix_versions[:3])})" if fix_versions else ""
+        return (f"{name} is used at {version}, a branch or tag that moves: which release runs is not known, so the "
+                f"advisory is unverified{target}. Pin it to a commit SHA or a fixed version and rescan.")
     if fix_versions:
         target = ", ".join(fix_versions[:3])
         text = f"Upgrade {name} from {version} to {target} or later."
@@ -152,6 +158,31 @@ def _suggested_fix(name: str, version: str, fix_state: str, fix_versions: list[s
         text += (" The version was read from a version range in the manifest (its lower bound); confirm the version "
                  "you install, pin it, and rescan.")
     return text
+
+
+# A version that pins one release: dotted numbers (an optional ``v``, a pre-release or
+# build suffix), or a commit SHA. A branch (``release/v1``, ``main``) or a moving tag
+# alias (``v4``) of a GitHub Action names whatever its owner pushes there next, so a
+# match on it is unverified, never a confirmed finding (staging QA round 3, N-Q2-4).
+_EXACT_VERSION = re.compile(r"^v?\d+(?:\.\d+)+(?:[-+.~]?[0-9A-Za-z][0-9A-Za-z.+~-]*)?$")
+_COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$", re.I)
+_SINGLE_NUMBER = re.compile(r"^v?\d+$")
+
+
+def unpinned_ref(version: str, purl: str = "") -> bool:
+    """Whether ``version`` is a ref that does not pin one release: a branch or a tag
+    alias. A bare number is a release outside GitHub (an npm or PyPI "4"), but a
+    GitHub Action's ``v4`` is the moving major tag."""
+    v = (version or "").strip()
+    if not v or _EXACT_VERSION.match(v) or _COMMIT_SHA.match(v):
+        return False
+    if _SINGLE_NUMBER.match(v):
+        return purl.lower().startswith(("pkg:github/", "pkg:githubactions/"))
+    return True
+
+
+def unpinned_constraint(version: str) -> str:
+    return f"ref {version} (a branch or tag, not a fixed version or commit SHA)"
 
 
 def _component_key(name: str, version: str) -> str:
@@ -209,9 +240,14 @@ def finding_rows(
         fix_versions = [str(v) for v in _list(fix.get("versions")) if str(v).strip()]
         description = _description(vuln, match)
         constraint = guessed_versions.get(purl) or guessed_versions.get(_component_key(name, version))
+        ref = unpinned_ref(version, purl) and not constraint
         lic, lic_type = licenses.get(purl) or licenses.get(_component_key(name, version)) or ("LicenseRef-not-declared", "not_declared")
         ids_text = {i: (description or i)[:400] for i in [vid, *aliases]}
-        if constraint and version:
+        if ref:
+            title = f"{vid} in {name} @{version} - unverified version"
+            dependency = f"{name}=={version}"
+            constraint = unpinned_constraint(version)
+        elif constraint and version:
             # review 6032108510 m2: a version guessed from a range never reads as a pin, in the Findings table, the
             # Jira ticket and the PDF catalogue alike (the purl keeps the guessed version for matching)
             shown = f"≥ {version} (range {constraint})"
@@ -233,7 +269,7 @@ def finding_rows(
             "cves": ids_text,
             "owasp_top_10": dict(_OWASP_A06),
             "compliance_controls": {},
-            "suggested_fix": _suggested_fix(name, version, fix_state, fix_versions, bool(constraint)),
+            "suggested_fix": _suggested_fix(name, version, fix_state, fix_versions, bool(constraint), ref),
             "vuln_id": vid,
             "vuln_aliases": aliases,
             "cve_ids": cves,

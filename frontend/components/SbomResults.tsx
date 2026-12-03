@@ -1350,7 +1350,11 @@ function SbomResultsView({
                             <Badge
                               variant="outline"
                               className="ml-2 border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
-                              title={`Matched on the lower bound of the manifest range ${f.version_guessed_from}; not counted in the totals. Pin the dependency and rescan.`}
+                              title={
+                                f.version_guessed_from.startsWith("ref ")
+                                  ? `Uses ${f.version_guessed_from.slice(4)}; not counted in the totals. Pin it to a commit SHA or a fixed version and rescan.`
+                                  : `Matched on the lower bound of the manifest range ${f.version_guessed_from}; not counted in the totals. Pin the dependency and rescan.`
+                              }
                               data-testid="sbom-finding-unverified"
                             >
                               Unverified version
