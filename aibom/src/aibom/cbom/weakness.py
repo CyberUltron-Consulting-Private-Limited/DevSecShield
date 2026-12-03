@@ -789,6 +789,15 @@ def _suite_token_attacks(token: str, ptype: str) -> list[str]:
     return reasons
 
 
+def weak_by_name(token: str, protocol_type: str = "tls") -> list[str]:
+    """The attack/CVE reasons that make ONE named suite token weak; empty when it is acceptable.
+
+    Public per-suite form of the C13 classifier so a caller that lists suites
+    (the D7 weak-suite table) names only the weak ones, each with its own reason.
+    """
+    return _suite_token_attacks(token, protocol_type)
+
+
 def cipher_suite_findings(component: AIComponent) -> list[tuple[str, str, str]]:
     """Return a ``WEAK_CIPHER_SUITE`` finding if a protocol offers weak suites (C13).
 

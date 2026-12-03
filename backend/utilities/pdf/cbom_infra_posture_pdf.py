@@ -17,6 +17,7 @@ from reportlab.platypus import Flowable
 
 import datetime as _dt
 
+from backend.utilities.cbom_sources.network_estate import stored_weak_suites
 from backend.utilities.dashboard.cbom_team_rollup import PROBED_EVIDENCE, TeamCbomView
 from backend.utilities.pdf import cbom_posture_common as common
 from backend.utilities.pdf import cbom_posture_text as text
@@ -575,7 +576,7 @@ def _weak_summary(net: Mapping[str, Any]) -> str:
     """The weak suites an endpoint accepted, by class, worst first: the obsolete ones by family and name (3DES and RC4
     are always named before any "and N more"), the other classes by count (#493 review 6032906354 m2)."""
     by_class: dict[str, list[str]] = {}
-    for item in common.as_rows(net.get("weak_suites")):
+    for item in stored_weak_suites(net.get("weak_suites")):
         if not isinstance(item, Mapping) or not item.get("suite"):
             continue
         for reason in common.as_rows(item.get("reasons")) or ["weak"]:

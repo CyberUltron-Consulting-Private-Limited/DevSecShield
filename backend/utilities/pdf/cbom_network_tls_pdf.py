@@ -68,8 +68,7 @@ def _legacy(fact: dict[str, Any]) -> bool:
 
 
 def _weak(fact: dict[str, Any]) -> bool:
-    suites = common.net_of(fact).get("weak_suites")
-    return bool(common.as_rows(suites))
+    return bool(NE.stored_weak_suites(common.net_of(fact).get("weak_suites")))
 
 
 @dataclass(frozen=True)
@@ -298,7 +297,7 @@ def _endpoint_register(view: object, styles: Styles, width: float) -> list[Flowa
     rows = []
     for fact in _endpoints(view):
         net = common.net_of(fact)
-        weak_suites = common.as_rows(net.get("weak_suites"))
+        weak_suites = NE.stored_weak_suites(net.get("weak_suites"))
         rows.append(
             [
                 _mark(fact, common.endpoint_label(fact)),
@@ -385,8 +384,7 @@ def suite_label(name: Any) -> str:
 def _weak_suites(view: object, styles: Styles, width: float) -> list[Flowable]:
     rows = []
     for fact in _endpoints(view):
-        for suite in common.as_rows(common.net_of(fact).get("weak_suites")):
-            mapped = common.as_mapping(suite) or {"suite": suite}
+        for mapped in NE.stored_weak_suites(common.net_of(fact).get("weak_suites")):
             reasons = mapped.get("reasons") or []
             reason_text = "; ".join(str(item) for item in common.as_rows(reasons))
             rows.append([common.endpoint_label(fact), suite_label(mapped.get("suite")), reason_text])

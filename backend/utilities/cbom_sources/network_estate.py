@@ -272,6 +272,31 @@ def weak_by_name(names: Iterable[str]) -> dict[str, list[str]]:
     return out
 
 
+LEGACY_WEAK_REASON = "weak cipher suite"
+
+
+def stored_weak_suites(rows: Any) -> list[dict[str, Any]]:
+    """The weak-suite rows a stored ``net`` block lists, with the pre-Q4-01 generic reason re-tested per suite.
+
+    Code-scan facts stored before the per-suite fix carried ``"weak cipher suite"`` on EVERY suite of a declared list
+    (a strong ECDHE-GCM suite included).  Such a row is re-classified by name (``weak_by_name``): a strong suite is
+    dropped, a weak one gets its own reason.  Rows with a real reason pass through unchanged."""
+    out: list[dict[str, Any]] = []
+    for row in rows if isinstance(rows, (list, tuple)) else ():
+        if not isinstance(row, Mapping):
+            if row:
+                out.append({"suite": str(row), "reasons": []})
+            continue
+        reasons = [str(r) for r in row.get("reasons") or () if str(r)]
+        suite = str(row.get("suite") or "")
+        if reasons and set(reasons) == {LEGACY_WEAK_REASON} and suite:
+            reasons = list(weak_by_name([suite]))
+            if not reasons:
+                continue
+        out.append({**row, "reasons": reasons})
+    return out
+
+
 def _chain_facts(chain: Sequence[Any] | None) -> list[Mapping[str, Any]]:
     out = []
     for item in chain or ():

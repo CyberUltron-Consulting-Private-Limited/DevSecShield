@@ -185,3 +185,22 @@ def test_rollup_state_field_prints_counts_instead_of_not_assessed():
     assert "n/a" not in visible
     assert "imported:testssl_pretty" in visible
     assert "1 of 1 current sources assessed" in visible
+
+
+def test_legacy_generic_weak_reason_is_retested_per_suite():
+    """Q4-01: facts stored before the per-suite fix gave every declared suite "weak cipher suite"; D7 re-tests each
+    by name, keeps only the weak ones with their own reason and never lists the strong ECDHE-GCM suite."""
+    view = _with_posture()
+    view.posture["facts"][0]["net"]["weak_suites"] = [
+        {"suite": "TLS_RSA_WITH_RC4_128_SHA", "reasons": ["weak cipher suite"]},
+        {"suite": "TLS_RSA_WITH_3DES_EDE_CBC_SHA", "reasons": ["weak cipher suite"]},
+        {"suite": "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "reasons": ["weak cipher suite"]},
+    ]
+    visible = _visible(network.build_pdf(view))
+    tail = visible[visible.index("Weak cipher suites"):]
+    tail = tail[: tail.index("Certificates on endpoints")]
+    assert "TLS_RSA_WITH_RC4_128_SHA" in tail
+    assert "TLS_RSA_WITH_3DES_EDE_CBC_SHA" in tail
+    assert "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" not in tail
+    assert "weak cipher suite" not in tail
+    assert "RC4" in tail and "64-bit block" in tail
