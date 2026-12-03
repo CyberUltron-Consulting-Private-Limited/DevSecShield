@@ -49,7 +49,8 @@ def test_import_round_trips_the_scan(tmp_path: Path) -> None:
     lic = {r["bom_ref"]: r["license"] for r in scanned["results"]}
     assert {r["bom_ref"]: r["license"] for r in imported["results"]} == lic
     assert imported["ai_bom_spdx"]["@graph"] and imported["ai_bom_sarif"]["runs"]
-    props = {p["name"]: p["value"] for p in imported["ai_bom_json"]["metadata"]["properties"]}
+    meta = imported["ai_bom_json"]["metadata"]
+    props = {p["name"]: p["value"] for p in meta["properties"]}
     assert props[SOURCE_PROPERTY] == "uploaded CycloneDX AI BOM"
 
 

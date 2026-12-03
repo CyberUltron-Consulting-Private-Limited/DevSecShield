@@ -17,6 +17,7 @@ from aibom.scan.scanners import (  # noqa: F401
     net_env_scan,
     requirements,
     secret_scan,
+    service_merge,
     unnamed_models,
 )
 
@@ -36,4 +37,5 @@ __all__ = [
     "cloud_iac_scan",
     "live_cloud_scan",
     "secret_scan",
+    "service_merge",
 ]

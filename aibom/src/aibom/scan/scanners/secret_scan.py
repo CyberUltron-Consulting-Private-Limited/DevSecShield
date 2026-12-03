@@ -188,7 +188,12 @@ def _provider_value_ok(kind: str, body: str) -> bool:
 
 def _detect(text: str) -> list[tuple[str, str]]:
     """Return (kind, value) hits in one file's text (pre-dedup)."""
-    hits: list[tuple[str, str]] = []
+    return [(kind, value) for kind, value, _pos in _detect_at(text)]
+
+
+def _detect_at(text: str) -> list[tuple[str, str, int]]:
+    """(kind, value, offset) hits in one file's text (pre-dedup)."""
+    hits: list[tuple[str, str, int]] = []
     spans = _doc_spans(text)
     for kind, pat in _PROVIDER_PATTERNS:
         for m in pat.finditer(text):
@@ -198,7 +203,7 @@ def _detect(text: str) -> list[tuple[str, str]]:
                 continue
             if _in_docs(text, m.start(), spans) and _looks_like_example(body):
                 continue
-            hits.append((kind, value))
+            hits.append((kind, value, m.start()))
     for m in _GENERIC_ASSIGN.finditer(text):
         val = m.group("val")
         if _in_docs(text, m.start("val"), spans) and _looks_like_example(val):
@@ -209,7 +214,7 @@ def _detect(text: str) -> list[tuple[str, str]]:
             continue
         # generic rule needs real entropy so config strings ("Apache-2.0") don't trip it
         if _shannon_entropy(val) >= 3.0:
-            hits.append(("generic_credential", val))
+            hits.append(("generic_credential", val, m.start("val")))
     return hits
 
 
@@ -231,9 +236,10 @@ class SecretScanner(Scanner):
             if text is None:
                 continue
             rel = path.relative_to(ctx.root).as_posix()
-            for kind, value in _detect(text):
+            for kind, value, pos in _detect_at(text):
                 if value not in seen:
-                    seen[value] = {"kind": kind, "location": rel}
+                    line = text.count("\n", 0, pos) + 1
+                    seen[value] = {"kind": kind, "location": rel, "line": line}
 
         for value, info in sorted(seen.items()):
             # stable across processes (``hash()`` is salted per run)
@@ -246,6 +252,8 @@ class SecretScanner(Scanner):
                     "secret:kind": info["kind"],
                     "secret:masked": _mask(value),
                     "discovery:source": info["location"],
+                    # the SARIF result's region (QA stg3 Q3-13)
+                    "discovery:line": str(info["line"]),
                 },
             )
             ctx.add_component(comp)

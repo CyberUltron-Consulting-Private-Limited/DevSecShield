@@ -80,6 +80,8 @@ _KIND_TO_AI_TYPE = {
     "service": "external_provider",
     "cloud_service": "external_provider",
     "endpoint": "external_provider",
+    # a hardcoded key is a credential, never a provider (QA stg3 Q3-08)
+    "secret": "secret_credential",
 }
 
 # flag.code -> Impact (overrides the severity default below).

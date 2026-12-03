@@ -80,8 +80,14 @@ class BomValidationError(Exception):
 
 
 def _serial_number(result: ScanResult) -> str:
-    """Deterministic ``urn:uuid:`` from sorted component bom-refs (uuid5)."""
+    """Deterministic ``urn:uuid:`` from sorted component bom-refs (uuid5) and the scan
+    time the host stamps: two scans of the same inventory (two teams, two days) are
+    two BOMs with two serial numbers (QA stg3 Q3-14); a result with no scan time (the
+    committed goldens) keeps the pinned, content-only serial."""
     seed = "|".join(result.component_bom_refs())
+    stamped = getattr(result, "generated_at", None)
+    if stamped:
+        seed = f"{seed}@{stamped}"
     return f"urn:uuid:{uuid.uuid5(_SERIAL_NS, seed)}"
 
 
