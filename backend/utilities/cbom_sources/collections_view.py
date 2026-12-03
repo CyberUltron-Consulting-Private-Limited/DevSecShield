@@ -83,6 +83,9 @@ class Collection:
     # the source's collect-job history (``collection_history``): successful collections, the first one, and the latest
     # attempt whatever its status (D1's "Scans", "First scanned" and "Last attempt"; staging QA2 Q1-02)
     history: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
+    # whether the source is enabled now (staging QA stg3 Q4-04: a disabled source's old collection never shows an
+    # endpoint twice next to an enabled source's newer read of it)
+    source_enabled: bool = field(default=True, compare=False, repr=False)
 
     @property
     def label(self) -> str:
@@ -541,7 +544,8 @@ def load_sources_result(session: Any, team_id: int, now: _dt.datetime | None = N
             network_scope=network, machine_scope=machine,
             newer_attempt_job_id=int(newer.id) if newer is not None else None,
             newer_attempt_at=_aware(newer.finished_at or newer.created_at) if newer is not None else None,
-            history=history.get(ID.job_source_ref(job, source), {}))
+            history=history.get(ID.job_source_ref(job, source), {}),
+            source_enabled=bool(source.enabled) if source is not None else True)
         out.collections.append(collection)
         for asset in assets:
             # its identity in its own source; link_certificates gives certificates their cross-source asset key

@@ -826,9 +826,31 @@ def chain_index(certs: Sequence[Any]) -> dict[str, tuple[ChainCert, ...]]:
     return {endpoint: tuple(slots[i] for i in sorted(slots)) for endpoint, slots in found.items()}
 
 
+def superseded_by_enabled(rows: Sequence[Any]) -> list[Any]:
+    """``rows`` without a disabled source's read of a ``host:port`` that an enabled source read later (staging QA stg3
+    Q4-04: a 21-day-old "not graded" read of 10.232.0.45:443 by the disabled "Lab network" printed next to the
+    enabled source's newer 10.232.0.45:443/shop.lab).  The newest read from an enabled source wins; a disabled
+    source's read that nothing newer replaces stays."""
+    newest: dict[str, Any] = {}
+    for item in rows:
+        if getattr(item.collection, "source_enabled", True):
+            key = chain_key(item.row.get("location") if isinstance(item.row, Mapping) else "", item)
+            at = item.collection.observed_at
+            newest[key] = max(newest.get(key, at), at)
+    out = []
+    for item in rows:
+        key = chain_key(item.row.get("location") if isinstance(item.row, Mapping) else "", item)
+        if not getattr(item.collection, "source_enabled", True) and key in newest \
+                and newest[key] >= item.collection.observed_at:
+            continue
+        out.append(item)
+    return out
+
+
 def tls_endpoints(view: Any) -> tuple[list[TlsEndpoint], int]:
     """(unique TLS endpoints, rows left out because their source was deleted)."""
     rows, deleted = _rows(view, ("tls_endpoint",))
+    rows = superseded_by_enabled(rows)
     certs, _d = _rows(view, ("certificate",))
     certs.sort(key=lambda i: (i.collection.observed_at, i.collection.job_id), reverse=True)  # newest read wins
     chains = chain_index(certs)
@@ -836,8 +858,10 @@ def tls_endpoints(view: Any) -> tuple[list[TlsEndpoint], int]:
     for observed in dedupe(rows):
         facts = observed.facts
         service = str(facts.get("service") or facts.get("protocol_label") or "tls")
-        groups = [norm_group(g) for g in (facts.get("groups") or []) if g]
-        if facts.get("negotiated_group") and norm_group(facts["negotiated_group"]) not in groups:
+        # a tool's "<NULL>" / "none" is no group (Q4-04: D7 printed a literal <NULL>)
+        groups = [norm_group(g) for g in (facts.get("groups") or []) if g and not _is_sentinel_group(str(g))]
+        if facts.get("negotiated_group") and not _is_sentinel_group(str(facts["negotiated_group"])) \
+                and norm_group(facts["negotiated_group"]) not in groups:
             groups.insert(0, norm_group(facts["negotiated_group"]))
         complete = facts.get("cipher_suites_complete") if isinstance(facts.get("cipher_suites_complete"), Mapping) \
             else {}

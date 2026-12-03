@@ -123,6 +123,23 @@ def _filtered(query, *, asset_type: str | None, impact: str | None, quantum: boo
     return query
 
 
+def endpoint_name(row: Any) -> Any:
+    """The asset's name, with the server name (SNI) a TLS probe sent when it is not the host: one host:port probed
+    for two server names is two endpoints, named as D7 keys them ("https 10.232.0.45:443/shop.lab", staging QA stg3
+    Q4-04)."""
+    from backend.utilities.cbom_sources.resource_identity import split_endpoint
+
+    name = row.name
+    facts = row.facts if isinstance(row.facts, dict) else {}
+    sni = str(facts.get("sni") or facts.get("server_name") or "").strip()
+    if not sni or not name or row.asset_type != "tls_endpoint":
+        return name
+    host = split_endpoint(str(row.location or "").split("#", 1)[0])[0].casefold().rstrip(".")
+    if sni.casefold().rstrip(".") == host or str(name).casefold().endswith("/" + sni.casefold()):
+        return name
+    return f"{name}/{sni}"
+
+
 def public_asset(row: CbomCollectedAsset, source_names: dict[int, str], job_names: dict[int, str] | None = None,
                  view: dict[str, Any] | None = None, grade: dict[str, Any] | None = None,
                  pqc: tuple[str, str] | None = None) -> dict[str, Any]:
@@ -135,7 +152,7 @@ def public_asset(row: CbomCollectedAsset, source_names: dict[int, str], job_name
         "id": row.id, "type": row.asset_type, "cdx_type": row.cdx_type, "job_id": row.job_id,
         "source_id": row.source_id,
         "source_name": source_names.get(row.source_id or 0) or (job_names or {}).get(row.job_id),
-        "target": row.target, "location": row.location, "name": row.name, "algorithm": row.algorithm,
+        "target": row.target, "location": row.location, "name": endpoint_name(row), "algorithm": row.algorithm,
         # the corrected verdict (``posture.stored_verdict``): the Vulnerable badge agrees with ``pqc_class``
         "key_size": row.key_size, "protocol": row.protocol, "quantum_vulnerable": POSTURE.stored_verdict(row),
         "impact": view["impact"], "finding": view["finding"], "finding_codes": view["finding_codes"],

@@ -276,7 +276,10 @@ def _kx(net: dict[str, Any]) -> str:
     kx = net.get("kx") if isinstance(net.get("kx"), dict) else {}
     bits = kx.get("dh_bits") or net.get("dh_bits") or ""
     curves = kx.get("curves") or net.get("curves") or []
-    curve_text = ", ".join(str(item) for item in common.as_rows(curves))
+    listed = [str(item) for item in common.as_rows(curves) if str(item).strip()]
+    named = [item for item in listed if not NE._is_sentinel_group(item)]
+    # a tool's "<NULL>" (no group negotiated) prints as a dash, never literally (Q4-04)
+    curve_text = ", ".join(named) if named or not listed else "—"
     parts = []
     if bits:
         parts.append(f"DH {bits}")

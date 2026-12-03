@@ -664,3 +664,42 @@ def test_very_large_d7_tables_are_capped_and_say_where_the_full_list_is():
     suites = D7._suites(model, _shared_styles(), styles_width)
     marks = [f for f in suites if isinstance(f, D7.Bookmark) and f.level == 1]
     assert len(marks) == D7.SUITE_ENDPOINT_CAP
+
+
+def test_q4_04_one_endpoint_once_no_null_group_and_the_sni_in_the_run_name():
+    """Staging QA stg3 Q4-04: 10.232.0.45:443 was printed twice (a 21-day-old collection of the disabled source "Lab
+    network", "not graded", groups "<NULL>", and the enabled source's newer "/shop.lab" row), and the run API named
+    the endpoint without "/shop.lab"."""
+    import datetime as dt
+    from types import SimpleNamespace
+
+    from backend.utilities.cbom_sources import inventory as INV
+    from backend.utilities.cbom_sources import network_estate as NE
+    from backend.utilities.cbom_sources.cert_estate import EstateInputs
+    from backend.utilities.pdf import cbom_network_tls_pdf as D7
+
+    def item(label, enabled, days_ago, facts, job):
+        coll = SimpleNamespace(label=label, source_kind="network", source_enabled=enabled, job_id=job,
+                               observed_at=dt.datetime(2026, 12, 3, tzinfo=dt.timezone.utc) - dt.timedelta(days=days_ago),
+                               network_scope="", machine_scope="", source_ref=f"src-{job}")
+        return SimpleNamespace(node_type="tls_endpoint", collection=coll, facts=facts, target="10.232.0.45",
+                               row={"location": "10.232.0.45:443", "title": "https 10.232.0.45:443"})
+
+    old = item("Lab network", False, 21, {"versions": {"TLSv1.2": False}, "negotiated_group": "<NULL>",
+                                           "groups": ["<NULL>"]}, 1)
+    new = item("qa3-q4-range-45", True, 0, {**_tls(["TLSv1.2", "TLSv1.3"], {"TLSv1.3": ["TLS_AES_256_GCM_SHA384"]}),
+                                             "sni": "shop.lab"}, 2)
+    view = SimpleNamespace(estate=EstateInputs(rows=(old, new)), as_of=NOW.date())
+    endpoints, _deleted = NE.tls_endpoints(view)
+    assert [e.key for e in endpoints] == ["10.232.0.45:443/shop.lab"]
+    # alone, the disabled source's endpoint is still listed (nothing newer replaces it), with no "<NULL>" group
+    alone, _d = NE.tls_endpoints(SimpleNamespace(estate=EstateInputs(rows=(old,)), as_of=NOW.date()))
+    assert [e.key for e in alone] == ["10.232.0.45:443"] and alone[0].groups == ()
+    assert D7._kx({"kx": {"curves": ["<NULL>"]}}) == "—"
+    # the run API name carries the server name the probe sent
+    row = SimpleNamespace(id=1, asset_type="tls_endpoint", cdx_type="protocol", job_id=2, source_id=2, target="10.232.0.45",
+                          location="10.232.0.45:443", name="https 10.232.0.45:443", algorithm=None, key_size=None,
+                          protocol="tls", facts={"sni": "shop.lab"}, quantum_vulnerable=None, impact=None,
+                          finding=None, finding_codes=[], run_impact=None, run_finding=None)
+    view_row = {"impact": None, "finding": None, "finding_codes": [], "as_of_run": None}
+    assert INV.public_asset(row, {2: "qa3"}, view=view_row)["name"] == "https 10.232.0.45:443/shop.lab"
