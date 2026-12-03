@@ -608,9 +608,7 @@ export function RunWavesSection({ byWave, labels, rules, loading, deferred, sele
                   description="Who fixes what, by when. Plans follow each asset's stable identity, so they carry over to later runs">
       {deferred ? <SectionNote testId="run-waves-deferred">Wave counts for the whole run appear when it has finished; each row below shows its own wave meanwhile.</SectionNote>
         : loading ? <p className="text-xs text-zinc-500">Loading the wave plan…</p> : chips.length === 0 ? (
-        <SectionNote>{byWave && Object.values(byWave).every((v) => !v)
-          ? "This run counts no asset, so there is nothing to plan."
-          : "No asset of this run needs a remediation wave."}</SectionNote>
+        <SectionNote>No asset of this run needs a remediation wave.</SectionNote>
       ) : (
         <WaveBoard byWave={byWave ?? {}} labels={labels} rules={rules} items={items} onOpenAsset={onOpenAsset} />
       )}
