@@ -198,9 +198,11 @@ def _make_auto_check(
             else:
                 absent.append(c)
 
-        if rid in _COUNTED and absent:
-            # the SBOM document carries the fact per component (or does not): a
-            # gap the element table shows, reported with its counts (stg3 N-Q2-6)
+        from_document = _bom_prop(r, "sbom:dependency_graph") is not None
+        if rid in _COUNTED and absent and from_document:
+            # read off the SBOM document, which carries the fact per component (or
+            # does not): a gap the element table shows, with its counts (N-Q2-6);
+            # finding rows alone (an older scan) cannot show it: NBE below
             label = "partial" if present else "none"
             return FAIL(
                 f"{rid}: {label} — {len(present)}/{len(comps)} dependenc(ies) "
