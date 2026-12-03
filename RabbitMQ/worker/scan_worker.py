@@ -764,21 +764,16 @@ try:
                     str(agent.directory), level=4, progress=_progress
                 )
             elif file_context:
-                # Re-ingesting an existing AI-BOM file is a distinct capability
-                # the directory-scanning engine does not cover; keep the in-tree
-                # agent for this path.
+                # An uploaded AI-BOM file: the engine imports it (results, counts, CycloneDX / SPDX / SARIF from the
+                # file; QA stg3 Q3-02); the LLM review only adds advisories grounded in the file's components.
                 agent = AIBOMAgent(
                     aibom_file_context=file_context,
                     scan_binaries=scan_binaries,
                     state_update_writer=state_update_writer,
                 )
-                result = agent.run_agent()
-                return {
-                    "results": agent.to_dict_list(result),
-                    "ai_bom_json": agent.get_aibom_json(),
-                    "ai_bom_compliance": agent.get_compliance_report(),
-                    "duration_of_scan": time.time() - start_time,
-                }
+                out = agent.run_file_import()
+                out["duration_of_scan"] = time.time() - start_time
+                return out
             else:
                 raise Exception("Unable to run ai_bom scan with the provided context")
 
