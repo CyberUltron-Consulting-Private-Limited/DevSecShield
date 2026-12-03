@@ -39,11 +39,11 @@ def _is_ollama_server(c: object) -> bool:
 
 
 def _endpoint_unknown(c: object) -> bool:
+    """A server whose endpoint the scan could not read at all. Not one whose
+    configurations disagree (``conflicting``): which server it is stays unknown, so it
+    is never merged into one of them."""
     props = getattr(c, "properties", None) or {}
-    return (
-        props.get("service:endpoint_basis") == "unknown"
-        or props.get("service:trust_zone") == "unknown"
-    )
+    return props.get("service:endpoint_basis") == "unknown"
 
 
 def _facts(c: object) -> int:
