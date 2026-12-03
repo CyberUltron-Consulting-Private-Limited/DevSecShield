@@ -253,7 +253,7 @@ export const INFO_TIP_LABELS = {
   "cbom.kpi.assets": "Crypto Assets",
   "cbom.kpi.weak": "Weak Algorithms",
   "cbom.kpi.quantum_vulnerable": "Quantum Vulnerable",
-  "cbom.kpi.certificates": "Certificates",
+  "cbom.kpi.certificates": "Certificate occurrences",
   "cbom.kpi.keys": "Keys",
   "cbom.kpi.readiness": "Quantum Readiness",
   "cbom.kpi.avg_risk": "Avg Risk Score",
