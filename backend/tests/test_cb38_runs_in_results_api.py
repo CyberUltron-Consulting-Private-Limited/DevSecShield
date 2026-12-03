@@ -185,9 +185,10 @@ def test_b1_scan_list_includes_runs(api, world, no_mongo, api_run):
     assert by_id[partial]["run_status"] == "partial"
 
     p = by_id[partial]
-    assert p["risk_data"] == {"total_critical": 1, "total_high": 2, "total_medium": 1, "total_low": 1,
-                              "total_informational": 2, "total_quantum_vulnerable": 4}
-    assert p["average_risk_score"] == M.average_risk({"critical": 1, "high": 2, "medium": 1, "low": 1}) == 6.0
+    # staging QA round 3 R3-03: the RSA host key (quantum-vulnerable, no impact of its own, Q2) is a High finding
+    assert p["risk_data"] == {"total_critical": 1, "total_high": 3, "total_medium": 1, "total_low": 1,
+                              "total_informational": 1, "total_quantum_vulnerable": 4}
+    assert p["average_risk_score"] == M.average_risk({"critical": 1, "high": 3, "medium": 1, "low": 1})
     # a partial run is "incomplete", no grade, as #505 (re-review 6066152368); its counts stay listed
     assert (p["risk_score"], p["risk_grade"], p["risk_label"], p["risk_posture"]) == (None, None, None, None)
     assert p["risk_posture_status"] == "incomplete"
@@ -302,6 +303,9 @@ def test_b3_run_list_counts_equal_node_row_summary(api, world, no_mongo, api_run
             jobs = {j.id: j for j in s.exec(select(CbomCollectionJob).where(CbomCollectionJob.run_id == run_id)).all()}
             code_rows = []
             coverage = 0
+            from backend.utilities.cbom_sources.run_quantum import quantum_findings
+
+            quantum = quantum_findings(s, 1, run_id)
             for a in assets:
                 if a.asset_type == "coverage":
                     coverage += 1
@@ -309,7 +313,9 @@ def test_b3_run_list_counts_equal_node_row_summary(api, world, no_mongo, api_run
                 job = jobs[a.job_id]
                 coll = CV.Collection(run_id=run_id, job_id=job.id, source_ref="ref", source_name="n", source_kind="",
                                      observed_at=dt.datetime.now(dt.timezone.utc))
-                at_collection = {"impact": a.impact, "finding": a.finding, "finding_codes": a.finding_codes or []}
+                # staging QA round 3 R3-03: a quantum finding counts with its grade's impact, on the row as on the card
+                impact = a.impact or quantum.get(int(a.id))
+                at_collection = {"impact": impact, "finding": a.finding, "finding_codes": a.finding_codes or []}
                 code_rows.append(CV.node_row(a, coll, at_collection))
             summary = M.summarize_code_rows(code_rows)
             risk = rows[run_id]["risk_data"]
@@ -430,6 +436,16 @@ def test_b4_run_assets_findings_view(api, world, api_run):
         everything = _assets(api, run_id, page_size=200)
         with Session(engine) as s:  # today's list, called directly (no CB-38 code on this path)
             today = INV.list_assets(s, team_id=1, run_id=run_id, page_size=200)
+            # staging QA round 3 R3-03: the run's quantum findings carry their grade's impact on the run's list
+            from backend.utilities.cbom_sources import run_assets as RA
+            from backend.utilities.cbom_sources import run_quantum as RQ
+
+            quantum = RQ.quantum_findings(s, 1, run_id)
+        RA.quantum_items(today["items"], quantum)
+        for impact in quantum.values():
+            today["facets"]["impact"][impact] = today["facets"]["impact"].get(impact, 0) + 1
+            today["facets"]["impact"]["none"] = today["facets"]["impact"].get("none", 0) - 1
+        today["facets"]["impact"] = {k: v for k, v in today["facets"]["impact"].items() if v > 0}
         assert everything["total"] == today["total"] and everything["all_total"] == today["all_total"]
         assert everything["facets"] == today["facets"] and everything["targets"] == today["targets"]
         assert len(everything["items"]) == len(today["items"])

@@ -25,7 +25,7 @@ from __future__ import annotations
 import datetime as _dt
 import threading
 from collections import OrderedDict
-from typing import Any, Iterable
+from typing import Iterable
 
 from sqlalchemy import or_
 from sqlmodel import Session, select
@@ -107,6 +107,17 @@ def quantum_findings(session: Session, team_id: int, run_id: int, *, now: _dt.da
     return out
 
 
+def with_quantum(session: Session, team_id: int, run_id: int, posture: dict, *, now: _dt.datetime | None = None
+                 ) -> dict:
+    """``posture.run_posture``'s answer with the quantum findings in its ``impacts`` (``quantum_findings`` the count,
+    ``impacts_classifier`` the classifier's own): what the /posture route, the results card and the run PDF read, so
+    the run's header, card, list row, asset list and PDF give one severity count (Rule P)."""
+    found = quantum_findings(session, team_id, run_id, now=now)
+    impacts = dict(posture.get("impacts") or {})
+    return {**posture, "impacts": add_impacts(impacts, found), "impacts_classifier": impacts,
+            "quantum_findings": len(found)}
+
+
 def by_impact(found: dict[int, str]) -> dict[str, int]:
     out: dict[str, int] = {}
     for impact in found.values():
@@ -122,4 +133,5 @@ def add_impacts(impacts: dict[str, int], found: dict[int, str] | Iterable[str]) 
     return out
 
 
-__all__ = ["CLASS", "CODE", "QUANTUM_IMPACT", "TITLE", "add_impacts", "by_impact", "clear_cache", "quantum_findings"]
+__all__ = ["CLASS", "CODE", "QUANTUM_IMPACT", "TITLE", "add_impacts", "by_impact", "clear_cache", "quantum_findings",
+           "with_quantum"]

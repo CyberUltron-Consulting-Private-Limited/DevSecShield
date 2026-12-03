@@ -837,7 +837,7 @@ class TeamCbomView:
         changed ID with identical content, because D2's live run count and D10's vendor statuses, which move with
         the clock, were in every document's digest). ``None``: every part (the team-wide fingerprint header)."""
         content = _document_content(self, number)
-        if not content and number is None:
+        if not content:
             return self.fingerprint
         text = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
         # staging QA round 3 minor: the document's own number is in its digest, so two documents of one edition never
@@ -3542,6 +3542,13 @@ def unread_text(source: Any) -> tuple[str, str]:
     if status == "success":  # a collection that read nothing (``read_nothing``)
         return "NOTHING READ", detail
     return "NOT COMPLETED", detail
+
+
+def reason_text(text: Any) -> str:
+    """A collector code in words (``collections_view.reason_text``), for the documents (which read this module)."""
+    from backend.utilities.cbom_sources.collections_view import reason_text as words
+
+    return words(text)
 
 
 def latest_attempt_text(collection: Any) -> tuple[str, str]:

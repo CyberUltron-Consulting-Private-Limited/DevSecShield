@@ -256,7 +256,9 @@ def node_row(asset: Any, collection: Collection, view: Mapping[str, Any]) -> dic
     impact and its codes; an asset classify left without an impact is INFORMATIONAL inventory, even when it carries a
     code such as QUANTUM_VULNERABLE (an RSA host key). Its codes stay on the row as ``collector_codes`` and its
     quantum verdict in ``quantum_safe`` (readiness), but not in ``finding_codes`` / ``weak`` / ``quantum_vulnerable``,
-    which ``cbom_rows.is_finding`` would read as a (Low) finding."""
+    which ``cbom_rows.is_finding`` would read as a (Low) finding. Staging QA round 3 R3-03: a quantum-vulnerable
+    public-key asset whose quantum risk grade is Q1, Q2, Q3 or Q0 comes in with that grade's impact
+    (``run_quantum``, ``load_sources_result``), so the team views count it as its run does."""
     facts = asset.facts if isinstance(asset.facts, dict) else {}
     codes = [c for c in (view.get("finding_codes") or []) if isinstance(c, str) and c]
     impact = view.get("impact") if view.get("impact") in ("Critical", "High", "Medium", "Low") else None
@@ -566,6 +568,9 @@ def load_sources_result(session: Any, team_id: int, now: _dt.datetime | None = N
     nodes = {n.id: n for n in session.exec(select(CbomScanNode).where(CbomScanNode.team_id == team_id)).all()}
     out = SourcesResult()
     history = collection_history(session, team_id, sources)
+    from backend.utilities.cbom_sources.run_quantum import quantum_findings
+
+    quantum: dict[int, dict[int, str]] = {}  # run id -> its quantum findings (staging QA round 3 R3-03)
     for job, newer in latest_collections(session, team_id):
         source = sources.get(job.source_id or 0)
         network, machine = job_scope(job, nodes.get(job.node_id or 0), ID.job_source_ref(job, source))
@@ -588,6 +593,13 @@ def load_sources_result(session: Any, team_id: int, now: _dt.datetime | None = N
             # its identity in its own source; link_certificates gives certificates their cross-source asset key
             own = ID.node_identity(asset)
             view = shown(asset, today)
+            if not view.get("impact"):
+                # a quantum-vulnerable public-key asset with no impact of its own is a finding of its quantum risk
+                # grade's word, as its run counts it (``run_quantum``): the team views count what the run counts
+                if job.run_id not in quantum:
+                    quantum[job.run_id] = quantum_findings(session, team_id, int(job.run_id), now=today)
+                if (found := quantum[job.run_id].get(int(asset.id or 0))):
+                    view = {**view, "impact": found}
             rule_codes = [c for c in view["finding_codes"] or [] if crypto_kb.has_clause_rules("node", c)]
             out.rows.append(SourcesRow(row=node_row(asset, collection, view), collection=collection,
                                        identity=f"node|{collection.source_ref}|{own}", node_type=asset.asset_type,

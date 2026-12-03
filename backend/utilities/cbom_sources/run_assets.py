@@ -462,8 +462,23 @@ def run_item(session: Session, team_id: int, run: CbomCollectionRun, row: CbomCo
     item["also_seen"] = list(RI.run_fold(session, team_id, int(run.id or 0)).also_seen.get(int(row.id or 0), ()))
     item["source_deleted"] = row.job_id in RI.history_jobs(session, team_id, [int(run.id or 0)])[int(run.id or 0)]
     AGILITY.annotate_assets(session, team_id, jobs, [item])
+    from backend.utilities.cbom_sources import run_quantum as RQ
+
+    quantum_items([item], RQ.quantum_findings(session, team_id, int(run.id or 0)))  # as the list shows it (R3-03)
     enrich_items(session, team_id, run, [item])
     return item
+
+
+def quantum_items(items: list[dict[str, Any]], quantum: dict[int, str]) -> None:
+    """Staging QA round 3 R3-03: a quantum-vulnerable public-key asset with no impact of its own carries its quantum
+    finding's impact (``run_quantum``) in the list and the detail alike."""
+    from backend.utilities.cbom_sources import run_quantum as RQ
+
+    for item in items:
+        found = quantum.get(int(item.get("id") or 0))
+        if found and not item.get("impact"):
+            item["impact"] = found
+            item["finding"] = item.get("finding") or RQ.TITLE
 
 
 def add_code_page_fields(item: dict[str, Any]) -> None:
@@ -554,12 +569,7 @@ def list_run_assets(session: Session, *, team_id: int, run: CbomCollectionRun, p
             impacts[impact] = int(impacts.get(impact, 0) or 0) + 1
             impacts["none"] = int(impacts.get("none", 0) or 0) - 1
         out["facets"]["impact"] = {k: v for k, v in impacts.items() if v > 0}
-    for item in out["items"]:
-        found = quantum.get(int(item.get("id") or 0))
-        if found and not item.get("impact"):
-            item["impact"] = found
-            item["quantum_finding"] = True
-            item["finding"] = item.get("finding") or RQ.TITLE
+    quantum_items(out["items"], quantum)
     out["view"] = view
     out["status_filter"] = status
     out["code_filter"] = codes
@@ -585,5 +595,5 @@ parse_clause = CE.parse_clause
 
 __all__ = ["FINDING_STATUSES", "TYPE_LABEL", "TYPE_LABEL_PLURAL", "VIEWS", "all_counts", "enrich_items",
            "findings_total",
-           "list_run_assets", "parse_clause", "parse_codes", "parse_ids", "parse_pqc_group", "run_asset_keys", "run_item",
+           "list_run_assets", "parse_clause", "quantum_items", "parse_codes", "parse_ids", "parse_pqc_group", "run_asset_keys", "run_item",
            "type_label", "type_label_plural"]

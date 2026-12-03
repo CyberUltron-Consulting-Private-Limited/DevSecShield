@@ -365,7 +365,7 @@ def _sources_attempt_parts(source: SourceAgg) -> tuple[str, str, str]:
     if attempt_id == current_id:
         return "SUCCESS", "low", f"run #{current_id}"
     status = str(source.last_attempt_status or "").strip().lower()
-    from backend.utilities.cbom_sources.collections_view import reason_text
+    from backend.utilities.dashboard.cbom_team_rollup import reason_text
 
     reason = f" ({reason_text(source.last_attempt_reason)})" if source.last_attempt_reason else ""
     detail = (f"run #{attempt_id}{reason}, {fmt_date_utc(source.last_attempt_at)}; figures reflect run "

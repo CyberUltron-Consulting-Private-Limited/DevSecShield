@@ -251,7 +251,7 @@ def gap_why(gap: dict[str, Any]) -> str:
 
 
 def reason_text(text: Any) -> str:
-    from backend.utilities.cbom_sources.collections_view import reason_text as words
+    from backend.utilities.dashboard.cbom_team_rollup import reason_text as words
 
     return words(text)
 
@@ -342,7 +342,7 @@ def failed_sources(view: Any) -> dict[str, str]:
         if src.kind != SOURCE_SOURCES or src.last_attempt_scan_id == src.current_scan_id:
             continue
         if str(src.last_attempt_status or "") != STATUS_SUCCESS:
-            from backend.utilities.cbom_sources.collections_view import reason_text
+            from backend.utilities.dashboard.cbom_team_rollup import reason_text
 
             reason = f": {reason_text(src.last_attempt_reason)}" if src.last_attempt_reason else ""
             out[str(src.label)] = f"latest collection FAILED, run #{src.last_attempt_scan_id}{reason}"

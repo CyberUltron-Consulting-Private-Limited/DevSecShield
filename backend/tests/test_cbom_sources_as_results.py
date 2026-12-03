@@ -246,8 +246,9 @@ def test_an_older_collection_of_the_same_source_is_history_not_a_second_result(a
 # ------------------------------------------------------------------- one set of numbers with the run page (M1x-2)
 def test_one_run_has_the_same_severity_counts_on_the_run_page_dashboard_rollup_and_pdf(api, sources_run, no_mongo,
                                                                                       tmp_path):
-    """The collector's verdict is kept exactly: an RSA host key that is only quantum-vulnerable is informational on
-    the run page, so it is not a Low finding on the team views either; the weak-cipher endpoint is High everywhere."""
+    """One severity count on the run page, the dashboard, the roll-up and the PDF. Staging QA round 3 R3-03: an RSA
+    host key that is only quantum-vulnerable is a finding of its quantum risk grade's word (``run_quantum``) on the run
+    page AND on the team views (before: informational on both); the weak-cipher endpoint is High everywhere."""
     from backend.utilities.dashboard.cbom_team_rollup import load_team_cbom_view
 
     run_id = sources_run["run"]["id"]
@@ -256,7 +257,9 @@ def test_one_run_has_the_same_severity_counts_on_the_run_page_dashboard_rollup_a
     items = api("GET", f"/1/cbom/sources/runs/{run_id}/assets").json()["items"]
     host_key = next(i for i in items if i["type"] == "ssh_host_key")
     endpoint = next(i for i in items if i["type"] == "tls_endpoint")
-    assert host_key["impact"] is None and "QUANTUM_VULNERABLE" in host_key["finding_codes"]
+    from backend.utilities.cbom_sources.run_quantum import QUANTUM_IMPACT
+
+    assert host_key["impact"] in QUANTUM_IMPACT.values() and "QUANTUM_VULNERABLE" in host_key["finding_codes"]
     assert endpoint["impact"] in ("High", "Critical") and "WEAK_CIPHER" in endpoint["finding_codes"]
     assert expected["low"] == 0 and sum(expected.values()) == sum(1 for i in items if i["impact"])
 
@@ -274,7 +277,7 @@ def test_one_run_has_the_same_severity_counts_on_the_run_page_dashboard_rollup_a
     assert {level.lower(): view.issue_by_impact.get(level, 0) for level in ("Critical", "High", "Medium", "Low")} \
         == expected
     key_asset = next(a for a in view.assets if a.title == "RSA host key")
-    assert key_asset.impact == "Info" and key_asset.quantum_vulnerable is True
+    assert key_asset.impact == host_key["impact"] and key_asset.quantum_vulnerable is True
 
     text, _headers = _pdf_text(api, tmp_path, "board-executive-report")
     # the summary's occurrences by impact (staging QA2 Q1-07 moved the KPI caption to "distinct (N occurrences): ...",

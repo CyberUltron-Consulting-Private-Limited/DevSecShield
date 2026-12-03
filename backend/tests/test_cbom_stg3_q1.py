@@ -194,12 +194,13 @@ def _surfaces(team: QA3Team, label: str) -> dict:
     with Session(team.engine) as s:
         run = s.get(CbomCollectionRun, team.runs[label])
         posture = run_posture(s, team_id=TEAM, run_id=run.id, risk_model=None)
+        posture_route = RQ.with_quantum(s, TEAM, int(run.id), posture)  # what /posture serves
         row = {r["id"]: r for r in RL.list_run_rows(s, TEAM)["runs_list_data"]}[run.id]
         results = RRES.run_results(s, run, team_id=TEAM, risk_model=None, run_detail={})
         listed = RA.list_run_assets(s, team_id=TEAM, run=run, params={"page_size": 200})
         findings = RA.list_run_assets(s, team_id=TEAM, run=run, params={"page_size": 200}, view="findings")
         provenance = RD.provenance(s, run)
-    return {"posture": posture, "row": row, "card": results["dashboard"]["card_data"], "results": results,
+    return {"posture": posture, "posture_route": posture_route, "row": row, "card": results["dashboard"]["card_data"], "results": results,
             "list": listed, "findings": findings, "provenance": provenance}
 
 
@@ -227,6 +228,7 @@ def test_r3_02_the_run_pdf_prints_the_same_asset_count():
 def test_r3_03_quantum_vulnerable_jwks_keys_are_findings_and_never_green(runs):
     got = _surfaces(runs, "oidc")
     posture, row, card, findings = got["posture"], got["row"], got["card"], got["findings"]
+    posture_route = got["posture_route"]
     # staging run #59: two RSA-2048 JWKS keys, quantum-vulnerable, no impact of their own, 0 % readiness
     assert sum(posture["impacts"].values()) == 0
     assert posture["pqc_readiness_pct"] == 0
@@ -239,9 +241,14 @@ def test_r3_03_quantum_vulnerable_jwks_keys_are_findings_and_never_green(runs):
     assert risk["total_critical"] + risk["total_high"] == 2
     assert row["risk_grade"] == card["risk_grade"] and row["risk_score"] == card["risk_score"]
     assert findings["findings_total"] == 2 == len(findings["items"])
-    assert all(i["impact"] in ("Critical", "High") and i["quantum_finding"] for i in findings["items"])
+    assert all(i["impact"] in ("Critical", "High") for i in findings["items"])
+    assert sum(posture_route["impacts"].values()) == 2 and posture_route["quantum_findings"] == 2
     assert got["list"]["findings_total"] == 2
     assert sum(v for k, v in got["list"]["facets"]["impact"].items() if k != "none") == 2
+    # and the team views count what the run counts ("consistently with the team view")
+    view = load_team_cbom_view(runs.engine, TEAM, now=AT)
+    keys = [a for a in view.assets if a.current and a.asset_type != "coverage" and a.title in ("943a", "9e7b")]
+    assert len(keys) == 2 and all(a.impact in ("Critical", "High") for a in keys), [(a.title, a.impact) for a in keys]
 
 
 

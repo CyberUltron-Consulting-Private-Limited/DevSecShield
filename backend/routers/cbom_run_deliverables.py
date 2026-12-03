@@ -150,8 +150,7 @@ def _pdf(session: Session, run: CbomCollectionRun, data: RD.Summary, vex: dict[s
     # staging QA round 3 R3-03: the findings the results card and the list row count (``run_quantum``)
     from backend.utilities.cbom_sources import run_quantum as RQ
 
-    posture = {**posture, "impacts": RQ.add_impacts(posture.get("impacts") or {},
-                                                    RQ.quantum_findings(session, run.team_id, int(run.id or 0)))}
+    posture = RQ.with_quantum(session, run.team_id, int(run.id or 0), posture)
     heatmap = HEAT.run_heatmap(session, run.team_id, run.id, by="source")
     run_info = {"id": run.id, "status": run.status, "created_at": iso_z(run.created_at),
                 "finished_at": iso_z(run.finished_at), "last_updated": iso_z(run.last_updated)}
