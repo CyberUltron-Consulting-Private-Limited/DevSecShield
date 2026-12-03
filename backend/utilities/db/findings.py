@@ -277,6 +277,8 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
                 "owasp_top_10_llm": fd.get("owasp_top_10_llm", []),
                 "suggested_fix": fd.get("suggested_fix", ""),
                 "asset_name": fd.get("component_name", ""),
+                # the engine's component id: "Risk by Component" names its bars by it (QA stg3 Q3-08)
+                "bom_ref": fd.get("bom_ref"),
                 "asset_type": fd.get("component_type", ""),
                 # the engine kind: a provider-served model is external_provider and still a model (QA round 2)
                 "asset_kind": fd.get("component_kind", ""),
