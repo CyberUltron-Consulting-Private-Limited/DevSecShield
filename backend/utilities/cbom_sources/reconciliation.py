@@ -51,6 +51,9 @@ class Population:
     to_code: int = 0  # a certificate a code scan saw as late or later, counted from the code scan
     estate_repeats: int = 0  # current Sources occurrences of one estate asset beyond the first
     estate_splits: int = 0  # register assets the view counted as one observation (kept apart by the estate)
+    # register assets the view counts from the last completed collection of a source whose latest attempt failed: the
+    # register holds them as not read (staging QA round 3 R3-01), so they are in its not-read count already
+    held_not_read: int = 0
     removed_collections: int = 0  # deleted sources' last collections: outside every total
     removed_assets: int = 0
     removed_counted: int = 0  # of those, occurrences the view still counts (0 once the roll-up drops them, #497)
@@ -111,6 +114,7 @@ def from_view(view: Any) -> Population:
         cross_source=int(cross.get("cross_source", 0) or 0), to_code=int(cross.get("to_code", 0) or 0),
         estate_repeats=int(cross.get("estate_repeats", 0) or 0),
         estate_splits=int(cross.get("estate_splits", 0) or 0),
+        held_not_read=int(cross.get("held_not_read", 0) or 0),
         removed_collections=len(removed), removed_assets=sum(int(getattr(c, "asset_count", 0) or 0) for c in removed),
         removed_counted=removed_counted,
         register=summary if isinstance(summary, Mapping) and isinstance(summary.get("total"), int) else None,
@@ -205,7 +209,7 @@ def steps(pop: Population) -> list[dict[str, Any]]:
     else:
         r = register_numbers(pop.register)
         expected = (pop.occurrences - pop.code_occurrences - pop.removed_counted - pop.estate_repeats
-                    + pop.estate_splits + r["not_present"] + r["present_removed"])
+                    + pop.estate_splits + r["not_present"] - pop.held_not_read + r["present_removed"])
         text = (f"Distinct register assets: {pop.occurrences} occurrences minus "
                 f"{_n(pop.code_occurrences, 'code-scan occurrence')} (the register holds collected assets only)")
         if pop.removed_counted:
@@ -220,6 +224,12 @@ def steps(pop: Population) -> list[dict[str, Any]]:
         if r["not_present"]:
             text += (f" plus {_n(r['not_present'], 'register asset')} no latest collection holds (not read or "
                      "removed, kept with their last grade)")
+        if pop.held_not_read:
+            # staging QA round 3 R3-01: a source whose latest attempt failed is counted above from its last completed
+            # collection, and its assets are "not read" in the register: one asset, counted once
+            text += (f" minus {_n(pop.held_not_read, 'register asset')} of those that the occurrences above already "
+                     "count (not read now because the source's latest attempt failed; counted from its last completed "
+                     "collection)")
         if r["present_removed"]:
             text += (f" plus {_n(r['present_removed'], 'register asset')} a deleted source read last, kept until the "
                      "next run settles it")

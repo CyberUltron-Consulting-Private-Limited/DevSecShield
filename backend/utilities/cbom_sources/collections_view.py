@@ -127,6 +127,24 @@ class SourcesRow:
     key_size: int | None = field(default=None, compare=False, repr=False)
 
 
+# a collect job that finished without a collection (``jobs.TERMINAL`` minus success)
+FAILED_ATTEMPT = frozenset({"failure", "cancelled", "expired"})
+
+
+def latest_attempt_failed(collection: Any) -> bool:
+    """THE rule for a collection the views still count while its source's newest attempt read nothing (staging QA
+    round 3 R3-01): a newer job that finished "success" with nothing read (``newer_attempt_job_id``), or a newer job
+    that failed, was cancelled or expired (``history``'s latest attempt). The views count such a source from this,
+    its last completed collection (D1 prints "Last attempt"); the estate store marks those assets ``not_read``
+    ("collection failure"), so the register counts them under "not read" (``estate.record_run``)."""
+    if getattr(collection, "newer_attempt_job_id", None) is not None:
+        return True
+    history = getattr(collection, "history", None) or {}
+    job = history.get("last_attempt_job_id")
+    return (job is not None and int(job) != int(getattr(collection, "job_id", 0) or 0)
+            and str(history.get("last_attempt_status") or "") in FAILED_ATTEMPT)
+
+
 def is_deleted_source(collection: Any) -> bool:
     """THE rule for a collection whose source was deleted (``Collection.source_kind`` is "" then): its last collection
     is history, never current population or posture evidence. The team roll-up (D1, D12, D14, posture), the dashboard
@@ -884,6 +902,17 @@ def dedup_counts(rows: Iterable[SourcesRow], resolution: Resolution) -> dict[str
     every: set[Any] = set().union(*groups.values()) if groups else set()
     out["estate_repeats"] = sum(len(g) for g in held) - len(union)
     out["estate_splits"] = sum(max(len(g) - 1, 0) for g in held) + len(every - union)
+    # staging QA round 3 R3-01: the estate assets of current rows that ONLY collections whose source's latest attempt
+    # failed hold. The view counts them (the source's last completed collection); the register holds them as "not
+    # read" (the failed attempt read nothing), so the register's not-read term must not add them a second time. A
+    # linkable asset counts when every current row the estate keys to it is such a collection's; any other row is its
+    # own estate asset.
+    stale_keys: dict[Any, bool] = {}
+    for r, k in zip(current, keys):
+        ek = k if isinstance(k, str) else ("nc", r.collection.source_ref, r.asset_key)
+        stale_keys[ek] = stale_keys.get(ek, True) and latest_attempt_failed(r.collection)
+    out["held_not_read"] = (sum(1 for v in stale_keys.values() if v)
+                            + sum(1 for r in kept if not linkable(r) and latest_attempt_failed(r.collection)))
     return out
 
 
@@ -892,6 +921,7 @@ __all__ = [
     "ORIGIN_CODE",
     "ORIGIN_SOURCES",
     "REMEDIATION_BUCKET",
+    "FAILED_ATTEMPT",
     "Collection",
     "Resolution",
     "SourcesResult",
@@ -905,6 +935,7 @@ __all__ = [
     "current_only",
     "dedup_counts",
     "is_deleted_source",
+    "latest_attempt_failed",
     "latest_collections",
     "latest_jobs",
     "link_certificates",
