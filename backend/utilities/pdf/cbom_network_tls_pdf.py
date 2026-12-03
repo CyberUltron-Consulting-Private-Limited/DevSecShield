@@ -390,7 +390,7 @@ def _weak_suites(view: object, styles: Styles, width: float) -> list[Flowable]:
     for fact in _endpoints(view):
         for mapped in NE.stored_weak_suites(common.net_of(fact).get("weak_suites")):
             reasons = mapped.get("reasons") or []
-            reason_text = "; ".join(str(item) for item in common.as_rows(reasons))
+            reason_text = "; ".join(NE.weak_reason_label(item) for item in common.as_rows(reasons))
             rows.append([common.endpoint_label(fact), suite_label(mapped.get("suite")), reason_text])
     return [
         *section_heading("Weak cipher suites", styles),

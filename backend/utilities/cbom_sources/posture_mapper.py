@@ -499,6 +499,8 @@ def _managed_tls(node_type: str, base: dict[str, Any], facts: dict[str, Any]) ->
             "kx": {"curves": [str(g) for g in facts.get("pq_groups") or [] if isinstance(g, str)]},
             "fs": "RSA key exchange accepted" if facts.get("static_rsa_kex") else "",
             "downgrade": "", "policy": _text(policy, 80), "listener": _text(listener, 40),
+            # staging QA stg3 Q4-07: a declared policy is never probed, so never graded; D7 says so instead of a blank
+            "grade": "no TLS" if plaintext else "not graded (declared)",
         },
     })
     return base

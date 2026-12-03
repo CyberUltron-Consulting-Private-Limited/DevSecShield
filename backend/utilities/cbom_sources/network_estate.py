@@ -296,6 +296,21 @@ def weak_by_name(names: Iterable[str]) -> dict[str, list[str]]:
 
 LEGACY_WEAK_REASON = "weak cipher suite"
 
+# The probe's weak-suite classes (``weak_ciphers_accepted`` keys) as the documents print them: one spelling each
+# (staging QA stg3 Q4-07: D7 printed "static_rsa", "static rsa" and "static RSA key exchange" for one class)
+WEAK_CLASS_LABELS = {"obsolete": "obsolete", "static_rsa": "static RSA key exchange", "cbc": "CBC",
+                     "dhe": "finite-field DHE"}
+
+
+def weak_reason_label(reason: Any) -> str:
+    """The printed form of a weak-suite reason: a probe class by its label, any other reason as written."""
+    text = str(reason or "").strip()
+    key = text.casefold().replace(" ", "_")
+    if key in WEAK_CLASS_LABELS:
+        return WEAK_CLASS_LABELS[key]
+    by_label = {label.casefold(): label for label in WEAK_CLASS_LABELS.values()}
+    return by_label.get(text.casefold(), text.replace("_", " "))
+
 
 def stored_weak_suites(rows: Any) -> list[dict[str, Any]]:
     """The weak-suite rows a stored ``net`` block lists, with the pre-Q4-01 generic reason re-tested per suite.
@@ -899,7 +914,7 @@ def tls_net(endpoint: TlsEndpoint, evidence: str) -> dict[str, Any]:
     reasons: dict[str, list[str]] = {}
     for reason, suites in sorted(weak_map.items()):
         for suite in suites if isinstance(suites, (list, tuple)) else ():
-            reasons.setdefault(str(suite), []).append(str(reason).replace("_", " "))
+            reasons.setdefault(str(suite), []).append(str(reason))  # the class key; printed by weak_reason_label
     for reason, suites in weak_by_name([n for items in endpoint.suites.values() for n in items]).items():
         for suite in suites:
             if reason not in reasons.setdefault(suite, []):

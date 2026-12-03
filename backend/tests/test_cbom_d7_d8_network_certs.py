@@ -703,3 +703,26 @@ def test_q4_04_one_endpoint_once_no_null_group_and_the_sni_in_the_run_name():
                           finding=None, finding_codes=[], run_impact=None, run_finding=None)
     view_row = {"impact": None, "finding": None, "finding_codes": [], "as_of_run": None}
     assert INV.public_asset(row, {2: "qa3"}, view=view_row)["name"] == "https 10.232.0.45:443/shop.lab"
+
+
+def test_q4_07_declared_listener_grade_and_one_static_rsa_spelling():
+    """Staging QA stg3 Q4-07: a declared ALB / CloudFront listener printed a blank grade, and D7 spelled the same
+    weak class "static_rsa" and "static rsa" next to "static RSA key exchange"."""
+    from backend.utilities.cbom_sources import network_estate as NE
+    from backend.utilities.cbom_sources import posture_mapper as M
+
+    alb = M.posture_fact("load_balancer_tls", {"protocols": ["TLSv1.2", "TLSv1.3"], "ssl_policy": "ELBSecurityPolicy-TLS13",
+                                               "ciphers": ["TLS_RSA_WITH_AES_128_GCM_SHA256"]},
+                         fact_id="sources:1:alb", name="AIServerLB:443", location="arn:aws:elasticloadbalancing:x")
+    assert alb["net"]["grade"] == "not graded (declared)"
+    plain = M.posture_fact("load_balancer_tls", {"tls": False}, fact_id="sources:1:alb80", name="AIServerLB:80",
+                           location="arn:aws:elasticloadbalancing:y")
+    assert plain["net"]["grade"] == "no TLS"
+    cdn = M.posture_fact("cdn_tls", {"minimum_protocol_version": "TLSv1.2_2021"}, fact_id="sources:1:cf",
+                         name="d111.cloudfront.net", location="arn:aws:cloudfront::1:distribution/E1")
+    assert cdn["net"]["grade"] == "not graded (declared)"
+    for raw in ("static_rsa", "static rsa", "static RSA key exchange"):
+        assert NE.weak_reason_label(raw) == "static RSA key exchange"
+    rows = NE.stored_weak_suites(alb["net"]["weak_suites"])
+    labels = {NE.weak_reason_label(r) for row in rows for r in row["reasons"]}
+    assert labels == {"static RSA key exchange"}
