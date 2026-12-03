@@ -68,7 +68,6 @@ from backend.utilities.dashboard.cbom_team_rollup import (
     ScanFacts,
     TeamCbomView,
     current_collections,
-    newer_attempt_note,
 )
 from backend.utilities.pdf import cbom_deliverable_text as authored
 from backend.utilities.pdf import cbom_kb_text as kb_text
@@ -537,9 +536,26 @@ def _setup_sentence(view: TeamCbomView) -> str:
     return (f"Configured for this team: {_count(int(sources.get('total', 0) or 0), 'CBOM Sources source')} of "
             f"{_count(kinds, 'kind')}, {_count(int(nodes.get('agentless', 0) or 0), 'agentless scan node')} and "
             f"{_count(int(nodes.get('agent', 0) or 0), 'agent-mode node')}; this edition holds "
-            f"{_count(len(view.collections), 'complete collection')} and "
+            f"{_count(len(current_collections(view)), 'complete collection')} and "
             f"{_count(sum(1 for s in view.sources if s.kind in (SOURCE_REPO, SOURCE_ZIP, SOURCE_FILE)), 'code source')}."
-            + _unread_sentence(view))
+            + _unread_sentence(view) + _failed_latest_sentence(view))
+
+
+def _failed_latest_sentence(view: TeamCbomView) -> str:
+    """Staging QA round 3 R3-05: the sources counted from their last completed collection because their latest
+    attempt failed, as D1's "Last attempt" cell names them."""
+    from backend.utilities.dashboard.cbom_team_rollup import failed_latest_collections, latest_attempt_text
+
+    failed = sorted(failed_latest_collections(view), key=lambda c: (str(c.source_name).casefold(), c.job_id))
+    if not failed:
+        return ""
+    parts = []
+    for c in failed[:10]:
+        status, detail = latest_attempt_text(c)
+        parts.append(f"{c.source_name} ({status}, {detail})")
+    more = f" and {len(failed) - 10} more" if len(failed) > 10 else ""
+    return (f" {_count(len(failed), 'source')} {'is' if len(failed) == 1 else 'are'} counted from the last completed "
+            f"collection because the latest attempt did not complete: {'; '.join(parts)}{more} (Appendix A).")
 
 
 def _unread_sentence(view: TeamCbomView) -> str:
@@ -1055,40 +1071,68 @@ def _appendix(
     return [*section_heading(APPENDIX_TITLE, styles, min_space=200), *content]
 
 
-_COLLECTION_COLUMNS = ("Run", "Source", "Collector", "Layer / method", "Collected (UTC)", "Assets", "Endpoints")
+_COLLECTION_COLUMNS = ("Run", "Source", "Collector", "Layer / method", "Collected (UTC)", "Last attempt", "Assets",
+                       "Endpoints")
+# Product text: Appendix A, deleted sources' last collections (staging QA round 3 R3-05: they were listed as included)
+REMOVED_APPENDIX_INTRO = ("Removed from scope: the last collections of deleted sources. They are history, outside "
+                          "every count of this edition (D1 section B and D12 section G list them).")
 
 
 def _collection_row(collection: Any) -> list[object]:
+    from backend.utilities.dashboard.cbom_team_rollup import latest_attempt_text
+
     spec = method.COLLECTOR_BY_KIND.get(collection.source_kind)
+    status, detail = latest_attempt_text(collection)
     return [
         f"#{int(collection.run_id)}",
         collection.source_name or collection.label,
         spec.label if spec else (collection.source_kind or "Deleted source"),
         f"{spec.layer} {spec.method}" if spec else _DASH,
-        # a newer attempt that read nothing did not replace this collection (review 6039899144 M4): say so
-        fmt_date_utc(collection.observed_at) + (f" ({note})" if (note := newer_attempt_note(collection)) else ""),
+        fmt_date_utc(collection.observed_at),
+        # staging QA round 3 R3-05: the latest attempt, as D1's "Last attempt" cell (a failed one is not hidden)
+        status if status == "SUCCESS" else f"{status}: {detail}",
         str(int(collection.asset_count or 0)),
         str(int(collection.endpoints_probed or 0)),
     ]
 
 
+def _removed_row(collection: Any) -> list[object]:
+    return [f"#{int(collection.run_id)}", collection.source_name or collection.label,
+            fmt_date_utc(collection.observed_at), str(int(collection.asset_count or 0))]
+
+
 def _collection_appendix(
     view: TeamCbomView, styles: Styles, local: dict[str, ParagraphStyle]
 ) -> list[Flowable]:
-    found = sorted(view.collections, key=lambda c: (c.observed_at, c.run_id, c.job_id), reverse=True)
+    from backend.utilities.dashboard.cbom_team_rollup import removed_collections
+
+    def newest(items: Any) -> list[Any]:
+        return sorted(items, key=lambda c: (c.observed_at, c.run_id, c.job_id), reverse=True)
+
+    found, removed = newest(current_collections(view)), newest(removed_collections(view))
     unread = _unread_table(view, styles, local)
+    out: list[Flowable] = []
     if not found:
-        return [_para("No CBOM Sources collection is in this edition.", local["caption"]), *unread]
-    listed = found[: max(0, int(MAX_SCAN_ROWS))]
-    out: list[Flowable] = [
-        Spacer(1, 6),
-        _para(COLLECTION_APPENDIX_INTRO, styles["body"]),
-        dense_table(list(_COLLECTION_COLUMNS), [_collection_row(c) for c in listed],
-                    [36, 150, 96, 80, 62, 54, 62]),
-    ]
-    if len(found) > len(listed):
-        out.append(_para(f"{_count(len(found) - len(listed), 'further collection')} omitted; the first "
-                         f"{len(listed)} of {len(found)} are listed.", local["caption"]))
+        out.append(_para("No CBOM Sources collection is in this edition.", local["caption"]))
+    else:
+        listed = found[: max(0, int(MAX_SCAN_ROWS))]
+        out += [
+            Spacer(1, 6),
+            _para(COLLECTION_APPENDIX_INTRO, styles["body"]),
+            dense_table(list(_COLLECTION_COLUMNS), [_collection_row(c) for c in listed],
+                        [32, 112, 80, 66, 56, 116, 38, 40]),
+        ]
+        if len(found) > len(listed):
+            out.append(_para(f"{_count(len(found) - len(listed), 'further collection')} omitted; the first "
+                             f"{len(listed)} of {len(found)} are listed.", local["caption"]))
+    if removed:
+        shown = removed[: max(0, int(MAX_SCAN_ROWS))]
+        out += [Spacer(1, 6), _para(REMOVED_APPENDIX_INTRO, styles["body"]),
+                dense_table(["Run", "Deleted source", "Last collected (UTC)", "Assets"],
+                            [_removed_row(c) for c in shown], [40, 300, 120, 80])]
+        if len(removed) > len(shown):
+            out.append(_para(f"{_count(len(removed) - len(shown), 'further collection')} omitted.",
+                             local["caption"]))
     return out + unread
 
 

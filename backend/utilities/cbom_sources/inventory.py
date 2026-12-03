@@ -159,7 +159,10 @@ def list_assets(session: Session, *, team_id: int, run_id: int | None = None, jo
                 refine: Any = None,  # (query, changed_today) -> query
                 asset_type: str | None = None, impact: str | None = None, quantum: bool | None = None,
                 text: str | None = None, source_id: int | None = None, page: int = 1, page_size: int = 50,
-                now: _dt.datetime | None = None, risk_model: dict[str, Any] | None = None) -> dict[str, Any]:
+                now: _dt.datetime | None = None, risk_model: dict[str, Any] | None = None,
+                facet_exclude_jobs: list[int] | None = None) -> dict[str, Any]:
+    """``facet_exclude_jobs``: jobs whose rows the list shows but no chip counts (a since-deleted source's rows,
+    staging QA round 3 R3-06: the chips counted them beside "0 findings")."""
     now = now or _now()
     base = select(CbomCollectedAsset).where(CbomCollectedAsset.team_id == team_id)
     # a run whose jobs read the same resource lists it once (staging QA Q3-01): the newest job's row, with the other
@@ -187,21 +190,37 @@ def list_assets(session: Session, *, team_id: int, run_id: int | None = None, jo
         scope = scope.where(CbomCollectedAsset.run_id == run_id, RI.kept_clause(fold))
     if job_id is not None:
         scope = scope.where(CbomCollectedAsset.job_id == job_id)
+    hidden: list[int] = []
+    if facet_exclude_jobs:
+        scope = scope.where(CbomCollectedAsset.job_id.notin_(list(facet_exclude_jobs)))  # type: ignore[union-attr]
+        hidden = [int(i) for i in session.exec(select(CbomCollectedAsset.id).where(
+            CbomCollectedAsset.team_id == team_id,
+            CbomCollectedAsset.job_id.in_(list(facet_exclude_jobs)))).all()]  # type: ignore[union-attr]
     by_type: dict[str, int] = {}
     by_impact: dict[str, int] = {}
     quantum_count = 0
     all_total = 0
+    if facet_exclude_jobs:  # "All assets" counts every row the list shows; the chips leave the excluded jobs' out
+        every = select(func.count()).select_from(CbomCollectedAsset).where(CbomCollectedAsset.team_id == team_id)
+        if run_id is not None:
+            every = every.where(CbomCollectedAsset.run_id == run_id, RI.kept_clause(fold))
+        if job_id is not None:
+            every = every.where(CbomCollectedAsset.job_id == job_id)
+        all_total = int(session.exec(every).one())
     for a_type, a_impact, a_qv, count in session.exec(scope.group_by(
             CbomCollectedAsset.asset_type, CbomCollectedAsset.impact, CbomCollectedAsset.quantum_vulnerable)).all():
-        all_total += count
+        all_total += 0 if facet_exclude_jobs else count
         by_type[a_type] = by_type.get(a_type, 0) + count
         by_impact[a_impact or "none"] = by_impact.get(a_impact or "none", 0) + count
         if a_qv:
             quantum_count += count
     # the quantum chip counts the corrected verdict, as the badge and the filter read it
-    quantum_count += sum(1 for _r, old, new in corrected.values() if new is True) - sum(
-        1 for _r, old, new in corrected.values() if old is True)
-    for view in changed.values():  # the impact chips count today's verdicts, as the list shows them
+    skip = set(hidden)
+    quantum_count += sum(1 for i, (_r, old, new) in corrected.items() if new is True and i not in skip) - sum(
+        1 for i, (_r, old, new) in corrected.items() if old is True and i not in skip)
+    for row_id, view in changed.items():  # the impact chips count today's verdicts, as the list shows them
+        if row_id in skip:
+            continue
         before, after = view["as_of_run"]["impact"] or "none", view["impact"] or "none"
         by_impact[before] = by_impact.get(before, 0) - 1
         by_impact[after] = by_impact.get(after, 0) + 1
@@ -230,7 +249,7 @@ def list_assets(session: Session, *, team_id: int, run_id: int | None = None, jo
         "items": AGILITY.annotate_assets(session, team_id, jobs, items),  # CB-24: fix class per asset
         "grade_model_version": QG.GRADE_MODEL_VERSION, "grade_inputs": grading.inputs(),
         "facets": {"type": by_type, "impact": by_impact, "quantum_vulnerable": quantum_count,
-                   "q_grade": QSTORE.facet(session, team_id, int(run_id), exclude=fold.dropped_ids)
+                   "q_grade": QSTORE.facet(session, team_id, int(run_id), exclude=[*fold.dropped_ids, *hidden])
                    if stored["available"] else None},
         "grade_filter": {"available": stored["available"], "reason": stored["reason"]},
         "targets": [_job_targets(job, names, reads) for job in jobs],

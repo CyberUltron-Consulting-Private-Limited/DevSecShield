@@ -507,12 +507,19 @@ def _run_risk(fields: dict[str, Any], assets: int, findings: int) -> dict[str, A
 
 
 def _assemble(acc: _Acc, posture: dict[str, Any], top_risks: list[dict[str, Any]],
-              provenance: list[dict[str, Any]], computed_at: str | None) -> _Computed:
+              provenance: list[dict[str, Any]], computed_at: str | None,
+              quantum: dict[int, str] | None = None) -> _Computed:
+    from backend.utilities.cbom_sources import run_quantum as RQ
+
     classes = posture["pqc_classes"]
-    impacts = posture["impacts"]
+    # staging QA round 3 R3-03: posture's impacts plus the quantum-vulnerable public-key assets with no impact of their
+    # own (``run_quantum``), as the list row counts them: run #59 was "0 · A" with two Q1 Critical keys
+    impacts = RQ.add_impacts(posture["impacts"], quantum or {})
     severity = {k.lower(): int(impacts.get(k, 0)) for k in _IMPACTS}
     findings = sum(severity.values())
-    assets = int(posture["assets"])
+    # staging QA round 3 R3-02: the run's asset rows (coverage and deleted sources aside), the count of its list row,
+    # header, PDF and "All assets"; posture's distinct count (a certificate at several places once) is named beside it
+    assets = int(posture.get("asset_rows", posture["assets"]))
     readiness = posture["pqc_readiness_pct"]
     basis = dict(posture.get("readiness_basis") or {})
     vulnerable = int(classes.get("quantum-vulnerable", 0))
@@ -520,6 +527,8 @@ def _assemble(acc: _Acc, posture: dict[str, Any], top_risks: list[dict[str, Any]
     dashboard = {
         "card_data": {
             "total_crypto_assets": assets,
+            "distinct_assets": int(posture["assets"]),
+            "quantum_findings": len(quantum or {}),
             "total_crypto_vulnerabilities": findings,
             "total_informational": assets - findings,
             "total_weak_algorithms": acc.weak,
@@ -638,7 +647,10 @@ def _compute(session: Session, run: CbomCollectionRun, team_id: int, risk_model:
         view = shown(row, now) if row.asset_type != "coverage" else {}
         _add(acc, memo, row, view, ref[0], ref[1], now)
     top = _dashboard_top_risks(session, team_id, posture.get("top_risks") or [], memo, now)
-    return _assemble(acc, posture, top, _provenance(acc, jobs, sources, nodes), iso_z(now))
+    from backend.utilities.cbom_sources.run_quantum import quantum_findings
+
+    quantum = quantum_findings(session, team_id, int(run.id or 0), now=now)
+    return _assemble(acc, posture, top, _provenance(acc, jobs, sources, nodes), iso_z(now), quantum)
 
 
 def _dashboard_top_risks(session: Session, team_id: int, risks: list[dict[str, Any]], memo: _Memo,

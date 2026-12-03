@@ -127,6 +127,29 @@ class SourcesRow:
     key_size: int | None = field(default=None, compare=False, repr=False)
 
 
+# staging QA round 3 minor: the collector's codes as the run page labels them (frontend RunResults.tsx TARGET_LABEL); a
+# document prints the words, never the bare code ("host_key_changed")
+REASON_LABELS = {
+    "unreachable": "Unreachable", "refused": "Connection refused", "timeout": "Timed out", "no_route": "No route",
+    "auth_failed": "Login failed", "mfa_required": "MFA required", "host_key_changed": "Host key changed",
+    "host_key_mismatch": "Host certificate refused", "identity_unverified": "Server not verified",
+    "kex_unsupported": "Key exchange not supported", "sudoers_missing": "Sudoers missing",
+    "rbac_denied": "Kubernetes RBAC denied", "sudo_denied": "Sudo refused", "winrm_denied": "WinRM shell refused",
+    "tls_unavailable": "No TLS", "not_supported": "Not supported", "login_failed": "Login failed",
+    "skipped_never_scan": "Skipped: never-scan list", "skipped_window": "Skipped: scan window closed",
+    "skipped_stop": "Skipped: scanning stopped", "skipped_deadline": "Skipped: time limit",
+    "skipped_cancelled": "Skipped: cancelled", "skipped_credential_refused": "Skipped: credential refused",
+    "not_started": "Not started",
+}
+_REASON_CODE = re.compile(r"\b(" + "|".join(sorted(REASON_LABELS, key=len, reverse=True)) + r")\b")
+
+
+def reason_text(text: Any) -> str:
+    """``text`` with every collector code in it in words ("run #51: host_key_changed" -> "run #51: Host key changed").
+    Free text around the codes is kept."""
+    return _REASON_CODE.sub(lambda m: REASON_LABELS[m.group(1)], str(text or ""))
+
+
 # a collect job that finished without a collection (``jobs.TERMINAL`` minus success)
 FAILED_ATTEMPT = frozenset({"failure", "cancelled", "expired"})
 
@@ -922,6 +945,7 @@ __all__ = [
     "ORIGIN_SOURCES",
     "REMEDIATION_BUCKET",
     "FAILED_ATTEMPT",
+    "REASON_LABELS",
     "Collection",
     "Resolution",
     "SourcesResult",
@@ -936,6 +960,7 @@ __all__ = [
     "dedup_counts",
     "is_deleted_source",
     "latest_attempt_failed",
+    "reason_text",
     "latest_collections",
     "latest_jobs",
     "link_certificates",

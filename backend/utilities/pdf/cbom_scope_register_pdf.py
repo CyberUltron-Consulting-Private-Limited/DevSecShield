@@ -365,7 +365,9 @@ def _sources_attempt_parts(source: SourceAgg) -> tuple[str, str, str]:
     if attempt_id == current_id:
         return "SUCCESS", "low", f"run #{current_id}"
     status = str(source.last_attempt_status or "").strip().lower()
-    reason = f" ({source.last_attempt_reason})" if source.last_attempt_reason else ""
+    from backend.utilities.cbom_sources.collections_view import reason_text
+
+    reason = f" ({reason_text(source.last_attempt_reason)})" if source.last_attempt_reason else ""
     detail = (f"run #{attempt_id}{reason}, {fmt_date_utc(source.last_attempt_at)}; figures reflect run "
               f"#{current_id} of {fmt_date_utc(source.last_scanned)}")
     if status == STATUS_FAILURE:
@@ -748,13 +750,19 @@ def _basis_rows(view: TeamCbomView) -> list[list[object]]:
     ]
 
 
+def status_word(status: object) -> str:
+    """A scan status in words ("NOT_STARTED" -> "Not started"; staging QA round 3 minor: D1 printed the raw value)."""
+    text = str(status or "").strip().lower()
+    return {"failure": "Failed", "success": "Completed"}.get(text, text.replace("_", " ").capitalize() or _DASH)
+
+
 def _excluded_row(facts: ScanFacts) -> list[object]:
     return [
         f"#{_num(facts.scan_id)}",
         facts.title,
         facts.source_label,
         fmt_date_utc(facts.created_at),
-        facts.status,
+        status_word(facts.status),
         _EXCLUDED_REASONS.get(facts.exclusion or "", _EXCLUDED_REASON_DEFAULT),
     ]
 

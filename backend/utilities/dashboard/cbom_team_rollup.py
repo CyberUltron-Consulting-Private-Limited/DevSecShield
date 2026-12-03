@@ -837,10 +837,13 @@ class TeamCbomView:
         changed ID with identical content, because D2's live run count and D10's vendor statuses, which move with
         the clock, were in every document's digest). ``None``: every part (the team-wide fingerprint header)."""
         content = _document_content(self, number)
-        if not content:
+        if not content and number is None:
             return self.fingerprint
         text = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
-        return hashlib.sha256(f"{self.fingerprint}|content|{text}".encode("utf-8", "replace")).hexdigest()[:12]
+        # staging QA round 3 minor: the document's own number is in its digest, so two documents of one edition never
+        # share a Document ID (D1 and D12 printed the same 8 characters)
+        own = f"|D{int(number)}" if number is not None else ""
+        return hashlib.sha256(f"{self.fingerprint}{own}|content|{text}".encode("utf-8", "replace")).hexdigest()[:12]
 
     @property
     def is_empty(self) -> bool:
@@ -3530,13 +3533,44 @@ def unread_text(source: Any) -> tuple[str, str]:
     run_id, status = source.get("last_attempt_run_id"), str(source.get("last_attempt_status") or "")
     if run_id is None:
         return "NEVER RUN", "no collection attempted"
+    from backend.utilities.cbom_sources.collections_view import reason_text
+
     reason = source.get("last_attempt_reason")
-    detail = f"run #{run_id}" + (f": {reason}" if reason else "")
+    detail = f"run #{run_id}" + (f": {reason_text(reason)}" if reason else "")  # a code in words (stg3 minor)
     if status in ("failure", "expired", "cancelled"):
         return ("FAILED" if status == "failure" else status.upper()), detail
     if status == "success":  # a collection that read nothing (``read_nothing``)
         return "NOTHING READ", detail
     return "NOT COMPLETED", detail
+
+
+def latest_attempt_text(collection: Any) -> tuple[str, str]:
+    """``(status, detail)`` of a counted collection's source's latest attempt, as D1's "Last attempt" cell and D2's
+    Appendix A print it (staging QA round 3 R3-05): ("SUCCESS", "run #7") when this collection is the latest attempt,
+    else the failed attempt as ``unread_text`` words it, with the date the figures were read ("FAILED", "run #9:
+    unreachable, 2026-12-01; figures reflect run #7 of 2026-11-28")."""
+    from backend.utilities.cbom_sources.collections_view import latest_attempt_failed
+
+    if not latest_attempt_failed(collection):
+        return "SUCCESS", f"run #{int(getattr(collection, 'run_id', 0) or 0)}"
+    def day(moment: Any) -> str:
+        found = _utc(moment)
+        return found.date().isoformat() if found is not None else "an unknown date"
+
+    tail = f"; figures reflect run #{int(collection.run_id)} of {day(collection.observed_at)}"
+    history = dict(getattr(collection, "history", None) or {})
+    if history.get("last_attempt_run_id") is None:  # a newer attempt that read nothing, no history loaded
+        return "NOTHING READ", f"newest attempt {day(getattr(collection, 'newer_attempt_at', None))}{tail}"
+    status, detail = unread_text(history)
+    at = history.get("last_attempt_at")
+    return status, detail + (f", {day(at)}" if at else "") + tail
+
+
+def failed_latest_collections(view: Any) -> tuple[Any, ...]:
+    """The counted collections whose source's latest attempt failed (``collections_view.latest_attempt_failed``)."""
+    from backend.utilities.cbom_sources.collections_view import latest_attempt_failed
+
+    return tuple(c for c in current_collections(view) if latest_attempt_failed(c))
 
 
 def current_collections(view: Any) -> tuple[Any, ...]:

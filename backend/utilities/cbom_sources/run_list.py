@@ -229,6 +229,17 @@ def grouped_counts(session: Session, team_id: int, run_ids: Iterable[int]) -> di
                 out[run]["risk_data"]["total_quantum_vulnerable"] -= 1
             elif new is True and old is not True:
                 out[run]["risk_data"]["total_quantum_vulnerable"] += 1
+    # staging QA round 3 R3-03: a quantum-vulnerable public-key asset with no impact of its own is a finding of its
+    # quantum risk grade's word (``run_quantum``, the one rule of the card, the list and the PDF), not informational
+    from backend.utilities.cbom_sources.run_quantum import quantum_findings
+
+    for run in ids:
+        risk = out[run]["risk_data"]
+        for impact in quantum_findings(session, team_id, run).values():
+            field = _IMPACTS.get(impact)
+            if field:
+                risk[field] += 1
+                risk["total_informational"] -= 1
     return out
 
 
