@@ -22,8 +22,19 @@ import {
   type CbomSchedule,
 } from "@/utils/api/cbom_ops";
 
+import { listCbomSources } from "@/utils/backend_api";
+
+import { cbomSourcesKeys } from "./keys";
 import { formatDateTime } from "./logic";
-import { deleteScheduleText, SCHEDULE_GROUPS, scheduleBody, scheduleDraft, type ScheduleDraft } from "./scheduleForm";
+import {
+  deleteScheduleText,
+  pickableSources,
+  SCHEDULE_GROUPS,
+  scheduleBody,
+  scheduleDraft,
+  scheduleProblem,
+  type ScheduleDraft,
+} from "./scheduleForm";
 import { Checkbox2, ConfirmDialog, EmptyState, ErrorBlock, Field, LoadingBlock, SectionCard, StatusBadge } from "./shared";
 
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -48,10 +59,22 @@ function ScheduleForm({ teamId, timezone, editing, onDone }: {
   const set = <K extends keyof ScheduleDraft>(key: K, value: ScheduleDraft[K]) => setDraft((d) => ({ ...d, [key]: value }));
   const [error, setError] = useState<string | null>(null);
   const prefix = editing ? `sched-${editing.id}` : "sched";
+  // staging QA stg3 Q4-12: the sources the schedule scans are picked here (none by default)
+  const sourcesQuery = useQuery({
+    queryKey: cbomSourcesKeys.sources(teamId),
+    queryFn: () => listCbomSources(teamId),
+    retry: 1,
+  });
+  const allSources = sourcesQuery.data?.sources ?? [];
+  const shown = pickableSources(allSources, draft.groups);
+  const problem = scheduleProblem({ ...draft, sourceIds: draft.sourceIds.filter((id) => shown.some((src) => src.id === id)) });
+  const toggleSource = (id: number, on: boolean) => setDraft((d) => ({
+    ...d, sourceIds: on ? [...d.sourceIds.filter((x) => x !== id), id] : d.sourceIds.filter((x) => x !== id),
+  }));
   const save = useMutation({
     mutationFn: () => editing
-      ? updateCbomSchedule(teamId, editing.id, scheduleBody(draft, editing))
-      : createCbomSchedule(teamId, scheduleBody(draft)),
+      ? updateCbomSchedule(teamId, editing.id, scheduleBody(draft, editing, allSources))
+      : createCbomSchedule(teamId, scheduleBody(draft, null, allSources)),
     onSuccess: () => {
       toast.success(editing ? "Schedule saved" : "Schedule added");
       queryClient.invalidateQueries({ queryKey: cbomOpsKeys.schedules(teamId) });
@@ -108,6 +131,31 @@ function ScheduleForm({ teamId, timezone, editing, onDone }: {
           </Checkbox2>
         ))}
       </div>
+      <Field infoId="cbsrc.sched.sources" label="Sources to scan" htmlFor={`${prefix}-sources`} required
+             hint="Pick at least one. A schedule never scans every source (or every network range) by default">
+        <div id={`${prefix}-sources`} role="group" aria-label="Sources to scan" data-testid="schedule-sources"
+             className="max-h-48 overflow-y-auto rounded-md border border-zinc-200 dark:border-zinc-700 p-2 space-y-1">
+          {sourcesQuery.isLoading && <p className="text-xs text-zinc-500">Loading sources…</p>}
+          {!sourcesQuery.isLoading && shown.length === 0 && (
+            <p className="text-xs text-zinc-500">No source in the ticked groups. Add a source first, or tick another group.</p>
+          )}
+          {shown.map((src) => (
+            <label key={src.id} htmlFor={`${prefix}-src-${src.id}`}
+                   className="flex items-center gap-2 text-sm text-zinc-700 dark:text-zinc-300 cursor-pointer">
+              {/* infotip-shared: one source of the "Sources to scan" field, whose label carries the tip */}
+              <input id={`${prefix}-src-${src.id}`} type="checkbox" className="h-4 w-4 accent-blue-600 shrink-0"
+                     checked={draft.sourceIds.includes(src.id)} onChange={(e) => toggleSource(src.id, e.target.checked)} />
+              <span className="break-all">{src.name}</span>
+              <span className="text-xs text-zinc-500">{src.kind_label}{src.enabled ? "" : " · disabled"}</span>
+            </label>
+          ))}
+        </div>
+        {editing && (editing.source_ids ?? []).length === 0 && (
+          <p className="text-xs text-amber-700 dark:text-amber-400 mt-1">
+            This schedule used to scan every source of its groups. Pick the sources it should keep scanning.
+          </p>
+        )}
+      </Field>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <Field infoId="cbsrc.sched.min_crit" label="Only sources with criticality" htmlFor={`${prefix}-crit`}>
           <Select value={draft.minCrit} onValueChange={(v) => set("minCrit", v)}>
@@ -128,8 +176,9 @@ function ScheduleForm({ teamId, timezone, editing, onDone }: {
         )}
       </div>
       {error && <p className="text-xs text-red-600 dark:text-red-400" role="alert">{error}</p>}
+      {!error && problem && <p className="text-xs text-zinc-500" data-testid="schedule-problem">{problem}</p>}
       <div className="flex gap-2">
-        <Button type="submit" size="sm" className="cursor-pointer" disabled={save.isPending}
+        <Button type="submit" size="sm" className="cursor-pointer" disabled={save.isPending || !!problem}
                 data-testid={editing ? `schedule-save-${editing.id}` : "schedule-save"}>
           {editing ? "Save schedule" : "Add schedule"}
         </Button>

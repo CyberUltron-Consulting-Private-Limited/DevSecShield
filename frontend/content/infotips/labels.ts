@@ -654,6 +654,7 @@ export const INFO_TIP_LABELS = {
   "cbsrc.sched.groups": "Groups",
   "cbsrc.sched.min_crit": "Only sources with criticality",
   "cbsrc.sched.soc": "SOC agreement for schedules",
+  "cbsrc.sched.sources": "Sources a schedule scans",
   "cbsrc.compare.with": "Compare with",
   "cbsrc.sidebar.include": "Include CBOM Sources",
   "cbsrc.sidebar.soc": "SOC agreement",
