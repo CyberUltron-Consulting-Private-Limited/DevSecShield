@@ -355,7 +355,7 @@ def test_post_keeps_the_client_name_out_of_the_url_and_the_log(api, capsys):
     ({"hide_evidence": "yes"}, "hide_evidence"),
     ({"hide_evidence": 1}, "hide_evidence"),
     ({"prepared_for": "A" * 121}, "prepared_for"),
-    ({"prepared_for": "東京銀行"}, "prepared_for"),
+    ({"prepared_for": "한국은행"}, "prepared_for"),  # Hangul: no report font draws it
     ({"title": 7}, "title"),
     ({"severities": ["high", 3]}, "severities"),
     ({"prepard_for": "Acme"}, "prepard_for"),  # a typo is refused, never a silent full report

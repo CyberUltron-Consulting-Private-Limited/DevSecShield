@@ -66,6 +66,23 @@ export const TEXT_RANGES = [
   [0x20b9, 0x20b9],
   [0xa8e0, 0xa8ff],
 ] as const;
+/** The other scripts the report's body fonts draw: Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada,
+ * Malayalam, and Chinese / Japanese (QA stg3 Q3-11). A whole block passes here; the server also requires the glyph. */
+export const BODY_SCRIPT_RANGES = [
+  [0x0980, 0x09ff],
+  [0x0a00, 0x0a7f],
+  [0x0a80, 0x0aff],
+  [0x0b00, 0x0b7f],
+  [0x0b80, 0x0bff],
+  [0x0c00, 0x0c7f],
+  [0x0c80, 0x0cff],
+  [0x0d00, 0x0d7f],
+  [0x3000, 0x30ff],
+  [0x3400, 0x4dbf],
+  [0x4e00, 0x9fff],
+  [0xf900, 0xfaff],
+  [0xff00, 0xffef],
+] as const;
 /** What Python's str.strip() removes from both ends (every str.isspace() code point; not U+FEFF, which is refused). */
 export const STRIP_RANGES = [
   [0x0009, 0x000d],
@@ -178,8 +195,10 @@ const isCp1252 = (ch: string) => {
 };
 const inTextRanges = (ch: string) => {
   const code = ch.codePointAt(0) ?? 0;
-  return TEXT_RANGES.some(([low, high]) => code >= low && code <= high);
+  return [...TEXT_RANGES, ...BODY_SCRIPT_RANGES].some(([low, high]) => code >= low && code <= high);
 };
+/** The refusal for text the report fonts cannot draw (the server's SCRIPTS_ERROR). */
+export const SCRIPTS_ERROR = "can only use Latin, Greek, Cyrillic, Indian-script, Chinese or Japanese characters";
 /** Every character is Windows-1252 or in TEXT_RANGES (the server's `text_supported`). */
 export const textSupported = (text: string) => [...text].every((ch) => isCp1252(ch) || inTextRanges(ch));
 // Python's unicodedata categories Cc (controls), Cf (format), Zl and Zp (line and paragraph separators), except the
@@ -211,7 +230,7 @@ export function validateText(field: TextField, raw: string): { value: string; er
   const limit = TEXT_MAX[field];
   if ([...value].length > limit) return { value, error: `must be ${limit} characters or fewer` };
   if (NOT_ONE_LINE.test(value)) return { value, error: "must be one line of plain text" };
-  if (!textSupported(value)) return { value, error: "can only use Latin, Greek, Cyrillic or Devanagari characters" };
+  if (!textSupported(value)) return { value, error: SCRIPTS_ERROR };
   if (STRAY_MARK.test(value)) return { value, error: "has a vowel sign or accent that follows no letter" };
   return { value, error: null };
 }
