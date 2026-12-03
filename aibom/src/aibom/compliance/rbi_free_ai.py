@@ -15,9 +15,12 @@ from aibom.compliance.base import (
     CheckResult,
     Requirement,
     deployed_sites,
-    has_license,
     healthcare_profile,
     is_deidentified,
+    model_carded,
+    model_components,
+    model_hashed,
+    model_licensed,
     models,
     register_applicability,
     register_check,
@@ -136,17 +139,20 @@ def _inventory(r: ScanResult, req: Requirement) -> CheckResult:
 
 @register_check(R_16_1)
 def _model_card(r: ScanResult, req: Requirement) -> CheckResult:
-    ms = models(r)
+    ms = model_components(r)  # weight files included (QA stg3 Q3-05)
     if not ms:
         return NA("no model component")
-    bad = [
-        m.bom_ref
-        for m in ms
-        if not (m.model_card.model_architecture or m.model_card.task)
-    ]
+    bad = [m.bom_ref for m in ms if not model_carded(r, m)]
     if bad:
-        return FAIL(f"{len(bad)} model(s) lack technical model-card documentation", bad)
-    return PASS("every model has model-card technical documentation", [m.bom_ref for m in ms])
+        return FAIL(
+            f"{len(bad)} of {len(ms)} model(s) lack technical model-card "
+            "documentation",
+            bad,
+        )
+    return PASS(
+        f"every one of {len(ms)} model(s) has model-card technical documentation",
+        [m.bom_ref for m in ms],
+    )
 
 
 @register_check(R_16_2)
@@ -189,13 +195,18 @@ def _metrics(r: ScanResult, req: Requirement) -> CheckResult:
 
 @register_check(R_16_5)
 def _integrity(r: ScanResult, req: Requirement) -> CheckResult:
-    ms = models(r)
+    ms = model_components(r)  # weight files included (QA stg3 Q3-05)
     if not ms:
         return NA("no model component")
-    bad = [m.bom_ref for m in ms if not (m.hashes and has_license(m))]
+    bad = [m.bom_ref for m in ms if not (model_hashed(m) and model_licensed(r, m))]
     if bad:
-        return FAIL(f"{len(bad)} model(s) lack integrity hash or license", bad)
-    return PASS("model integrity verified (hash + license)", [m.bom_ref for m in ms])
+        return FAIL(
+            f"{len(bad)} of {len(ms)} model(s) lack integrity hash or license", bad
+        )
+    return PASS(
+        f"model integrity verified (hash + license) for all {len(ms)} model(s)",
+        [m.bom_ref for m in ms],
+    )
 
 
 @register_check(R_7_1)

@@ -40,7 +40,7 @@ from aibom.model.result import (
 from aibom.scan.parsers.config_json import parse_config
 from aibom.scan.parsers.dataset_card import parse_dataset_card
 from aibom.scan.parsers.model_card import ParsedModelCard, parse_model_card
-from aibom.scan.parsers.model_file import find_model_files, sha256_hash
+from aibom.scan.parsers.model_file import find_model_files, model_file_ref, sha256_hash
 from aibom.scan.registry import ScanContext, Scanner, register
 from aibom.scan.safe_files import is_regular_file
 
@@ -239,7 +239,7 @@ class ModelRepoScanner(Scanner):
         # Link the model to each weight FILE (emitted as its own component by the
         # model-file scanner, which runs first) via a depends_on edge.
         for wf in find_model_files(root):
-            ref = f"modelfile-{wf.name.lower()}"
+            ref = model_file_ref(root, wf)
             if ctx.has_ref(ref):
                 ctx.add_edge(model.bom_ref, REL_DEPENDS_ON, ref)
 
