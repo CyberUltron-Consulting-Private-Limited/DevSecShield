@@ -151,7 +151,7 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres # throwaway, CI-only database on the runner's loopback
           POSTGRES_DB: postgres
-        # A free host port, not 5432: the self-hosted runners share one host, where two suites run at once.
+        # A free host port, not 5432: never assume the runner's port is free.
         ports:
           - 5432
         options: >-
@@ -174,7 +174,7 @@ jobs:
           persist-credentials: false
 
       - name: Free disk space
-        # Only on GitHub's runners: the self-hosted ones have no sudo for the job and a disk of their own.
+        # Needs sudo, which GitHub's runners give the job.
         if: inputs.free-disk-space && runner.environment == 'github-hosted'
         working-directory: .
         run: |
@@ -223,19 +223,6 @@ jobs:
           # shellcheck disable=SC2086 # PKGS is a word list
           sudo apt-get install -y -qq --no-install-recommends $PKGS > /dev/null
           echo "installed: $PKGS"
-
-      - name: System packages (installed on the self-hosted runners' host)
-        if: inputs.apt-packages != '' && runner.environment == 'self-hosted'
-        env:
-          PKGS: ${{ inputs.apt-packages }}
-        run: |
-          missing=""
-          for p in $PKGS; do dpkg-query -W -f='${Status}' "$p" 2> /dev/null | grep -q 'install ok installed' || missing="$missing $p"; done
-          if [ -n "$missing" ]; then
-            echo "::error::not installed on the self-hosted runners' host:$missing (the job has no sudo; install them there)"
-            exit 1
-          fi
-          echo "present: $PKGS"
 
       - name: Setup
         if: inputs.setup-command != ''

@@ -41,9 +41,9 @@ permissions:
   contents: read
 
 concurrency:
-  # Suffix -hosted breaks a deadlock where a prior dss-vm-queued ci-gate (same PR number) never
-  # acquired a runner and held the concurrency group forever, so ubuntu-latest runs stayed pending
-  # with 0 jobs. Revert the suffix once zombie dss-vm runs are cancelled in the Actions UI.
+  # The -hosted suffix (2026-11-30) keeps these runs out of the old group, where runs queued for the retired
+  # self-hosted runners held it with 0 jobs. Every job runs on GitHub-hosted runners (deploy/staging/README.md,
+  # "Runners").
   group: ci-${{ github.event.pull_request.number || github.ref }}-hosted
   # A new push to a PR cancels the older run. On dev / staging / main a running run is not cancelled, but GitHub
   # keeps only one PENDING run per group: with several quick merges, the middle commits can end up with no result.
@@ -345,7 +345,7 @@ jobs:
         python -m pytest tests -q -p no:cacheprovider
         -o addopts="" --durations=15 --junitxml="$GITHUB_WORKSPACE/test-reports/backend-junit.xml"
       artifact-paths: test-reports/
-      # GitHub-hosted runners are slower than dss-vm (2–4 vCPU vs 24); 35m timed out mid-suite.
+      # On GitHub's 4-vCPU runner 35m timed out mid-suite.
       timeout-minutes: 90
 
   aibom:
