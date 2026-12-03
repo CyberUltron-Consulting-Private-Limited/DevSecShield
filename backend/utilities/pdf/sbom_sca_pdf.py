@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.units import inch
-from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, TableStyle
+from reportlab.platypus import Flowable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 
 from backend.utilities.dashboard.risk_scale import (
     POSTURE_KEY,
@@ -29,6 +29,7 @@ from backend.utilities.dashboard.sbom_rows import (
 )
 from backend.utilities.pdf.report_context import ReportContext, details_note, join_parts
 from backend.utilities.pdf.report_branding import (
+    SBOM_UNVERIFIED_METHOD,
     report_generated,
     append_report_masthead,
     COLOR_WHITE,
@@ -36,6 +37,7 @@ from backend.utilities.pdf.report_branding import (
     append_executive_summary,
     compute_posture_risk_score,
     append_findings_catalog,
+    bound_row_heights,
     build_finding_section,
     count_label,
     escape_html,
@@ -51,6 +53,7 @@ from backend.utilities.pdf.report_branding import (
     severity_color,
     split_scan_payload,
     styled_data_table,
+    unverified_headline,
 )
 
 _INVENTORY_FIX_PLACEHOLDERS = {
@@ -178,7 +181,8 @@ def _package_chunks(cells: List[List[Any]], widths: List[float]) -> List[tuple]:
     out: List[tuple] = []
     start, height = 0, 0.0
     for i, row in enumerate(cells):
-        h = max(cell.wrap(w - _CELL_PADDING_PT, 10_000)[1] for cell, w in zip(row, widths)) + _CELL_PADDING_PT
+        h = max(cell.wrap(w - _CELL_PADDING_PT, 10_000)[1] if isinstance(cell, Flowable) else 0.0
+                for cell, w in zip(row, widths)) + _CELL_PADDING_PT
         if i > start and (i - start >= _PACKAGE_ROWS_PER_PANEL or height + h > _PANEL_BUDGET_PT):
             out.append((start, cells[start:i]))
             start, height = i, 0.0
@@ -200,10 +204,18 @@ def _append_package_panels(
         [Paragraph(escape_html(c or "—"), styles["mono_cell" if i < 2 else "table_cell"]) for i, c in enumerate(row)]
         for row in lines
     ]
-    for offset, cells in _package_chunks(all_cells, widths):
-        chunk = cells
-        end = offset + len(chunk)
-        meta = f"{len(lines)} packages" if offset == 0 else f"{offset + 1}–{end} of {len(lines)}"
+    # a package line taller than MAX_ROW_HEIGHT (a very long name or licence list) is split into continuation rows
+    # first, so a panel never holds one row taller than a page (LayoutError, review 6131653658 m2); ``numbers`` keeps
+    # the package each row belongs to, for the panel's "a–b of N"
+    rows: List[List[Any]] = []
+    numbers: List[int] = []
+    for number, cells in enumerate(all_cells, start=1):
+        parts = bound_row_heights([cells], widths, h_pad=8, v_pad=7, continued_suffix="(cont.)")
+        rows.extend(parts)
+        numbers.extend([number] * len(parts))
+    for offset, cells in _package_chunks(rows, widths):
+        first, last = numbers[offset], numbers[offset + len(cells) - 1]
+        meta = f"{len(lines)} packages" if offset == 0 else f"{first}–{last} of {len(lines)}"
         heading = title if offset == 0 else f"{title} (cont.)"
         table = styled_data_table(headers, cells, styles=styles, col_widths=widths)
         table.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0, COLOR_WHITE)]))  # the panel draws the box
@@ -358,7 +370,11 @@ def _append_sbom_elements_section(story: List[Any], raw: Dict[str, Any], styles:
         "publishes one; a version guessed from a range gets none."), styles["muted"]))
     facts = [f"SBOM file: serial {bom.get('serialNumber') or '—'}, SHA-256 (canonical JSON) {bom_sha256(bom)}"]
     graph = _meta_prop(bom, "dss:dependency_graph")
-    if graph and graph != "declared":
+    if graph == "flat":  # QA3 N20: every component hangs off the subject; the transitive graph was not resolved
+        facts.append("Dependency graph: flat — every component is listed as a direct dependency of the subject and "
+                     "none has relationships of its own (no lock file resolved them), so the dependency relationship "
+                     "is partial (CycloneDX compositions: unknown).")
+    elif graph and graph != "declared":
         facts.append(f"Dependency graph: {graph} — only edges the inventory tools declared are listed; the "
                      "relationships of the other components are unknown (CycloneDX compositions: incomplete).")
     db_built = _meta_prop(bom, "dss:grype_db_built")
@@ -562,8 +578,9 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         ("Packages affected", str(len(unique_packages))),
         ("Likely fixable via upgrade/update", str(fixable_count)),
         ("Risk score", "Incomplete scan (no package inventoried)" if risk is None
-         else f"{risk['score']} / 100 · grade {risk['grade']} · {risk['label']}"
-              + (" (unverified: worst case of guessed-version matches)" if risk_status == "unverified" else "")
+         # only guessed-version matches: their worst case, "Unverified · worst case F", never "Critical risk" (QA3 N5)
+         else (f"{risk['score']} / 100 · {unverified_headline(risk['grade'])} (of guessed-version matches)"
+               if risk_status == "unverified" else f"{risk['score']} / 100 · grade {risk['grade']} · {risk['label']}")
               + (f" · {risk_note}" if risk_note else "")),
         ("Report generated", report_generated(long=True)),
     ]
@@ -594,8 +611,11 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         # no package inventoried: "incomplete", never grade A; only guessed-version matches: their worst case,
         # marked unverified (risk_scale statuses)
         risk_override=(("—", "—", "Incomplete scan") if risk is None else
-                       (risk["score"], risk["grade"], f"{risk['label']} (unverified)") if risk_status == "unverified"
-                       else None),
+                       (risk["score"], risk["grade"], unverified_headline(risk["grade"]))
+                       if risk_status == "unverified" else None),
+        # amber, not the red of a confirmed Critical, and the method says what "unverified" means (QA3 N5)
+        risk_unverified=risk_status == "unverified",
+        method_note=SBOM_UNVERIFIED_METHOD if unverified else None,
       )
 
     catalog_part: List[Any] = []

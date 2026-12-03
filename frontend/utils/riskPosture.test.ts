@@ -130,10 +130,10 @@ test("round 2 (review 6064315680): a no-score status is never read from #500's f
 test("round 2: guessed-version matches are flagged, and only-guessed scans keep a tier", () => {
   const unv = { risk_posture: { score: 100, grade: "F", label: "Critical risk", weighted: 100 }, risk_posture_status: "unverified",
                 risk_unverified: { count: 10, worst: "critical" } };
-  assert.equal(riskCellText(unv), "100 · F (unverified)");
+  assert.equal(riskCellText(unv), "Unverified · worst case F");  // pre-staging QA round 3, N5
   assert.equal(postureScore(unv), 100);
   assert.ok(matchesRiskTier(postureScore(unv), "critical"));
-  assert.match(riskCellHint(unv) ?? "", /^worst case of guessed-version matches/);
+  assert.equal(riskCellHint(unv), "100 of 100 · worst case of 10 guessed-version matches");
   const noted = { risk_posture: { score: 4, grade: "A", label: "Low risk", weighted: 1 }, risk_posture_status: "scored",
                   risk_unverified: { count: 10, worst: "critical" } };
   assert.equal(riskCellText(noted), "4 · A");
@@ -188,9 +188,9 @@ test("round 4 (review 6066492618): a CBOM's unconfirmed settings are unverified,
   const only = { risk_posture: { score: 70, grade: "F", label: "Critical risk", weighted: 10 }, risk_posture_status: "unverified",
                  risk_unverified: { count: 1, worst: "critical", kind: "unconfirmed_setting",
                                     worst_case: { score: 70, grade: "F", label: "Critical risk", weighted: 10 } } };
-  assert.equal(riskCellText(only), "70 · F (unverified)");
+  assert.equal(riskCellText(only), "Unverified · worst case F");
   assert.equal(riskCellNote(only), "unverified: 1 unconfirmed setting (worst: Critical)");
-  assert.match(riskCellHint(only) ?? "", /^worst case of unconfirmed settings/);
+  assert.equal(riskCellHint(only), "70 of 100 · worst case of 1 unconfirmed setting");
   const two = { ...only, risk_unverified: { ...only.risk_unverified, count: 2 } };
   assert.equal(riskCellNote(two), "unverified: 2 unconfirmed settings (worst: Critical)");
   // the backend says the same words

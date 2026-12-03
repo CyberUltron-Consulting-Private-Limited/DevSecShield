@@ -1068,7 +1068,7 @@ def _dependencies(
     its salt), and a crypto library ``provides`` the algorithms in the files that
     import it.
     """
-    present = {c.bom_ref for c in result.components}
+    present = {c.bom_ref for c in result.bom_components()}
     present |= {
         str(c.get("bom-ref")) for c in components or [] if c.get("bom-ref")
     }
@@ -1082,7 +1082,7 @@ def _dependencies(
         if dst not in bucket:
             bucket.append(dst)
 
-    for edge in result.edges:
+    for edge in result.bom_edges():  # never an edge to a model mention (QA3 N3)
         uses.setdefault(edge.src, [])
         if edge.dst not in uses[edge.src]:
             uses[edge.src].append(edge.dst)
@@ -1165,20 +1165,28 @@ def emit_cyclonedx(result: ScanResult) -> dict[str, Any]:
             ),
         }
         for m in mentions
+    ] + [
+        # the model names only listed in a catalog / document / test: evidence of the
+        # application's declared catalogue, one property per name, never a model
+        # component (QA3 N3); name, kind of mention and file only, no source text
+        {"name": "aibom:modelMention", "value": json.dumps(m, sort_keys=True)}
+        for m in result.model_mentions()
     ]
 
     # C9 crypto dependency graph: index the algorithm assets once so certificate/
     # protocol/material assets resolve their *Ref / cryptoRefArray links. Only a
     # certificate naming an algorithm ABSENT from the inventory adds a synthesized
     # asset (kept in ``synth``, appended after the scanned components).
-    index = _algorithm_index(result.components)
+    # a model only named in a catalog / doc / test is not a component (QA3 N3)
+    listed = result.bom_components()
+    index = _algorithm_index(listed)
     synth: dict[str, dict[str, Any]] = {}
     # AI services and endpoints are CycloneDX ``services`` (endpoints, auth, trust
     # boundary, data flow), not application components.
-    services = [_emit_service(c) for c in result.components if c.kind in SERVICE_KINDS]
+    services = [_emit_service(c) for c in listed if c.kind in SERVICE_KINDS]
     components = [
         _emit_component(c, index, synth)
-        for c in result.components
+        for c in listed
         if c.kind not in SERVICE_KINDS
     ]
     components.extend(synth[ref] for ref in sorted(synth))

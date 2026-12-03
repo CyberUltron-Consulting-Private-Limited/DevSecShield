@@ -214,6 +214,7 @@ PYTHON_RULES: tuple[CryptoRule, ...] = (
     CryptoRule(_PY, _PYCA, "ed25519", "Ed25519PrivateKey", "ed25519", ()),
     CryptoRule(_PY, _PYCA, "ed448", "Ed448PrivateKey", "ed448", ()),
     CryptoRule(_PY, _PYCA, "x25519", "X25519PrivateKey", "x25519", ()),
+    CryptoRule(_PY, _PYCA, "x448", "X448PrivateKey", "x448", ()),
     # --- pyca RSA padding (arg-roles PADDING + OPERATION; RSA-in-use => an RSA
     #     asset). OPERATION separates an RSA encrypt (``pub.encrypt(m, PKCS1v15())``
     #     — a Bleichenbacher break) from an RSA sign (``priv.sign(m, PKCS1v15())`` —
@@ -295,6 +296,7 @@ JAVA_RULES: tuple[CryptoRule, ...] = (
     _bc_rule(r"(?:Ed448Signer|Ed448KeyPairGenerator)", "ed448"),
     _bc_rule(r"ECDSASigner", "ecdsa"),
     _bc_rule(r"(?:X25519Agreement|X25519KeyPairGenerator)", "x25519"),
+    _bc_rule(r"(?:X448Agreement|X448KeyPairGenerator)", "x448"),
     _bc_rule(r"HMac", "hmac"),
     # --- BouncyCastle PQC (FIPS 203/204 spellings) ---
     _bc_rule(r"(?:MLKEMEngine|KyberEngine|MLKEMKeyPairGenerator)", "kyber"),
@@ -409,6 +411,7 @@ LITERAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("ed25519", re.compile(r"\bEd25519\b", _F)),
     ("ed448", re.compile(r"\bEd448\b", _F)),
     ("x25519", re.compile(r"\bX25519\b", _F)),
+    ("x448", re.compile(r"\bX448\b", _F)),
     ("ecdh", re.compile(r"\bECDH\b", _F)),
     ("dh", re.compile(r"\bDiffieHellman\b|\bcreateDiffieHellman\b", _F)),
     # Plain DSA, but NOT the "DSA" inside PQC "ML-DSA" / "SLH-DSA" (a hyphen or

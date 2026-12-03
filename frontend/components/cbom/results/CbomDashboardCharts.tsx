@@ -4,7 +4,7 @@
 // strength, quantum readiness, risk score per finding, remediation metrics). Moved unchanged out of CbomResults.tsx
 // (CB-38) so the code-scan page and the Sources run page render the same charts from a CbomScanDashboardData.
 
-import { NOT_ASSESSED_TEXT, notAssessedReason } from "@/utils/riskPosture";
+import { NOT_ASSESSED_TEXT, notAssessedReason, riskTone, toneScore } from "@/utils/riskPosture";
 import { useMemo } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 import { Progress } from "@/components/ui/progress";
 import type { CbomScanDashboardData, CbomFinding } from "@/utils/backend_api";
-import { quantumReadinessBars, readinessText } from "@/utils/cbomReadiness";
+import { quantumReadinessBars, readinessJudged, readinessText } from "@/utils/cbomReadiness";
 import { OWASP_KEY_TO_LABEL, COMPLIANCE_KEY_TO_LABEL, OWASP_COLORS } from "@/lib/owasp-compliance-labels";
 import { FRAMEWORK_LABELS } from "@/components/compliance/frameworkLabels";
 import {
@@ -124,17 +124,33 @@ export function riskScoreHint(c: KpiCardData): string | null {
 }
 /** The seven KPI tiles (label, icon, colours, tip, raw value): one definition for the code scan's dashboard and the
  * Sources run summary (views/SummaryKpis.tsx), so the two cannot drift. */
+/** A tile with no figure ("—", "n/a", "Withheld", "incomplete", "Not assessed"): neutral grey, never a "good" colour
+ * (pre-staging QA 3 N9: the run pages drew teal behind "n/a" and a risk icon behind "—"). */
+export const KPI_NO_FIGURE_BOX = "bg-zinc-100 dark:bg-zinc-800/60 text-zinc-500 dark:text-zinc-400";
+
+function toneBox(score: number | null): string {
+  const t = riskTone(score);
+  return `${t.box} ${t.icon}`;
+}
+
 export const KPI_TILES: ReadonlyArray<{ key: string; label: string; icon: LucideIcon; box: string; tip: InfoTipId;
-  value: (c: KpiCardData) => number | string; hint?: (c: KpiCardData) => string | null }> = [
+  value: (c: KpiCardData) => number | string; hint?: (c: KpiCardData) => string | null;
+  /** the run summary's colours from the figure (riskTone; views/SummaryKpis.tsx), when they depend on it; ``box``
+   * otherwise and on the code scan's page (its markup is pinned, codeModeSnapshot.test.ts) */
+  tone?: (c: KpiCardData) => string }> = [
   { key: "assets", label: "Crypto assets", value: (c) => c.total_crypto_assets, icon: Lock, box: "bg-violet-100 dark:bg-violet-900/30 text-violet-600 dark:text-violet-400", tip: "cbom.res.kpi.assets" },
   { key: "weak", label: "Weak", value: (c) => c.total_weak_algorithms, icon: ShieldAlert, box: "bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400", tip: "cbom.res.kpi.weak" },
   { key: "qv", label: "Quantum vulnerable", value: (c) => c.total_quantum_vulnerable, icon: AlertTriangle, box: "bg-orange-100 dark:bg-orange-900/30 text-orange-600 dark:text-orange-400", tip: "cbom.res.kpi.qv" },
   { key: "certs", label: "Certificates", value: (c) => c.total_certificates, icon: ShieldCheck, box: "bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400", tip: "cbom.res.kpi.certs" },
   { key: "keys", label: "Keys", value: (c) => c.total_keys, icon: Key, box: "bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400", tip: "cbom.res.kpi.keys" },
-  { key: "ready", label: "Quantum ready", value: (cardData) => readinessText(cardData), icon: Shield, box: "bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400", tip: "cbom.res.kpi.ready" },
+  // the share NOT ready toned by the risk bands (0 % ready red, 100 % green); grey when nothing was judged (N9)
+  { key: "ready", label: "Quantum ready", value: (cardData) => readinessText(cardData), icon: Shield, box: "bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400", tip: "cbom.res.kpi.ready",
+    tone: (c) => (readinessJudged(c) ? toneBox(100 - Number(c.quantum_readiness_score)) : KPI_NO_FIGURE_BOX) },
   // the D3 risk score (staging QA round 2, item 01; Rule P): the API's risk_score / risk_grade / risk_label, the engine's posture
   // number the PDF headline prints; never recomputed here
-  { key: "avg_risk", label: "Risk score", value: riskScoreText, hint: riskScoreHint, icon: Activity, box: "bg-teal-100 dark:bg-teal-900/30 text-teal-600 dark:text-teal-400", tip: "cbom.res.kpi.avg_risk" },
+  // toned by its band (riskTone over toneScore: grey when withheld, incomplete or not assessed), never a fixed teal (N9)
+  { key: "avg_risk", label: "Risk score", value: riskScoreText, hint: riskScoreHint, icon: Activity, box: "bg-teal-100 dark:bg-teal-900/30 text-teal-600 dark:text-teal-400", tip: "cbom.res.kpi.avg_risk",
+    tone: (c) => toneBox(toneScore(c)) },
 ];
 
 /** The parts of CbomDashboardCharts a caller can ask for (`parts`); all of them when `parts` is left out. */

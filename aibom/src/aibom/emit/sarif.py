@@ -44,6 +44,12 @@ _RULE_CATALOG: dict[str, dict[str, str]] = {
         "is required for SPDX/§524B.",
         "level": "error",
     },
+    "MODEL_FILE_NO_LICENSE": {
+        "name": "WeightFileLicenceMissing",
+        "text": "Model weight file has no licence: no model card or licence in the "
+        "repository covers it, so its terms of use are unknown.",
+        "level": "warning",
+    },
     "MODEL_PHI_AT_INFERENCE": {
         "name": "PhiAtInference",
         "text": "Model processes sensitive personal information (PHI) at inference; "

@@ -117,6 +117,32 @@ def _has_mode(comp: AIComponent) -> bool:
     )
 
 
+# Requirements where a partly carried fact is evidence (Q2-04): an algorithm has an OID
+# only when its identity pins one (AES needs its key size and mode, a bare HMAC or
+# Argon2 has none), and a block cipher states its mode only where the call site names
+# it. What the assets without the fact are, for the evidence text.
+_COUNTED = {
+    "T9-Algorithms-OID": (
+        "do not: what the scan read does not resolve to one OID (for example AES "
+        "without key size and mode, or a bare HMAC); none is invented"
+    ),
+    "T9-Algorithms-Mode": (
+        "block-cipher asset(s) whose call site does not name the mode; none is invented"
+    ),
+}
+
+def _resolvable_gaps(rid: str, absent: list[AIComponent]) -> list[AIComponent]:
+    """Assets without an OID whose identity (name and parameters) does resolve to one
+    through the emitter's and algid's tables: a gap, never "no OID to state"."""
+    if rid != "T9-Algorithms-OID":
+        return []
+    from aibom.cbom.normalize import algorithm_identity_oid
+
+    return [
+        c for c in absent if algorithm_identity_oid(str(c.name), c.properties or {})
+    ]
+
+
 # Requirements that apply only to some assets of their class, and what those are.
 _APPLIES: dict[str, Callable[[AIComponent], bool]] = {"T9-Algorithms-Mode": _has_mode}
 _APPLIES_TEXT = {
@@ -163,6 +189,22 @@ def _make_auto_check(
 
         # OID / nbe-missing policy: known → pass; unknown → NBE (never invent).
         if missing == "nbe" or field == "crypto:oid" or rid.endswith("-OID"):
+            if present and absent and rid in _COUNTED:
+                # The inventory states the fact wherever the asset pins it (pre-staging
+                # QA 3, Q2-04): pass with the counts, unless an asset lacks a fact its
+                # own identity resolves to (review 6151264901 m1), which stays NBE.
+                carried = f"{len(present)}/{len(assets)} {asset_type} asset(s)"
+                gaps = _resolvable_gaps(rid, absent)
+                if gaps:
+                    return NOT_EVIDENCEABLE(
+                        f"{rid}: {carried} carry {field}; {len(gaps)} lack the {field} "
+                        f"their identity resolves to ({CERTIN_DISCLAIMER})",
+                        _refs(gaps),
+                    )
+                return PASS(
+                    f"{carried} carry {field}; {len(absent)} {_COUNTED[rid]}",
+                    _refs(present),
+                )
             if not absent:
                 return PASS(
                     f"all {len(assets)} {asset_type} asset(s) carry {field}",

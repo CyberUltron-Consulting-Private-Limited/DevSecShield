@@ -168,3 +168,14 @@ def resolve_aibom_provider(asset: dict[str, Any]) -> str:
         # a stored ``local`` stands, except for the SaaS APIs the adapter labelled ``local`` before it knew them
         return "local"
     return inferred
+
+
+def is_flagged_finding(row: Any) -> bool:
+    """An AI BOM row with a flag raised on it: a finding to resolve, not inventory (QA round 3, N19). The engine's
+    ``flag_codes`` (non-empty), else, for a row stored before it carried them, its compliance map: the adapter fills it
+    only for a flagged row (``_legacy_compliance``: a clean inventory row has ``{}``)."""
+    if not isinstance(row, dict):
+        return False
+    if "flag_codes" in row:
+        return bool(row.get("flag_codes"))
+    return bool(row.get("compliance_controls"))

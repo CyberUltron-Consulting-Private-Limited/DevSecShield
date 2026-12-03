@@ -709,10 +709,12 @@ def add_detail(session: Session, team_id: int, items: list[dict[str, Any]], now:
 
 
 def public_row(r: Any) -> dict[str, Any]:
-    from backend.utilities.cbom_sources.qgrade import LABELS
+    from backend.utilities.cbom_sources.qgrade import LABELS, REASONS
 
+    # pre-staging QA 3 N13: the reason in words, from the table the PDF prints (never the raw code in the UI)
     return {"item_key": r.item_key, "item_kind": r.item_kind, "q_grade": r.q_grade,
-            "q_label": LABELS.get(r.q_grade or ""), "q_reason": r.q_reason, "label": r.label,
+            "q_label": LABELS.get(r.q_grade or ""), "q_reason": r.q_reason,
+            "q_reason_text": (REASONS.get(r.q_reason or "") or {}).get("text"), "label": r.label,
             "asset_type": r.asset_type, "family": r.family, "source_ref": r.source_ref, "source_name": r.source_name,
             "application": r.application, "exposure": r.exposure, "presence": r.presence, "sources": r.sources,
             "last_run_id": r.last_run_id, "last_observed_at": iso_z(r.last_observed_at),
@@ -769,7 +771,13 @@ def _removed_condition(team_id: int) -> Any:
 
     eo = CbomEstateObservation.__table__
     own = sa.and_(eo.c.team_id == _RT.c.team_id, eo.c.asset_key == _RT.c.item_key)
-    deleted = sa.and_(eo.c.presence == "not_read", eo.c.presence_reason == SOURCE_DELETED)
+    # pre-staging QA 3 Q1-01: the estate marks a deleted source's observations only when the team's NEXT run is
+    # recorded (``estate.record_run``), so until then they read "present" and the asset stayed in D12's total, while
+    # D1 and D14 already left it out. A source that no longer exists is deleted now: its observations count as such.
+    live = sa.select(CbomCollectionSource.source_uid).where(CbomCollectionSource.team_id == team_id,
+                                                            CbomCollectionSource.source_uid.is_not(None))  # type: ignore[union-attr]
+    deleted = sa.or_(sa.and_(eo.c.presence == "not_read", sa.func.coalesce(eo.c.presence_reason, "") == SOURCE_DELETED),
+                     sa.and_(eo.c.presence != "removed", eo.c.source_ref.not_in(live)))
     return sa.and_(_RT.c.team_id == team_id, _RT.c.presence != "removed",
                    sa.exists(sa.select(eo.c.id).where(own, deleted)),
                    ~sa.exists(sa.select(eo.c.id).where(own, eo.c.presence != "removed", ~deleted)))
@@ -890,6 +898,8 @@ def summary(session: Session, team_id: int, now: _dt.datetime, *, weeks: int = 1
         "total": total, "q_grades": {g or "none": int(grades.get(g, 0)) for g in (*QG.GRADES, None)},
         "removed_from_scope": {"total": removed["total"], "q_grades": removed["q_grades"]},
         "q0_reasons": {k: int(v) for k, v in sorted(q0_reasons.items())},
+        # pre-staging QA 3 N13: each reason in words (``qgrade.REASONS``, the PDF's table)
+        "reason_text": {code: meta["text"] for code, meta in QG.REASONS.items()},
         # SOW 3.2 step 4 (staging QA2 M3/M4): rows per SOW class (``sow_class.counts``, the CSV's ``sow_class``) and
         # per presence (present in a latest collection, not read, removed: the population reconciliation)
         "sow_classes": SC.counts(groups, anchors_disallowed),

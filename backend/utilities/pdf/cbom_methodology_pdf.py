@@ -538,7 +538,21 @@ def _setup_sentence(view: TeamCbomView) -> str:
             f"{_count(kinds, 'kind')}, {_count(int(nodes.get('agentless', 0) or 0), 'agentless scan node')} and "
             f"{_count(int(nodes.get('agent', 0) or 0), 'agent-mode node')}; this edition holds "
             f"{_count(len(view.collections), 'complete collection')} and "
-            f"{_count(sum(1 for s in view.sources if s.kind in (SOURCE_REPO, SOURCE_ZIP, SOURCE_FILE)), 'code source')}.")
+            f"{_count(sum(1 for s in view.sources if s.kind in (SOURCE_REPO, SOURCE_ZIP, SOURCE_FILE)), 'code source')}."
+            + _unread_sentence(view))
+
+
+def _unread_sentence(view: TeamCbomView) -> str:
+    """Pre-staging QA 3 Q1-02: the configured sources the coverage holds nothing of, with their latest attempt."""
+    from backend.utilities.dashboard.cbom_team_rollup import unread_text
+
+    unread = list(getattr(view, "unread_sources", ()) or ())
+    if not unread:
+        return ""
+    parts = [f"{u.get('name')} ({' '.join(unread_text(u)).replace(' run', ', run', 1)})" for u in unread[:10]]
+    more = f" and {len(unread) - 10} more" if len(unread) > 10 else ""
+    return (f" {_count(len(unread), 'configured source')} {'has' if len(unread) == 1 else 'have'} no completed "
+            f"collection: {', '.join(parts)}{more} (Appendix A).")
 
 
 def _methods(view: TeamCbomView, styles: Styles, local: dict[str, ParagraphStyle]) -> list[Flowable]:
@@ -806,7 +820,9 @@ def _windows(view: TeamCbomView, styles: Styles) -> list[Flowable]:
 # ---------------------------------------------------------------------------------------------
 def _plan(styles: Styles) -> list[Flowable]:
     table = dense_table(list(method.EVIDENCE_PLAN_COLUMNS), [list(row) for row in method.evidence_plan()],
-                        [30, 140, 150, 220], cell_limit=_CELL_LIMIT)
+                        # the Deliverable column takes the longest SOW title ("Discovery Methodology and Evidence
+                        # Plan") with room to spare: at 140 it ran into the next column (pre-staging QA 3, Q3-10)
+                        [30, 156, 140, 214], cell_limit=_CELL_LIMIT)
     content = [_para(PLAN_INTRO, styles["body"]), table, Spacer(1, 4)]
     return _section(SEC["Evidence plan per deliverable"], styles, content, together=False)
 
@@ -1060,8 +1076,9 @@ def _collection_appendix(
     view: TeamCbomView, styles: Styles, local: dict[str, ParagraphStyle]
 ) -> list[Flowable]:
     found = sorted(view.collections, key=lambda c: (c.observed_at, c.run_id, c.job_id), reverse=True)
+    unread = _unread_table(view, styles, local)
     if not found:
-        return [_para("No CBOM Sources collection is in this edition.", local["caption"])]
+        return [_para("No CBOM Sources collection is in this edition.", local["caption"]), *unread]
     listed = found[: max(0, int(MAX_SCAN_ROWS))]
     out: list[Flowable] = [
         Spacer(1, 6),
@@ -1072,7 +1089,30 @@ def _collection_appendix(
     if len(found) > len(listed):
         out.append(_para(f"{_count(len(found) - len(listed), 'further collection')} omitted; the first "
                          f"{len(listed)} of {len(found)} are listed.", local["caption"]))
-    return out
+    return out + unread
+
+
+UNREAD_INTRO = ("Configured sources with no completed collection: the run coverage above holds nothing of them. "
+                "Each is listed with its latest attempt; what it could not read is graded Q0 Unknown (source not "
+                "read) in the Quantum Risk Register (D12).")
+
+
+def _unread_table(view: TeamCbomView, styles: Styles, local: dict[str, ParagraphStyle]) -> list[Flowable]:
+    """Pre-staging QA 3 Q1-02: a source whose every attempt failed was missing from the run coverage."""
+    from backend.utilities.dashboard.cbom_team_rollup import unread_text
+
+    unread = list(getattr(view, "unread_sources", ()) or ())[: max(0, int(MAX_SCAN_ROWS))]
+    if not unread:
+        return []
+    rows = []
+    for u in unread:
+        spec = method.COLLECTOR_BY_KIND.get(str(u.get("kind") or ""))
+        status, detail = unread_text(u)
+        at = u.get("last_attempt_at")
+        rows.append([str(u.get("name") or _DASH), spec.label if spec else str(u.get("kind") or _DASH), status,
+                     detail + (f", {fmt_date_utc(at)}" if at else "")])
+    return [Spacer(1, 6), _para(UNREAD_INTRO, styles["body"]),
+            dense_table(["Source", "Kind", "Latest attempt", "Run and reason"], rows, [150, 120, 80, 190])]
 
 
 # ---------------------------------------------------------------------------------------------

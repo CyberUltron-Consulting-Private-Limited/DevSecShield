@@ -124,6 +124,7 @@ _KEYGEN: dict[str, tuple[str, str, str | None, bool]] = {
     "ec.derive_private_key": ("ecdsa", "signature", None, True),
     "dh.generate_parameters": ("dh", "key-agree", "key_size", False),
     "X25519PrivateKey.generate": ("x25519", "key-agree", None, False),
+    "X448PrivateKey.generate": ("x448", "key-agree", None, False),
     "Ed25519PrivateKey.generate": ("ed25519", "signature", None, False),
     "Ed448PrivateKey.generate": ("ed448", "signature", None, False),
 }

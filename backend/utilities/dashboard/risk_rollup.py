@@ -304,8 +304,8 @@ def sbom_team_posture(current: list[Any]) -> dict[str, Any]:
     """The SBOM tile over the current scan of each target, each target scored by its row's rule first (review
     6065663183 of #505, 2): its confirmed findings, or, when its only vulnerabilities are matches on guessed versions,
     their worst case. The tile is the posture of those counts added up, so it is never in a better tier than its worst
-    row (the score only rises with a count). It reads "unverified" when any target's row does, and carries the
-    team's guessed-version matches (``risk_unverified``) whenever there are any."""
+    row (the score only rises with a count). It reads "unverified" when a target's row does and the confirmed
+    findings alone would grade lower, and carries the team's guessed-version matches (``risk_unverified``) whenever there are any."""
     complete = [s for s in current if not sbom_rows.is_incomplete(_data(s))]
     totals = dict.fromkeys(SEVERITIES, 0)
     confirmed_all = dict.fromkeys(SEVERITIES, 0)
@@ -322,9 +322,18 @@ def sbom_team_posture(current: list[Any]) -> dict[str, Any]:
             guessed_all[k] += int(guessed.get(k, 0) or 0)
     out = risk_scale.posture_field(totals, judged=bool(current), incomplete=bool(current) and not complete,
                                    unverified=guessed_all, confirmed=confirmed_all)
-    if any_unverified and out[risk_scale.STATUS_KEY] == "scored":
+    # "unverified" only when the unverified targets set the grade: the confirmed findings alone grade lower. A team
+    # with confirmed Criticals (vfa-review 100 · F) is a confirmed F, its guessed-version matches a note
+    # (``risk_unverified``), never grey "Unverified · worst case F" (review 6152622568 of #530, M3)
+    shown = out.get(risk_scale.POSTURE_KEY) or {}
+    sure = risk_scale.posture(confirmed_all)
+    if (any_unverified and out[risk_scale.STATUS_KEY] == "scored"
+            and _GRADE_RANK.get(str(sure.get("grade")), 0) < _GRADE_RANK.get(str(shown.get("grade")), 0)):
         out[risk_scale.STATUS_KEY] = "unverified"
     return out
+
+
+_GRADE_RANK = {"A": 0, "B": 1, "C": 2, "D": 3, "F": 4}
 
 
 def cbom_counts(rows: Iterable[Any]) -> tuple[dict[str, int], dict[str, int], int]:

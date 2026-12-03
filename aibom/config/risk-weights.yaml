@@ -19,6 +19,7 @@ flags:
   UNSANCTIONED_COMPONENT: 6     # shadow-AI: component not on the allowlist
   MODEL_EU_AI_ACT_HIGH_RISK: 6  # declared EU AI Act high-risk
   FRAMEWORK_NO_LICENSE: 5       # a library that declares no licence (stored scans)
+  MODEL_FILE_NO_LICENSE: 5      # a weight file no model card / licence covers (QA3 N4)
   DATASET_DECLARED_NOT_FOUND: 4 # provenance gap (declared dataset missing)
   # ── low-tier ──
   SERVICE_REF_COLLISION: 3

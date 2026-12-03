@@ -63,6 +63,8 @@ _FINDING_FIELDS = {
     "model_identified",
     # additive (#498 round 8): the candidates of a model chosen at run time
     "model_candidates",
+    # additive (QA round 3, N19): the codes of the flags raised on the row
+    "flag_codes",
 }
 _LOCKED_KEYS = {"results", "ai_bom_json", "ai_bom_compliance", "duration_of_scan"}
 _ADDITIVE_KEYS = {"ai_bom_spdx", "ai_bom_sarif", "ai_bom_graph", "ai_bom_scores"}

@@ -147,8 +147,15 @@ TIMELINE_ROWS = [
         "2025 to 2035",
         f"{authored_text.CNSA_2_0_TIMETABLE}. Verify against the NSA advisory before submission.",
         "ADVISORY",
-        "NSA CNSA 2.0 advisory",
+        "NSA CNSA 2.0 advisory (Sept 2022)",  # review 6151264901 m2: the per-category years are the 2022 advisory's
         URL_CNSA,
+    ),
+    (
+        "2027 to 2031",
+        authored_text.CNSA_2_0_FAQ_DATES,  # review 6151264901 m2: the FAQ's acquisition and mandate dates
+        "ADVISORY",
+        "NSA CNSA 2.0 FAQ (Dec 2024)",
+        authored_text.URL_CNSA_2_0_FAQ,
     ),
 ]
 TIMELINE_FOOTNOTE = roadmap.timeline_footnote()
@@ -1013,7 +1020,7 @@ def test_timeline_covers_every_authored_row(team_body):
     (table,) = find_tables(team_body, TIMELINE_HEADERS)
     # the authored non-IR-8547 rows plus the IR 8547 rows the KB entry gives (PR #490 review M4)
     assert len(data_rows(table)) == len(roadmap.timeline_rows()) == len(TIMELINE_ROWS)
-    assert sum(1 for r in text.PQC_TIMELINE_ROWS if "8547" not in r.source) == 2
+    assert sum(1 for r in text.PQC_TIMELINE_ROWS if "8547" not in r.source) == 3  # + the CNSA 2.0 FAQ row
 
 
 def test_ir_8547_is_always_the_kb_status_and_the_engine_sentence_is_never_printed(team_text):

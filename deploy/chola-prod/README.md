@@ -362,6 +362,12 @@ By hand: `aws elbv2 describe-target-health --target-group-arn arn:aws:elasticloa
 `/health` is the backend's own route (backend/main.py); it does not name the build (`DSS_EXPOSE_BUILD=0`); signed-in
 users read the build from `GET /version`.
 
+### After a deploy that changes the CBOM grade model or fix-class rules (PR #528 does)
+
+The scheduler re-grades the risk register in 2000-row batches (about 12.5 min wall for 50k assets) and re-judges the
+stored fix classes (`agility_heal`, about 15 s for 50k assets per team). Older runs read "graded at view" and their drift
+says the grade rules differ. Details: deploy/staging/README.md, "CBOM grade model and fix-class rules changed".
+
 ## 5. Rollback
 
 ```sh

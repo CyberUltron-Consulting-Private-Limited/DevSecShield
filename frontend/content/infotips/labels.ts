@@ -832,6 +832,7 @@ export const INFO_TIP_LABELS = {
   "int.log.col.status": "Status",
   "int.log.col.attempts": "Attempts",
   "int.log.col.result": "Result",
+  "cbom.res.summary": "Scan summary",
   "cbom.res.kpi.assets": "Crypto assets",
   "cbom.res.kpi.weak": "Weak",
   "cbom.res.kpi.qv": "Quantum vulnerable",

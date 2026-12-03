@@ -166,6 +166,15 @@ def _make_auto_check(
                 # review 6028132826 M1: only declared edges, part of the inventory
                 # reached -> PARTIAL (not BOM-evidenceable, attestable), never a pass
                 reached = _bom_prop(r, "sbom:dependency_graph_reached") or "?"
+                if _bom_prop(r, "sbom:dependency_graph_flat") == "true":
+                    # QA round 3, N20: reachable, but not a dependency graph
+                    return NOT_EVIDENCEABLE(
+                        f"{rid}: partial — {reached} component(s), flat: every "
+                        "component is listed as a direct dependency of the subject "
+                        "and none has relationships of its own (no lock file "
+                        "resolved them)",
+                        _refs(comps),
+                    )
                 return NOT_EVIDENCEABLE(
                     f"{rid}: partial — {reached} component(s) reachable through "
                     "dependency edges the inventory tools declared; the rest are "

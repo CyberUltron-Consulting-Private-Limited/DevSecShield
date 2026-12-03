@@ -197,7 +197,7 @@ def return_sbom_sca_list_item(scan : Scan) -> dict:
         "repo_url": scan.scan_metadata["repo_url"] if scan.scan_metadata and "repo_url" in scan.scan_metadata else None,
         "zip_file_used": scan.scan_metadata["zip_file_used"] if scan.scan_metadata and "zip_file_used" in scan.scan_metadata else None,
         "branch": scan.scan_metadata["branch"] if scan.scan_metadata and "branch" in scan.scan_metadata else None, 
-        "average_risk_score" : average_risk_score, **_posture(scan, total_critical, total_high, total_medium, total_low, incomplete=sbom_rows.is_incomplete(scan.scan_data), unverified=sbom_rows.unverified_counts(scan.scan_data)),
+        "average_risk_score" : average_risk_score, **_flat(_posture(scan, total_critical, total_high, total_medium, total_low, incomplete=sbom_rows.is_incomplete(scan.scan_data), unverified=sbom_rows.unverified_counts(scan.scan_data))),
     }
 
 
@@ -590,6 +590,13 @@ def _posture(scan: Scan, critical: int, high: int, medium: int, low: int, *, inc
     Added next to the older fields, which keep their values."""
     return risk_scale.posture_field({"critical": critical, "high": high, "medium": medium, "low": low},
                                     judged=scan.scan_status == "success", incomplete=incomplete, unverified=unverified)
+
+
+def _flat(field: dict) -> dict:
+    """``field`` with the flat ``risk_score`` / ``risk_grade`` / ``risk_label`` the CBOM rows carry (#500), the same
+    values as its ``risk_posture``, null without one (QA round 3, N17: the SBOM list API had only the nested posture)."""
+    p = field.get(risk_scale.POSTURE_KEY) or {}
+    return {**field, "risk_score": p.get("score"), "risk_grade": p.get("grade"), "risk_label": p.get("label")}
 
 
 def _cbom_gate(scan: Scan, row: dict, rows: list) -> dict:

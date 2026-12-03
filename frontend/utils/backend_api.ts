@@ -2478,7 +2478,8 @@ export interface RunListRow {
   risk_unverified?: RiskUnverified | null
   /** why the status is "not_assessed" (nothing to judge: the Board Report's rule, #505) */
   risk_not_assessed_reason?: string | null
-  sources: { id: number; name: string; kind: string }[]
+  /** ``deleted``: the source was deleted since; its rows are counted in no figure of the run (pre-staging QA 3 Q101) */
+  sources: { id: number | null; name: string; kind: string; deleted?: boolean }[]
   repo_url: null
   branch: null
   /** credits charged for the run */
@@ -2810,7 +2811,14 @@ export interface AiBomScanDashboardData {
     total_licence_unknown_assets?: number
     /** Models the code uses without naming them (ChatOpenAI(), a model from configuration): #498 round 4 */
     total_unidentified_models?: number
-    governance_readiness_score: number
+    /** the regulatory checks' pass / (pass + fail) over the frameworks that bind the team, the PDF's basis; null when
+     * nothing was decided (pre-staging QA round 3, N4) */
+    governance_readiness_score: number | null
+    /** its sums and basis (absent: older backend) */
+    governance_readiness?: { score?: number | null; pass?: number; fail?: number; needs_evidence?: number;
+                             frameworks?: string[]; basis?: string } | null
+    /** why each unlicensed asset counts: {"no licence declared": 4} (absent: older backend) */
+    unlicensed_reasons?: Record<string, number> | null
     average_risk_score: number
     /** scans a scanner did not finish (review 6063929550 of #498, R5-M2); absent: older backend */
     partial_scans?: number
@@ -2838,11 +2846,14 @@ export interface AiBomScanDashboardData {
     high_priority_backlog: number
   }
   remediation_actions_required: {
+    /** the flagged findings only (pre-staging QA round 3, N19) */
     total_findings: number
     total_fixed: number
     total_in_progress: number
     total_not_started: number
     total_ignored: number
+    /** the inventory read beside them (absent: older backend) */
+    total_inventoried?: number
   }
   severity_distribution: { critical: number; high: number; medium: number; low: number }
   asset_type_distribution: Record<string, number>
@@ -4752,6 +4763,10 @@ export interface CbomReadinessExcluded {
 
 export interface CbomRunPosture {
     assets: number
+    /** the run's asset rows, coverage aside: the one count the list row and the header show (pre-staging QA 3 N10) */
+    asset_rows?: number
+    /** what since-deleted sources read in this run: listed, counted in no figure (pre-staging QA 3 Q101) */
+    deleted_sources?: { name: string; assets: number }[]
     pqc_classes: Record<CbomPqcClass, number>
     pqc_class_bases?: Record<string, number>
     pqc_class_basis_text?: Record<string, string>
@@ -5390,6 +5405,8 @@ export interface CbomRunAssetItem extends CbomAsset {
     ticket_url?: string | null
     /** Staging QA round 2 (D7 grade, item 5): a probed TLS endpoint's grade, exactly as D7 prints it (network_estate.grade_tls); null otherwise */
     tls_grade?: CbomTlsGrade | null
+    /** a row only a since-deleted source read: listed, counted in no figure (pre-staging QA 3 Q101) */
+    source_deleted?: boolean
     /** Staging QA round 2 (one resource once, item 1): the other sources of the run that read the same resource (the row is the newest read) */
     also_seen?: string[]
     /** W2b (PARITY.md S13): the code page's finding fields for a run asset */

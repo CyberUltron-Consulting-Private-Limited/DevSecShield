@@ -165,6 +165,14 @@ def _ntia_deps(r: ScanResult, req: Requirement) -> CheckResult:
             # review 6028132826 M1: the tools declared edges for only part of the
             # inventory and none are made up, so the element is PARTIAL — reported
             # as not BOM-evidenceable (attestable), never as a pass or a fail
+            if _bom_prop(r, "sbom:dependency_graph_flat") == "true":
+                # QA round 3, N20: every component reachable, but only one level deep
+                return NOT_EVIDENCEABLE(
+                    f"partial (flat): all {len(comps)} component(s) are listed as "
+                    "direct dependencies of the subject and none has relationships of "
+                    "its own (no lock file resolved them)",
+                    [c.bom_ref for c in comps],
+                )
             return NOT_EVIDENCEABLE(
                 f"partial: {len(comps) - len(missing)}/{len(comps)} component(s) "
                 "reachable from the subject through dependency edges the inventory "

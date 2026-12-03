@@ -617,11 +617,34 @@ def algorithm_identity_oid(name: str, props: dict[str, str]) -> str | None:
     ) or algid_oid(name)
 
 
+# Algorithms that ARE their curve (RFC 8032 EdDSA, RFC 7748 XDH): algid family -> curve.
+_OWN_CURVE_FAMILIES = frozenset({"ED25519", "ED448", "X25519", "X448"})
+
+
+def own_curve(name: Any) -> tuple[str, str] | None:
+    """(curve, OID) of an algorithm that is its own curve (Ed25519, Ed448, X25519,
+    X448), from algid; None for any other algorithm."""
+    from aibom.cbom import algid
+
+    ident = algid.resolve(name) if isinstance(name, str) and name.strip() else None
+    if ident is None or ident.family_label not in _OWN_CURVE_FAMILIES:
+        return None
+    family = algid.resolve(ident.family_label)
+    if family is None or not family.name or not family.oid:
+        return None
+    return family.name, family.oid
+
+
 def stamp_algorithm_oids(result: ScanResult) -> None:
     """Graph fact ``crypto:oid`` on every algorithm asset whose identity is known
     (staging QA Q2-04): the CERT-In
     Table 9 OID check reads the graph, and the CycloneDX ``cryptoProperties.oid`` is
-    this same value."""
+    this same value.
+
+    An algorithm that is its own curve (Ed25519 / Ed448 / X25519 / X448) takes its
+    curve and OID from the algorithm (algid), whatever curve the source line also
+    named: pyjwt's ``crv = "Ed25519" if ... else "Ed448"`` made Ed448 read curve
+    Ed25519 and OID 1.3.101.112 (pre-staging QA 3, N1)."""
     for comp in result.components:
         props = comp.properties
         if (
@@ -629,6 +652,10 @@ def stamp_algorithm_oids(result: ScanResult) -> None:
             or not props
             or props.get("crypto:assetType") != "algorithm"
         ):
+            continue
+        own = own_curve(comp.name)
+        if own is not None:
+            props["crypto:curve"], props["crypto:oid"] = own
             continue
         if props.get("crypto:oid"):
             continue
@@ -818,5 +845,6 @@ __all__ = [
     "algorithm_identity_oid",
     "gate_rows",
     "normalize_crypto",
+    "own_curve",
     "stamp_algorithm_oids",
 ]

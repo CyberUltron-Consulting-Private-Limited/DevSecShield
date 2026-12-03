@@ -340,6 +340,22 @@ that start `cbom sources cbom remediation group backfill`:
       print(RB.backfill_all(conn, teams=[<team id>]))"
   ```
 
+## CBOM grade model and fix-class rules changed (PR #528)
+
+A deploy that changes `backend/utilities/cbom_sources/posture.py`, `qgrade.py` or the classifier moves
+`qgrade.GRADE_MODEL_VERSION`; one that changes `agility.py` moves `agility.version()`. PR #528 moves both. One-time
+costs after the deploy, all in the background:
+
+* **Risk register re-grade:** the scheduler re-grades every register row in 2000-row commits (`regrade_due`, one batch
+  per team per 30 s tick). Bench: 50k assets on PostgreSQL 16 took about 12.5 min wall (27.9 s of database time). Until
+  it finishes, the Quantum risk tab says how many rows are still pending; totals stay readable.
+* **Fix-class re-judge:** the scheduler's `agility_heal` step re-judges every team whose stored fix classes are older
+  (bench: 14.6 s for 50k assets, one transaction per team). A request that comes first does the same in that request.
+* **Older runs:** their stored grades become "graded at view" (the grade filter is hidden on them), and drift against
+  them says the grade rules differ. Nothing to do; new runs are graded at ingest again.
+
+Watch the scheduler log for `agility heal FAILED` and `risk register re-grade FAILED`; both retry on the next tick.
+
 ## Rollback
 
 ```sh
@@ -767,24 +783,22 @@ the previous release's images are there for the rollback.
 For the last two, go back with `make rollback-staging HOST=user@host` (or `scripts/deploy/staging.sh rollback` on
 the host; it asks before a database downgrade), or push a fix to `staging`.
 
-## Self-hosted runners
+## Runners
 
-Every workflow runs on the repository's self-hosted runners (label `dss-vm`; `.github/actionlint.yaml`), six
-of them on the staging host itself: 24 CPUs, one rootless Docker whose BuildKit layer cache outlives the job.
-A fork's pull request runs on `ubuntu-latest` instead (the `runs-on` expression in each workflow), and the arm64
-image builds stay on `ubuntu-24.04-arm`. The Certificate Transparency live proof (`.github/workflows/cbom-ct-live.yml`)
-also stays on `ubuntu-latest`: Cert Spotter's free quota is ten full-domain queries an hour per source address, these
-six runners share this host's one address, and one of that workflow's jobs spends the quota on purpose. Deploy staging
-builds the four images side by side on `dss-vm`
-(`DSS_BUILD_JOBS=4`) and `staging.sh save` compresses with `pigz` when it is installed.
+Every workflow runs on GitHub-hosted runners (owner decision, 2026-12-03): `ubuntu-latest`, and `ubuntu-24.04-arm` for
+the arm64 image builds in `publish-ghcr.yml` (native, no QEMU). `.github/tests/test_runners.py` fails on any other
+`runs-on`, and `.github/actionlint.yaml` declares no self-hosted label, so actionlint rejects one.
 
-**Temporary, while `dss-vm` is offline (2026-12-01):** PR CI and both Deploy staging jobs run on GitHub's
-`ubuntu-latest`. The build frees disk, sets up buildx on the runner's Docker, builds one image at a time with no
-layer cache (`DSS_BUILD_JOBS=1`), and the deploy reaches the staging host's SSH from a GitHub address, as every deploy
-did before the switch to `dss-vm`. Revert that change when the runners are back.
+What that means for the jobs:
 
-On the host the runners are user `ghrunner` (no sudo, not in the docker group; its own rootless Docker), one home
-per runner, behind an nftables fence (`/etc/ghrunner-guard.nft`) that keeps its jobs off this host's other
-services, the VPC and the instance metadata. So a job on `dss-vm` cannot `sudo`: a step that needs it runs only
-`if: runner.environment == 'github-hosted'`, and a system package a suite needs (`apt-packages`) is installed on the
-host instead. The publish workflow's amd64 builds share one long-lived builder, `dss-vm-builder`.
+* No layer cache outlives a job. Image builds set up buildx in the job; deploy staging and the image CI build on the
+  runner's Docker (`driver: docker`), deploy staging one image at a time (`DSS_BUILD_JOBS=1`). Only CI's image
+  builds use the gha cache (`ci.yml`, one scope per image); publish, Chola and deploy builds are full builds.
+* About 15 GB are free on `/`: the jobs that build or save the scan worker (torch) free disk first.
+* The job has `sudo`: system packages (`apt-packages`, `softhsm2`, `poppler-utils`) are installed by the job.
+* The deploy reaches the staging host's SSH from a GitHub address.
+* Every job gets its own address, which the Certificate Transparency live proof (`cbom-ct-live.yml`) needs: Cert
+  Spotter's free quota is ten full-domain queries an hour per source address, and one of its jobs spends it on purpose.
+
+History: from #279 (2026-11-18) to 2026-11-30 most jobs ran on self-hosted runners on the staging host (label
+`dss-vm`); they went offline on 2026-11-30 and were retired.

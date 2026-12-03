@@ -165,6 +165,10 @@ export function RunJobsStatusLine({ targets, onOpen }: {
               <StatusBadge tone={tone as Tone}>{label}</StatusBadge>
               {job.status !== "success" && <JobStatusBadge status={job.status} />}
               {job.lab_mode && <StatusBadge tone="amber" title="Lab mode: same-account collection — not for production">Lab mode</StatusBadge>}
+              {/* pre-staging QA 3 Q101: the source was deleted since; what it read counts in no figure of the run */}
+              {job.source_id == null && job.source_name && (
+                <StatusBadge tone="zinc" title="This source was deleted since: what it read is listed and counted in no figure of this run.">Deleted source</StatusBadge>
+              )}
             </li>
           );
         })}

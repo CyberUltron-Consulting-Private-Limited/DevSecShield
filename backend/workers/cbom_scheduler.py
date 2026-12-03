@@ -80,6 +80,12 @@ def tick(engine, now=None, *, summaries: bool = True) -> dict[str, Any]:
         out["q0_register"] = tick_due(engine, now)
     except Exception as exc:
         log("q0 register tick FAILED", ref=new_ref(), error=type(exc).__name__)
+    try:  # review 6151400288 m3: a fix-class version change is re-judged here, not inside a user's first request
+        from backend.utilities.cbom_sources.agility_store import heal_due
+
+        out["agility_heal"] = heal_due(engine, now)
+    except Exception as exc:  # noqa: BLE001 - the next tick (or the request path's own heal) retries
+        log("agility heal FAILED", ref=new_ref(), error=type(exc).__name__)
     try:  # CB-23 PR-B: background re-grade of the risk register after an inputs or model change (one batch a team)
         from backend.utilities.cbom_sources.risk_register import regrade_due
 

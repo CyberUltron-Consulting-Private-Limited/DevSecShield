@@ -156,6 +156,9 @@ def test_the_pdf_states_library_licence_coverage(page, bank_payload):
                               "risk_category": "license_compliance_gap", "source": "pypi"})
     body, base = get(stored)
     assert body["dashboard"]["card_data"]["total_licence_unknown_assets"] == 1
-    assert body["dashboard"]["card_data"]["total_unlicensed_assets"] == 0  # unknown is not unlicensed
+    # an unknown LIBRARY licence is not unlicensed; the model whose licence nobody knows (Qwen2.5, no KB entry) is,
+    # with its reason (QA round 3, N4)
+    assert body["dashboard"]["card_data"]["total_unlicensed_assets"] == 1
+    assert body["dashboard"]["card_data"]["unlicensed_reasons"] == {"model licence unknown": 1}
     text = PROFILE._pdf_text(http.get(f"{base}/export", headers=AUTH).content)
     assert "Library licences resolved 2 of 6, 4 unknown" in text

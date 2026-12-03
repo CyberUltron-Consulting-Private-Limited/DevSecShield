@@ -63,6 +63,7 @@ _FLAG_OWASP: dict[str, frozenset[str]] = {
     "FRAMEWORK_LICENSE_UNKNOWN": frozenset({"LLM03"}),
     "MODEL_NO_LICENSE": frozenset({"LLM03"}),
     "MODEL_LICENSE_UNKNOWN": frozenset({"LLM03"}),  # unverifiable model supply chain
+    "MODEL_FILE_NO_LICENSE": frozenset({"LLM03"}),  # weights of unknown terms (QA3 N4)
     "UNSANCTIONED_COMPONENT": frozenset({"LLM03"}),
     "MODEL_PHI_AT_INFERENCE": frozenset({"LLM02"}),
     "DATASET_NO_DEIDENT": frozenset({"LLM02"}),

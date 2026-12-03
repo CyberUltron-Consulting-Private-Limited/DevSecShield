@@ -62,7 +62,7 @@ export interface RunResultRow extends ResultRowBase {
   kind: "run";
   /** the backend row; null when the row was built from `sources_runs` (older backend) */
   run: RunListRow | null;
-  sources: { name: string; kind: string }[];
+  sources: { name: string; kind: string; deleted?: boolean }[];
   jobs_total: number | null;
   jobs_done: number | null;
   /** credits charged and refunded; `estimated_credits` is the net (charged - refunded), shown and sorted on */
@@ -95,10 +95,21 @@ function num(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function time(iso: string | null | undefined): number {
+// An ISO date-time without an offset ("2026-11-30T10:00:00", as code-scan rows carry it). The API stores UTC.
+const NAIVE_ISO = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/;
+
+/** Milliseconds of an API timestamp. A date-time without an offset is UTC: `Date.parse` would read it as the
+ * browser's local time, so code scans and Sources runs (which carry "Z") sorted wrongly in an IST browser
+ * (pre-staging QA 3, N7). */
+export function parseApiTime(iso: string | null | undefined): number {
   if (!iso) return Number.NEGATIVE_INFINITY;
-  const t = Date.parse(iso);
+  const text = iso.trim();
+  const t = Date.parse(NAIVE_ISO.test(text) ? `${text.replace(" ", "T")}Z` : text);
   return Number.isNaN(t) ? Number.NEGATIVE_INFINITY : t;
+}
+
+function time(iso: string | null | undefined): number {
+  return parseApiTime(iso);
 }
 
 export function scanRow(scan: CBOMConversation): ScanResultRow {
@@ -135,7 +146,7 @@ function netCredits(charged: number | null, refunded: number | null): number | n
 export function runRow(run: RunListRow): RunResultRow {
   // the backend sends the mapped status; map the raw run status only if it did not
   const status = isUnifiedStatus(run.scan_status) ? run.scan_status : runToUnified(run.run_status);
-  const sources = (run.sources ?? []).map((s) => ({ name: s.name, kind: s.kind }));
+  const sources = (run.sources ?? []).map((s) => ({ name: s.name, kind: s.kind, ...(s.deleted ? { deleted: true } : {}) }));
   const charged = num(run.estimated_credits);
   const refunded = num(run.credits_refunded);
   return {
@@ -450,4 +461,9 @@ export function refundedHint(row: Pick<RunResultRow, "credits_refunded">): strin
 export function runsLoadedNote(loaded: number, total: number | null | undefined): string | null {
   if (total == null || total <= loaded) return null;
   return `${loaded} newest runs loaded · ${total} runs in total`;
+}
+
+/** Pre-staging QA 3 Q101: the run's sources deleted since (their rows count in no figure of the run). */
+export function deletedSourceNames(row: Pick<RunResultRow, "sources">): string[] {
+  return row.sources.filter((s) => s.deleted).map((s) => s.name);
 }
