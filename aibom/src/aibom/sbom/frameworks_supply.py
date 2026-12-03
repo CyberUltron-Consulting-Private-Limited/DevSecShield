@@ -10,7 +10,6 @@ from aibom.compliance.base import (
     ADVISORY_DISCLAIMER,
     FAIL,
     NA,
-    NOT_EVIDENCEABLE,
     PASS,
     CheckResult,
     Requirement,
@@ -45,34 +44,55 @@ def _prop(c: FrameworkComponent, key: str) -> str | None:
     return None
 
 
-def _has_unique_id(c: FrameworkComponent) -> bool:
+def has_unique_id(c: FrameworkComponent) -> bool:
+    """NTIA "other unique identifiers": a purl, a CPE or a SWID tag id. A bom-ref
+    only names the component inside one document (staging QA round 3, N-Q2-6)."""
     if c.purl and str(c.purl).strip():
         return True
-    if _prop(c, "sbom:purl"):
-        return True
-    if c.bom_ref and str(c.bom_ref).strip():
-        return True
-    return False
+    return bool(_prop(c, "sbom:purl") or _prop(c, "sbom:cpe") or _prop(c, "sbom:swid"))
 
 
-def _has_supplier(c: FrameworkComponent) -> bool:
-    if c.publisher and str(c.publisher).strip():
-        return True
+def has_supplier(c: FrameworkComponent) -> bool:
+    """The component's supplier as the SBOM states it. A purl is an identifier, not a
+    supplier, and a registry name is no supplier either (m-Q2-15: the projection
+    drops it)."""
     if _prop(c, "sbom:supplier"):
         return True
-    # PURL namespace is an acceptable supplier proxy (NTIA practice).
-    if c.purl and str(c.purl).strip():
-        return True
-    if _prop(c, "sbom:purl"):
-        return True
-    return False
+    return bool(c.publisher and str(c.publisher).strip())
 
 
-def _has_license(c: FrameworkComponent) -> bool:
-    lic = _prop(c, "sbom:license") or _prop(c, "sbom:license_type")
-    if not lic:
-        return False
-    return lic.lower() not in {"unknown", "n/a", "none", ""}
+# Licence placeholders: a component that carries one has no declared licence.
+_NO_LICENSE = frozenset(
+    {
+        "", "unknown", "n/a", "none", "noassertion", "not_declared", "not declared",
+        "licenseref-not-declared", "licenseref-unknown", "other",
+    }
+)
+
+
+def has_license(c: FrameworkComponent) -> bool:
+    """A declared licence on the component (the SBOM's ``licenses``), the same
+    count the SBOM results page shows ("Licences n/N"). A finding row's licence
+    *category* (``not_declared``, ``permissive``) is no licence of its own."""
+    lic = _prop(c, "sbom:license")
+    return bool(lic) and lic.lower() not in _NO_LICENSE
+
+
+def partial_or_pass(
+    what: str, comps: list[FrameworkComponent], ok: list[FrameworkComponent]
+) -> CheckResult:
+    """PASS when every component has ``what``; otherwise FAIL with the counts (a
+    partial coverage is a gap the SBOM shows, never "not BOM-evidenceable")."""
+    missing = [c for c in comps if c not in ok]
+    if not missing:
+        refs = [c.bom_ref for c in comps]
+        return PASS(f"all {len(comps)} component(s) carry {what}", refs)
+    label = "partial" if ok else "none"
+    return FAIL(
+        f"{label}: {len(ok)}/{len(comps)} component(s) carry {what}; "
+        f"{len(missing)} do not",
+        [c.bom_ref for c in missing],
+    )
 
 
 # ── NTIA Minimum Elements (EO 14028) ─────────────────────────────────────────
@@ -108,10 +128,8 @@ def _ntia_supplier(r: ScanResult, req: Requirement) -> CheckResult:
     comps = _sbom_components(r)
     if not comps:
         return NA("no dependencies")
-    bad = [c.bom_ref for c in comps if not _has_supplier(c)]
-    if bad:
-        return FAIL(f"{len(bad)}/{len(comps)} lack supplier/purl", bad)
-    return PASS("all components carry supplier or purl", [c.bom_ref for c in comps])
+    ok = [c for c in comps if has_supplier(c)]
+    return partial_or_pass("a supplier name", comps, ok)
 
 
 @register_check(R_NTIA_NAME)
@@ -141,10 +159,11 @@ def _ntia_uid(r: ScanResult, req: Requirement) -> CheckResult:
     comps = _sbom_components(r)
     if not comps:
         return NA("no dependencies")
-    bad = [c.bom_ref for c in comps if not _has_unique_id(c)]
-    if bad:
-        return FAIL(f"{len(bad)}/{len(comps)} lack unique identifier", bad)
-    return PASS("all components have purl or bom-ref", [c.bom_ref for c in comps])
+    return partial_or_pass(
+        "a unique identifier (purl, CPE or SWID)",
+        comps,
+        [c for c in comps if has_unique_id(c)],
+    )
 
 
 @register_check(R_NTIA_DEPS)
@@ -165,15 +184,17 @@ def _ntia_deps(r: ScanResult, req: Requirement) -> CheckResult:
             # review 6028132826 M1: the tools declared edges for only part of the
             # inventory and none are made up, so the element is PARTIAL — reported
             # as not BOM-evidenceable (attestable), never as a pass or a fail
+            # staging QA round 3, N-Q2-6: a partial graph is a gap the BOM shows
+            # (CycloneDX compositions: incomplete), reported with its counts
             if _bom_prop(r, "sbom:dependency_graph_flat") == "true":
                 # QA round 3, N20: every component reachable, but only one level deep
-                return NOT_EVIDENCEABLE(
+                return FAIL(
                     f"partial (flat): all {len(comps)} component(s) are listed as "
                     "direct dependencies of the subject and none has relationships of "
                     "its own (no lock file resolved them)",
                     [c.bom_ref for c in comps],
                 )
-            return NOT_EVIDENCEABLE(
+            return FAIL(
                 f"partial: {len(comps) - len(missing)}/{len(comps)} component(s) "
                 "reachable from the subject through dependency edges the inventory "
                 "tools declared; the others' relationships are unknown (CycloneDX "
@@ -224,21 +245,7 @@ def _ntia_hash(r: ScanResult, req: Requirement) -> CheckResult:
     comps = _sbom_components(r)
     if not comps:
         return NA("no dependencies")
-    present = [c for c in comps if _prop(c, "sbom:hash")]
-    absent = [c for c in comps if not _prop(c, "sbom:hash")]
-    if not absent:
-        return PASS("all components carry hashes", [c.bom_ref for c in comps])
-    if present and absent:
-        return NOT_EVIDENCEABLE(
-            f"hash not BOM-evidenceable for {len(absent)}/{len(comps)} "
-            f"component(s) ({ADVISORY_DISCLAIMER})",
-            [c.bom_ref for c in absent],
-        )
-    return NOT_EVIDENCEABLE(
-        f"component hashes not BOM-evidenceable from SBOM findings "
-        f"({ADVISORY_DISCLAIMER})",
-        [c.bom_ref for c in comps],
-    )
+    return partial_or_pass("a hash", comps, [c for c in comps if _prop(c, "sbom:hash")])
 
 
 @register_check(R_NTIA_LICENSE)
@@ -246,19 +253,8 @@ def _ntia_license(r: ScanResult, req: Requirement) -> CheckResult:
     comps = _sbom_components(r)
     if not comps:
         return NA("no dependencies")
-    present = [c for c in comps if _has_license(c)]
-    absent = [c for c in comps if not _has_license(c)]
-    if not absent:
-        return PASS("all components carry license", [c.bom_ref for c in comps])
-    if present and absent:
-        return NOT_EVIDENCEABLE(
-            f"license not BOM-evidenceable for {len(absent)}/{len(comps)} "
-            f"component(s) ({ADVISORY_DISCLAIMER})",
-            [c.bom_ref for c in absent],
-        )
-    return NOT_EVIDENCEABLE(
-        f"licenses not BOM-evidenceable from SBOM findings ({ADVISORY_DISCLAIMER})",
-        [c.bom_ref for c in comps],
+    return partial_or_pass(
+        "a declared licence", comps, [c for c in comps if has_license(c)]
     )
 
 

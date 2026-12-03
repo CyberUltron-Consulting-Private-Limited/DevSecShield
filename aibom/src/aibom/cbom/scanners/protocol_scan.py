@@ -93,6 +93,47 @@ _SSH_ALGO = re.compile(
     _F,
 )
 
+# Key-file formats, not the SSH protocol: a PEM / RFC 4716 label, a collection bound
+# to a key-format / key-type / PEM table name, and a prefix test on key bytes.
+_PEM_LABEL = re.compile(
+    r"(?:-----(?:BEGIN|END) )?\b(?:OPENSSH|SSH2)(?: ENCRYPTED)? (?:PRIVATE|PUBLIC) KEY\b"
+    r"(?:-----)?",
+    _F,
+)
+_KEY_TABLE = re.compile(
+    r"\b\w*(?:KEY_?FORMATS?|KEY_?TYPES?|KEY_?PREFIX(?:ES)?|PEM_?LABELS?|PEMS)\w*\s*"
+    r"(?::[^=\n]*)?=\s*(?:\w+\s*\(\s*)?[\[({]",
+    _F,
+)
+_KEY_PREFIX_TEST = re.compile(r"\.startswith\s*\(\s*b?[\"'][^\"']*[\"']\s*\)")
+_CLOSE = {"[": "]", "(": ")", "{": "}"}
+
+
+def _strip_ssh_key_formats(code: str) -> str:
+    code = _PEM_LABEL.sub(lambda m: " " * len(m.group(0)), code)
+    code = _KEY_PREFIX_TEST.sub(lambda m: " " * len(m.group(0)), code)
+    out, pos = [], 0
+    for m in _KEY_TABLE.finditer(code):
+        if m.start() < pos:
+            continue
+        opener = code[m.end() - 1]
+        depth, i = 0, m.end() - 1
+        while i < len(code):
+            ch = code[i]
+            if ch == opener:
+                depth += 1
+            elif ch == _CLOSE[opener]:
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        out.append(code[pos:m.end()])
+        out.append(re.sub(r"[^\n]", " ", code[m.end():i]))
+        pos = i
+    out.append(code[pos:])
+    return "".join(out)
+
+
 # IPsec / IKE. Config files are matched by name; source is matched by a narrow
 # marker set (strongSwan/libreswan tooling, an explicit IKE version, or an
 # ``ipsec`` reference). ESP/AH alone are too generic to key detection on.
@@ -269,6 +310,11 @@ class ProtocolScanner(Scanner):
     # --- SSH -------------------------------------------------------------- #
 
     def _emit_ssh(self, ctx: ScanContext, rel: str, code: str) -> None:
+        # PEM labels ("OPENSSH PRIVATE KEY", "SSH2 PUBLIC KEY") and key-format tables
+        # (pyjwt's _SSH_KEY_FORMATS, ``key.startswith(b"ssh-rsa")``) name key file
+        # formats a parser reads, not an SSH connection or its negotiated suites
+        # (staging QA round 3, N-Q2-3)
+        code = _strip_ssh_key_formats(code)
         if not _SSH_USE.search(code):
             return
         props: dict[str, str] = {

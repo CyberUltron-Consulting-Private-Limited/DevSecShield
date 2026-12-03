@@ -11,7 +11,7 @@ NTIA / SSDF register via :mod:`aibom.sbom.frameworks_supply`. CERT-In
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from aibom.compliance.base import ADVISORY_DISCLAIMER
@@ -145,11 +145,36 @@ def _bom_hash(comp: dict[str, Any]) -> str:
     return ""
 
 
+# Package registries distribute components; they are not a component's supplier
+# (NTIA "supplier name"; staging QA round 3, m-Q2-15). An SBOM stored before that fix
+# named the registry ("PyPI", "npm", "GitHub" for any Action): not a supplier.
+REGISTRY_NAMES = frozenset(
+    {
+        "pypi", "pypi.org", "npm", "npmjs", "maven", "maven central", "nuget",
+        "crates.io", "go", "rubygems", "hex", "packagist", "debian", "alpine",
+        "rpm", "github",
+    }
+)
+
+
 def _bom_supplier(comp: dict[str, Any]) -> str:
     sup = comp.get("supplier")
+    name = ""
     if isinstance(sup, dict) and str(sup.get("name") or "").strip():
-        return str(sup["name"]).strip()
-    return str(comp.get("publisher") or "").strip()
+        name = str(sup["name"]).strip()
+    name = name or str(comp.get("publisher") or "").strip()
+    if name.lower() == "github":
+        # GitHub supplies its own Actions (actions/*, github/*), nothing else
+        org = str(comp.get("purl") or "").partition("pkg:github/")[2].split("/", 1)[0]
+        return name if org.lower() in {"actions", "github"} else ""
+    return "" if name.lower() in REGISTRY_NAMES else name
+
+
+def _bom_identifiers(comp: dict[str, Any]) -> tuple[str, str]:
+    """(CPE, SWID tag id) of a component: with the purl, NTIA's "other unique
+    identifiers" (a bom-ref is local to one document and is not one)."""
+    swid = comp.get("swid") if isinstance(comp.get("swid"), dict) else {}
+    return str(comp.get("cpe") or "").strip(), str(swid.get("tagId") or "").strip()
 
 
 def _meta_prop(meta: dict[str, Any], name: str) -> str:
@@ -257,6 +282,8 @@ def bom_to_scan_result(
             ("sbom:purl", purl),
             ("sbom:hash", _bom_hash(comp)),
             ("sbom:supplier", _bom_supplier(comp)),
+            ("sbom:cpe", _bom_identifiers(comp)[0]),
+            ("sbom:swid", _bom_identifiers(comp)[1]),
             ("sbom:description", str(comp.get("description") or "").strip()),
             ("sbom:component_author", str(comp.get("author") or "").strip()),
             ("sbom:cve_ids", ",".join(_cve_ids(r) for r in vuln_rows if _cve_ids(r))),
@@ -440,7 +467,7 @@ def findings_to_scan_result(
         )
         edges.append(Edge(src=subject_ref, rel=REL_DEPENDS_ON, dst=bom_ref))
 
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     bom_props: dict[str, str] = {
         "sbom:author": "DevSecShield",
         "sbom:timestamp": now,
@@ -657,9 +684,9 @@ def run_sbom_compliance(
 
 # Supply-chain frameworks (NTIA + NIST SSDF) + CERT-In / SEBI SBOM —
 # side-effect registration. Keep SEBI/CERT-In SBOM out of aibom.compliance.__init__.
-from aibom.sbom import frameworks_supply as _sbom_supply  # noqa: E402,F401
 from aibom.compliance.cert_in import sbom as _cert_in_sbom  # noqa: E402,F401
 from aibom.compliance.sebi_cscrf import sbom as _sebi_cscrf_sbom  # noqa: E402,F401
+from aibom.sbom import frameworks_supply as _sbom_supply  # noqa: E402,F401
 
 __all__ = [
     "SBOM_FRAMEWORKS",
