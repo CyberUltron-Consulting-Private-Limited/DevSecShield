@@ -101,7 +101,9 @@ def raise_test_ticket(base: str, email: str, token: str, project: str, issue_typ
     except ValueError as exc:  # validate_jira_url
         return Result("failed", str(exc)[:240])
     except JIRA.JiraError as exc:
-        status = "uncertain" if exc.kind in ("timeout", "http_5xx") else "failed"
+        # Q4-11: a connection that broke may have created the issue (its answer lost): unknown, so the same click
+        # looks up first; only an answer from Jira (HTTP 4xx) is a final failure, answered from the click's record
+        status = "uncertain" if exc.kind in ("timeout", "http_5xx", "unreachable") else "failed"
         return Result(status, str(exc)[:240])
     key = (answer or {}).get("key") if isinstance(answer, dict) else None
     if not isinstance(key, str) or not key:
