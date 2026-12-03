@@ -84,6 +84,14 @@ def test_pdf_cards_use_readable_labels(tmp_path, keyed):
     assert "Provider openai" not in text and "LLM02: LLM02:2025" not in text
 
 
+def test_a_secret_row_is_never_unlicensed(monkeypatch, keyed):
+    from backend.utilities.dashboard.aibom_license import unlicensed_reason
+
+    assert unlicensed_reason("LicenseRef-not-applicable", model=False, service=False) is None
+    card = Q3._card(monkeypatch, Q3._scan(1, keyed, "keyed", Q3.datetime.now(Q3.timezone.utc)))["card_data"]
+    assert card["total_unlicensed_assets"] == 7  # the seven weight files; the credential is not one
+
+
 def test_licence_and_provider_words():
     from backend.utilities.dashboard.aibom_license import licence_words
     from backend.utilities.dashboard.aibom_provider import provider_label

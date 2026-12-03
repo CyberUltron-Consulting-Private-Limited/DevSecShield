@@ -123,6 +123,10 @@ def unlicensed_reason(lic: str, *, model: bool, service: bool) -> str | None:
         return None
     if service:
         return None
+    if str(lic or "").strip().lower() == LICENSE_NOT_APPLICABLE.lower():
+        # a credential (the secret scanner's row) has no licence to declare: never unlicensed (QA stg3 Q3-08: once
+        # typed "secret_credential" instead of a provider, it read as an unlicensed library)
+        return None
     return UNLICENSED_NOT_DECLARED if is_unlicensed_library_gap(lic) else None
 
 
