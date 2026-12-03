@@ -198,12 +198,13 @@ def _make_auto_check(
             else:
                 absent.append(c)
 
-        if rid in _COUNTED and present and absent:
-            # the SBOM states the fact for some components: a partial coverage the
-            # element table shows, reported with its counts (stg3 N-Q2-6)
+        if rid in _COUNTED and absent:
+            # the SBOM document carries the fact per component (or does not): a
+            # gap the element table shows, reported with its counts (stg3 N-Q2-6)
+            label = "partial" if present else "none"
             return FAIL(
-                f"{rid}: partial — {len(present)}/{len(comps)} dependenc(ies) carry "
-                f"it; {len(absent)} do not",
+                f"{rid}: {label} — {len(present)}/{len(comps)} dependenc(ies) "
+                f"carry it; {len(absent)} do not",
                 _refs(absent),
             )
         if missing == "nbe":

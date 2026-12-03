@@ -1029,22 +1029,25 @@ function SbomResultsView({
               <Download className="h-4 w-4 mr-2" />
               VEX
             </Button>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="outline" className="cursor-pointer" data-testid="sbom-download-signature">
-                  <Download className="h-4 w-4 mr-2" />
-                  Signature
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem className="cursor-pointer" onClick={() => void handleDownloadDetachedSignature()}>
-                  ES256 detached signature (.sig)
-                </DropdownMenuItem>
-                <DropdownMenuItem className="cursor-pointer" onClick={() => void handleDownloadSignature()}>
-                  HMAC-SHA256 record (JSON, secondary)
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <Button
+              variant="outline"
+              className="cursor-pointer"
+              onClick={() => void handleDownloadDetachedSignature()}
+              title="The detached ES256 signature (DER) of the CycloneDX JSON: zs_bom_verify.py detached FILE FILE.sig"
+              data-testid="sbom-download-signature"
+            >
+              <Download className="h-4 w-4 mr-2" />
+              Signature
+            </Button>
+            <Button
+              variant="ghost"
+              className="cursor-pointer text-zinc-600 dark:text-zinc-400"
+              onClick={() => void handleDownloadSignature()}
+              title="Secondary: the HMAC-SHA256 record the server keeps for the BOM (JSON)"
+              data-testid="sbom-download-hmac"
+            >
+              HMAC record
+            </Button>
             <Button
               variant="outline"
               className="cursor-pointer"
