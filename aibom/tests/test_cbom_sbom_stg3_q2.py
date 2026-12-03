@@ -62,7 +62,7 @@ def test_oid_resolves_post_quantum_before_curve() -> None:
     assert algorithm_oid("EC", "pke", None, None, "P-256") == _P256_OID
 
 
-_AGE_KEYGEN = '''package main
+_AGE_KEYGEN = """package main
 
 const usage = `Usage:
     -pq=false   Generate a classic X25519 key pair, instead of a
@@ -70,15 +70,15 @@ const usage = `Usage:
 `
 
 func main() {}
-'''
-_AGE_TAGPQ = '''package main
+"""
+_AGE_TAGPQ = """package main
 
-const usage = `age-plugin-tagpq is an age plugin for ML-KEM-768 + P-256 post-quantum hybrid
-tagged recipients.`
+const usage = `age-plugin-tagpq: an age plugin for ML-KEM-768 + P-256 post-quantum
+hybrid tagged recipients.`
 
 func main() {}
-'''
-_AGE_TAG = '''package tag
+"""
+_AGE_TAG = """package tag
 
 import "crypto/mlkem"
 
@@ -87,7 +87,7 @@ func (r *Recipient) size() int {
 	encSize += mlkem.CiphertextSize768
 	return encSize
 }
-'''
+"""
 
 
 def test_hybrids_are_named_groups_without_a_primitive_oid(tmp_path: Path) -> None:
@@ -101,7 +101,7 @@ def test_hybrids_are_named_groups_without_a_primitive_oid(tmp_path: Path) -> Non
         cp = algs[group]
         assert "oid" not in cp, (group, cp)
         assert cp["algorithmProperties"]["nistQuantumSecurityLevel"] == 3
-    # Go crypto/mlkem's sized identifiers name ML-KEM-768, never the unsized research name
+    # Go crypto/mlkem's sized identifiers name ML-KEM-768, never the research name
     assert "CRYSTALS-Kyber" not in algs
     assert algs["ML-KEM-768"].get("oid") == _MLKEM768_OID
     # no post-quantum asset carries a classical OID
@@ -127,7 +127,10 @@ def test_cert_in_oid_check_does_not_count_a_wrong_oid() -> None:
         components=[asset("ML-KEM-768", _X25519_OID), asset("X25519", _X25519_OID)],
     )
     check = _make_auto_check(
-        asset_type="algorithm", field="crypto:oid", missing="nbe", rid="T9-Algorithms-OID"
+        asset_type="algorithm",
+        field="crypto:oid",
+        missing="nbe",
+        rid="T9-Algorithms-OID",
     )
     res = check(result, Requirement("T9-Algorithms-OID", "cert_in_cbom", "OID", "T9"))
     assert res.verdict == "fail", res
@@ -136,9 +139,12 @@ def test_cert_in_oid_check_does_not_count_a_wrong_oid() -> None:
 
 # --------------------------------------------------------------------------- N-Q2-2
 def test_x448_needs_an_api_context() -> None:
-    fiat = "package field\n\nfunc add() {\n\tvar x448 uint64\n\tx447, x448 = bits.Add64(a, b, 0)\n}\n"
+    fiat = (
+        "package field\n\nfunc add() {\n\tvar x448 uint64\n"
+        "\tx447, x448 = bits.Add64(a, b, 0)\n}\n"
+    )
     assert "x448" not in {d.key for d in detect_crypto(fiat, "go")}
-    use = 'package main\n\nfunc f() {\n\tx448.ScalarMult(&out, &k, &u)\n}\n'
+    use = "package main\n\nfunc f() {\n\tx448.ScalarMult(&out, &k, &u)\n}\n"
     assert "x448" in {d.key for d in detect_crypto(use, "go")}
     java = 'KeyPairGenerator kpg = KeyPairGenerator.getInstance("X448");\n'
     assert "x448" in {d.key for d in detect_crypto(java, "java")}
@@ -164,7 +170,7 @@ def test_x448_package_reported_at_scalar_mult(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------- N-Q2-3
-_PYJWT_UTILS = '''_PEMS = {
+_PYJWT_UTILS = """_PEMS = {
     b"CERTIFICATE",
     b"OPENSSH PRIVATE KEY",
     b"DSA PRIVATE KEY",
@@ -180,7 +186,7 @@ _SSH_KEY_FORMATS = (
 
 def is_ssh_key(key: bytes) -> bool:
     return key.startswith(_SSH_KEY_FORMATS)
-'''
+"""
 
 
 def test_ssh_rules_skip_pem_labels_and_key_format_tables(tmp_path: Path) -> None:
@@ -199,7 +205,8 @@ def test_ssh_rules_skip_pem_labels_and_key_format_tables(tmp_path: Path) -> None
 def test_real_ssh_suite_still_flagged(tmp_path: Path) -> None:
     code = (
         "import paramiko\nclient = paramiko.SSHClient()\n"
-        'client.connect(h, disabled_algorithms={"kex": ["diffie-hellman-group1-sha1"]})\n'
+        "client.connect(h, disabled_algorithms="
+        '{"kex": ["diffie-hellman-group1-sha1"]})\n'
     )
     run = _scan(tmp_path, {"ssh.py": code})
     assert any(
@@ -207,7 +214,7 @@ def test_real_ssh_suite_still_flagged(tmp_path: Path) -> None:
     )
 
 
-_JWKS = '''import jwt
+_JWKS = """import jwt
 from .api_jwt import decode_complete as decode_token
 
 
@@ -216,22 +223,22 @@ class PyJWKClient:
         unverified = decode_token(token, options={"verify_signature": False})
         header = unverified["header"]
         return self.get_signing_key(header.get("kid"))
-'''
-_VERIFY_AFTER = '''import jwt
+"""
+_VERIFY_AFTER = """import jwt
 
 
 def claims(token, key):
     peek = jwt.decode(token, options={"verify_signature": False})
     kid = peek["kid"]
     return jwt.decode(token, key, algorithms=["RS256"])
-'''
-_UNVERIFIED = '''import jwt
+"""
+_UNVERIFIED = """import jwt
 
 
 def claims(token):
     data = jwt.decode(token, options={"verify_signature": False})
     return data["sub"]
-'''
+"""
 
 
 def test_jwt_header_peek_is_no_jwt_none() -> None:
@@ -306,7 +313,9 @@ _COMPS = [
 
 
 def test_ntia_and_cert_in_agree_with_the_element_table() -> None:
-    v = _verdicts(_bom(_COMPS, [{"ref": "app", "dependsOn": ["pkg:pypi/requests@2.31.0"]}]))
+    v = _verdicts(
+        _bom(_COMPS, [{"ref": "app", "dependsOn": ["pkg:pypi/requests@2.31.0"]}])
+    )
     # licence: 1/3 declared (a not-declared placeholder is no licence)
     assert v["NTIA-9"][0] == "fail" and "1/3" in v["NTIA-9"][1], v["NTIA-9"]
     assert v["T5-Component-License"][0] == "fail", v["T5-Component-License"]
@@ -326,16 +335,34 @@ def test_ntia_and_cert_in_agree_with_the_element_table() -> None:
 
 def test_complete_sbom_passes() -> None:
     comp = dict(_COMPS[0])
-    bom = _bom([comp], [{"ref": "app", "dependsOn": [comp["bom-ref"]]}, {"ref": comp["bom-ref"]}])
-    bom["metadata"]["properties"] = [{"name": "dss:dependency_graph", "value": "complete"}]
+    bom = _bom(
+        [comp],
+        [{"ref": "app", "dependsOn": [comp["bom-ref"]]}, {"ref": comp["bom-ref"]}],
+    )
+    bom["metadata"]["properties"] = [
+        {"name": "dss:dependency_graph", "value": "complete"}
+    ]
     v = _verdicts(bom)
-    for rid in ("NTIA-1", "NTIA-4", "NTIA-8", "NTIA-9", "T5-Component-License",
-                "T5-Unique-Identifier", "T5-Component-Supplier"):
+    for rid in (
+        "NTIA-1",
+        "NTIA-4",
+        "NTIA-8",
+        "NTIA-9",
+        "T5-Component-License",
+        "T5-Unique-Identifier",
+        "T5-Component-Supplier",
+    ):
         assert v[rid][0] == "pass", (rid, v[rid])
 
 
 @pytest.mark.parametrize("cpe", ["cpe:2.3:a:psf:requests:2.31.0:*:*:*:*:*:*:*"])
 def test_cpe_is_a_unique_identifier(cpe: str) -> None:
-    comp = {"type": "library", "name": "x", "version": "1", "bom-ref": "x@1", "cpe": cpe}
+    comp = {
+        "type": "library",
+        "name": "x",
+        "version": "1",
+        "bom-ref": "x@1",
+        "cpe": cpe,
+    }
     v = _verdicts(_bom([comp]))
     assert v["NTIA-4"][0] == "pass", v["NTIA-4"]

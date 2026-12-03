@@ -67,7 +67,7 @@ def test_ntia_passes_on_rich_inventory() -> None:
     report = run_sbom_compliance([_row()], bom_properties=_RICH_BOM)
     fw = report["ntia_minimum_elements"]
     by_id = {q["id"]: q["verdict"] for q in fw["requirements"]}
-    assert by_id["NTIA-1"] == "fail"  # a purl is no supplier (staging QA round 3, m-Q2-15)
+    assert by_id["NTIA-1"] == "fail"  # a purl is no supplier (stg3 m-Q2-15)
     assert by_id["NTIA-2"] == "pass"
     assert by_id["NTIA-3"] == "pass"
     assert by_id["NTIA-4"] == "pass"

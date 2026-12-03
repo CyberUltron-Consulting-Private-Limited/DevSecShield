@@ -501,8 +501,9 @@ def _detect_assets(
             mode = det.mode if info.get("primitive") == "block-cipher" else None
             name = _display_name(refined, det.key_size, mode, det.parameter, det.variant)
             if info.get("primitive") == "kem" and det.curve and det.parameter:
-                # a sized KEM named with a classical curve on one line ("<KEM>-768 + X25519") is the hybrid
-                # group, graded at the KEM's category; never the pure KEM, never the curve (staging QA r3 N-Q2-1)
+                # a sized KEM named with a classical curve on one line
+                # ("<KEM>-768 + X25519") is the hybrid group, graded at the KEM's
+                # category; never the pure KEM, never the curve (stg3 N-Q2-1)
                 group = named_group(classical=det.curve, post_quantum=name)
                 if group:
                     refined, name = "hybrid", group
@@ -880,7 +881,8 @@ class CryptoAlgorithmScanner(Scanner):
                 props["crypto:parameterSet"] = asset.parameter
             if asset.key == "hybrid":
                 props["crypto:hybrid"] = "true"
-                if asset.lines:  # the group's registered name need not be spelled on its lines
+                # the group's registered name need not be spelled on its lines
+                if asset.lines:
                     lines = sorted(set(asset.lines))
                     props["crypto:line"] = str(lines[0])
                     props["crypto:occurrences"] = ",".join(str(n) for n in lines[:25])

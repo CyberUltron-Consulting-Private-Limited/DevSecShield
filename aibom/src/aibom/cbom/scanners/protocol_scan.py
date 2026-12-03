@@ -96,7 +96,8 @@ _SSH_ALGO = re.compile(
 # Key-file formats, not the SSH protocol: a PEM / RFC 4716 label, a collection bound
 # to a key-format / key-type / PEM table name, and a prefix test on key bytes.
 _PEM_LABEL = re.compile(
-    r"(?:-----(?:BEGIN|END) )?\b(?:OPENSSH|SSH2)(?: ENCRYPTED)? (?:PRIVATE|PUBLIC) KEY\b"
+    r"(?:-----(?:BEGIN|END) )?\b(?:OPENSSH|SSH2)(?: ENCRYPTED)?"
+    r" (?:PRIVATE|PUBLIC) KEY\b"
     r"(?:-----)?",
     _F,
 )

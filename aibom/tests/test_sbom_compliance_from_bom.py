@@ -95,7 +95,7 @@ def test_dependency_relationship_passes_only_when_the_graph_reaches_every_compon
 def test_hash_licence_and_supplier_are_counted_from_the_document():
     report = run_sbom_compliance(ROWS, sbom_json=BOM)
     hashes = _req(report, "ntia_minimum_elements", "NTIA-8")
-    # partial coverage is a counted gap, not "not BOM-evidenceable" (staging QA round 3, N-Q2-6)
+    # partial coverage is a counted gap, not "not BOM-evidenceable" (stg3 N-Q2-6)
     assert hashes["verdict"] == "fail" and "1/2" in hashes["evidence"]
     licence = _req(report, "ntia_minimum_elements", "NTIA-9")
     assert licence["verdict"] == "fail" and "1/2" in licence["evidence"]

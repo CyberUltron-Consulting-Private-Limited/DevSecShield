@@ -36,7 +36,8 @@ def named_group(
     """The registered name of a hybrid group, or None when algid knows none.
 
     ``token`` is a fused spelling found in source (a curve name followed by the
-    KEM's name and set, as TLS group names are written); otherwise ``classical`` (a curve: ``X25519``, ``P-256``) and
+    KEM's name and set, as TLS group names are written); otherwise ``classical``
+    (a curve: ``X25519``, ``P-256``) and
     ``post_quantum`` (a pure parameter set) name the two components. Among algid's
     hybrid rows with exactly those components, a TLS named group wins, then a
     standard one, then the first by name.
@@ -62,7 +63,9 @@ def named_group(
     if not rows:
         return None
     tls = set(algid._TLS_GROUPS.values())
-    rows.sort(key=lambda n: (n not in tls, algid._ALGS[n][_ALG_STATUS] != "standard", n))
+    rows.sort(
+        key=lambda n: (n not in tls, algid._ALGS[n][_ALG_STATUS] != "standard", n)
+    )
     return rows[0]
 
 

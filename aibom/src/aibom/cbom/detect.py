@@ -3025,8 +3025,11 @@ _JWT_DECODE_CALL = re.compile(r"\b(?:decode|decode_complete|decode_token)\s*\(")
 
 
 def _header_reads_only(var: str, body: list[str]) -> bool:
-    uses = [m for ln in body for m in re.finditer(rf"(?<![\w.]){re.escape(var)}\b(.{{0,16}})", ln)]
-    header = re.compile(r"^\s*(?:\[\s*[\"']header[\"']\s*\]|\.get\(\s*[\"']header[\"'])")
+    use = re.compile(rf"(?<![\w.]){re.escape(var)}\b(.{{0,16}})")
+    uses = [m for ln in body for m in use.finditer(ln)]
+    header = re.compile(
+        r"^\s*(?:\[\s*[\"']header[\"']\s*\]|\.get\(\s*[\"']header[\"'])"
+    )
     return bool(uses) and all(header.match(m.group(1)) for m in uses)
 
 

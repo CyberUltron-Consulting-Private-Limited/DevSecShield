@@ -64,7 +64,8 @@ def test_sebi_cscrf_sbom_rich_inventory() -> None:
     by_id = {q["id"]: q["verdict"] for q in report["sebi_cscrf_sbom"]["requirements"]}
     assert by_id["CSCRF-GV.SC.S5-name"] == "pass"
     assert by_id["CSCRF-GV.SC.S5-ver"] == "pass"
-    assert by_id["CSCRF-GV.SC.S5-sup"] == "fail"  # a purl is no supplier (staging QA r3, m-Q2-15)
+    # a purl is no supplier (stg3 m-Q2-15)
+    assert by_id["CSCRF-GV.SC.S5-sup"] == "fail"
     assert by_id["CSCRF-GV.SC.S5-uid"] == "pass"
     assert by_id["CSCRF-GV.SC.S5-lic"] == "pass"
     assert by_id["CSCRF-GV.SC.S5-lic-risk"] == "pass"
