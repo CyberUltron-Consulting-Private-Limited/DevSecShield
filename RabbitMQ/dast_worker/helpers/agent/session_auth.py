@@ -773,7 +773,7 @@ def _fill_username_resilient(page: Any, xpath: str, username: str, *, timeout_ms
                 "OTP login username field not visible after accessibility/consent prep "
                 f"(check Flutter 'Enable accessibility' / consent overlays): {exc}"
             ) from exc
-    if not _click_locator_resilient(user_loc, timeout_ms=min(timeout_ms, 5_000)):
+    if not _click_locator_resilient(user_loc, budget_ms=min(timeout_ms, 5_000)):
         raise DastAuthError(
             f"OTP login username field not clickable after normal/force/JS attempts (xpath={xpath[:160]})"
         )
