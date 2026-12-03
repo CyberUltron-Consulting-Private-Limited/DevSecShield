@@ -89,3 +89,20 @@ def test_duck_typed_posture_block_prints_declared_linkage_without_changing_the_l
     assert "declared: billing" in visible
     assert "capability evidence, not proof that stored data is protected" in visible
     assert "cryptography" in visible
+
+
+def test_q4_10_headline_cards_reconcile_to_the_store_total():
+    """Staging QA stg3 Q4-10: the cards read 68 stores, 29 encrypted (declared), 1 unknown and "not encrypted 12": 26
+    stores encrypted by the provider's default were in no card.  A Provider default card closes the sum."""
+    view = _with_posture()
+    base = view.posture["facts"][0]
+    view.posture["facts"] = [
+        {**base, "id": f"s{i}", "address": f"bucket-{i}", "at_rest": verdict, "finding_codes": []}
+        for i, verdict in enumerate(["ENCRYPTED_DECLARED"] * 3 + ["ENCRYPTED_PROVIDER_DEFAULT"] * 4
+                                    + ["NOT_ENCRYPTED"] * 2 + ["UNKNOWN"])
+    ]
+    visible = _visible(data_pdf.build_pdf(view))
+    assert "Provider default 4" in visible or re.search(r"Provider default\s+4\b", visible), visible[:3000]
+    assert "Data stores 10" in visible or re.search(r"Data stores\s+10\b", visible)
+    assert ("10 data stores = 3 encrypted (declared) + 4 provider default + 2 not encrypted + 1 unknown."
+            in visible)
