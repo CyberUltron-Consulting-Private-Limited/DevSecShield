@@ -61,11 +61,14 @@ LEAF10 = {"subject": "CN=web10.lab", "issuer": "CN=ZS Lab Root,O=ZS", "not_after
 CERT_LEAF10 = {"subject": "CN=web10.lab", "issuer": "CN=ZS Lab Root,O=ZS", "serial": "1a2b3c4d5e6f7081",
                "not_before": "2026-01-01T00:00:00Z", "not_after": "2027-12-16T08:34:23Z", "key_alg": "RSA",
                "key_size": 2048, "sig_alg": "sha256WithRSAEncryption", "san": ["web10.lab", "www.web10.lab"],
-               "is_ca": False, "self_signed": False, "fingerprint_sha256": FP_LEAF10, "source": "tls"}
+               "is_ca": False, "self_signed": False, "fingerprint_sha256": FP_LEAF10, "source": "tls",
+               # the CB-17 chain-trust link facts the network probe records (certparse.chain_links); without them the
+               # grade reads "trust not checked" (staging QA stg3 Q4-05)
+               "chain_issuer": "sent", "chain_top": False}
 CERT_ROOT = {"subject": "CN=ZS Lab Root,O=ZS", "issuer": "CN=ZS Lab Root,O=ZS", "serial": "3e8",
              "not_before": "2026-01-01T00:00:00Z", "not_after": "2036-01-01T00:00:00Z", "key_alg": "RSA",
              "key_size": 4096, "sig_alg": "sha256WithRSAEncryption", "san": [], "is_ca": True, "self_signed": True,
-             "fingerprint_sha256": FP_ROOT, "source": "tls"}
+             "fingerprint_sha256": FP_ROOT, "source": "tls", "chain_issuer": "self", "chain_top": True}
 CERT_ACM_NODE = {"subject": "CN=pay.bank.example", "issuer": "CN=Amazon RSA 2048 M02,O=Amazon,C=US",
                  "serial": "f3a1c2b4d5e6f708192a3b4c5d6e7f80", "not_before": "2026-06-01T00:00:00Z",
                  "not_after": "2026-12-10T23:59:59Z", "key_alg": "RSA", "key_size": 2048,
@@ -179,7 +182,8 @@ def engine():
               _tls(["TLSv1.2", "TLSv1.3"], {"TLSv1.3": ["TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256"],
                                            "TLSv1.2": ["TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"]},
                    group="X25519MLKEM768", leaf={**CERT_ACM_NODE, "key_size": 2048}))
-        asset(net, "certificate", "certificate", "10.0.0.11:443#chain[0]", CERT_ACM_NODE, name="CN=pay.bank.example")
+        asset(net, "certificate", "certificate", "10.0.0.11:443#chain[0]",
+              {**CERT_ACM_NODE, "chain_issuer": "trusted", "chain_top": True}, name="CN=pay.bank.example")
         asset(net, "tls_endpoint", "protocol", "10.0.0.12:25",
               _tls(["TLSv1.2"], {"TLSv1.2": ["TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "TLS_RSA_WITH_RC4_128_SHA"]},
                    service="starttls-smtp", label="SMTP"), codes=("WEAK_CIPHER",))
@@ -563,6 +567,40 @@ def test_q4_06_tls13_or_ecdhe_without_a_recorded_group_is_not_capped():
     assert not any("key exchange" in c or "forward secrecy" in c for c in ecdhe12.caps), ecdhe12
     assert ecdhe12.letter in ("A", "A-"), ecdhe12
     assert any("2048-bit floor" in rule for _part, rule in NE.RUBRIC)
+
+
+def test_q4_05_a_database_endpoint_without_a_trust_result_is_not_graded_as_trusted():
+    """Staging QA stg3 Q4-05: 10.232.0.20:5432 read A in team 2 (database collector, no chain-trust facts) and
+    "T (if trusted: A)" in team 1 (network probe).  A served certificate with no chain-trust result reads "trust not
+    checked (if trusted: A)"; one whose trust was judged keeps its letter; and a negotiated TLS 1.3 is never printed
+    as "TLS 1.3 unknown" beside it."""
+    from types import SimpleNamespace
+
+    from backend.utilities.cbom_sources import network_estate as NE
+
+    facts = {"versions": {"TLSv1.2": True}, "negotiated_version": "TLSv1.3", "negotiated_cipher": "TLS_AES_256_GCM_SHA384",
+             "cipher_suites": {"TLSv1.2": [{"name": "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"}]},
+             "negotiated_group": "secp256r1", "service": "postgres",
+             "leaf": {"subject": "CN=pg.lab", "issuer": "CN=ZS CBOM Lab Root CA", "key_alg": "EC", "key_size": 256,
+                      "sig_alg": "ecdsa-with-SHA256", "not_after": "2027-12-14"}}
+    unjudged = NE.grade_tls(facts, NOW.date(), [{"subject": "CN=pg.lab", "issuer": "CN=ZS CBOM Lab Root CA"}])
+    assert unjudged.letter == "T" and unjudged.trust_checked is False
+    assert unjudged.text.startswith("trust not checked (if trusted: A") and NE.TRUST_NOT_CHECKED in unjudged.caps
+    assert unjudged.record()["trust_checked"] is False and unjudged.record()["if_trusted"].startswith("A")
+    judged = NE.grade_tls(facts, NOW.date(), [{"subject": "CN=pg.lab", "issuer": "CN=ZS CBOM Lab Root CA",
+                                                "chain_issuer": "trusted", "chain_top": True}])
+    assert judged.letter.startswith("A") and judged.trust_checked
+    untrusted = NE.grade_tls(facts, NOW.date(), [{"subject": "CN=pg.lab", "issuer": "CN=ZS CBOM Lab Root CA",
+                                                   "chain_issuer": "missing", "chain_top": True}])
+    assert untrusted.text.startswith("T (if trusted: A") and untrusted.trust_checked
+    # a caller that passes no chain at all (pure handshake grading) is unchanged
+    assert NE.grade_tls(facts, NOW.date()).letter.startswith("A")
+    observed = SimpleNamespace(key="10.232.0.20:5432", facts=facts, source="lab-postgres", also_seen=(), codes=(),
+                               impact="", item=SimpleNamespace(row={"title": "postgres"}))
+    endpoint = NE.TlsEndpoint(observed=observed, service="postgres", starttls=True, grade=unjudged, suites={},
+                              suites_complete={}, groups=("secp256r1",))
+    net = NE.tls_net(endpoint, "probed:CBOM")["net"]
+    assert net["protocols"]["1.3"] == "offered" and net["max"] == "TLS 1.3"
 
 
 def test_d8_sections_are_pdf_bookmarks(d8_pdf):

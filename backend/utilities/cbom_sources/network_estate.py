@@ -92,7 +92,9 @@ RUBRIC = (
     ("T", ("Certificate not trusted: the leaf is expired or self-signed, the chain ends at a CA the scan node's trust "
           "store does not hold, or a certificate in the chain is signed with SHA-1 (2009n). The letter it would have "
           "is shown beside it. An endpoint that would get D, E or F keeps that letter, with the trust issues among its "
-          "reasons (T and M are for servers that are otherwise well configured).")),
+          "reasons (T and M are for servers that are otherwise well configured). 'trust not checked (if trusted: X)': "
+          "the endpoint presented a certificate but the collector recorded no chain-trust result, so the grade is "
+          "not given as if it were trusted.")),
     ("Provisional", ("A grade followed by * was computed on an incomplete suite enumeration (handshake budget used up "
                     "or a version not read); the endpoint may accept more suites than listed.")),
     ("Divergence", ("Not tested, so never a cap: Heartbleed, ROBOT, POODLE (TLS), DROWN, Ticketbleed, CVE-2014-0224, "
@@ -137,12 +139,15 @@ class Grade:
     caps: tuple[str, ...] = ()
     untrusted_letter: str = ""  # the letter ignoring trust (T) or the name mismatch (M)
     warnings: tuple[str, ...] = ()  # why an A is an A- (or not an A+)
+    trust_checked: bool = True  # False: the collector recorded no chain-trust result (T, "trust not checked")
 
     @property
     def text(self) -> str:
         if self.letter == "-":  # no TLS at all, or too little handshake data to grade (its reason is the cap)
             return "not graded" if self.caps else "no TLS"
         base = self.letter + ("*" if self.provisional else "")
+        if self.letter == "T" and not self.trust_checked:
+            return f"trust not checked (if trusted: {self.untrusted_letter}{'*' if self.provisional else ''})"
         if self.letter == "T":
             return f"{base} (if trusted: {self.untrusted_letter})"
         if self.letter == "M":
@@ -158,7 +163,7 @@ class Grade:
         """The grade as the run API and the endpoint dialog show it (the same object D7 prints)."""
         return {"grade": self.text, "letter": self.letter, "score": self.score, "provisional": self.provisional,
                 "if_trusted": self.untrusted_letter or None, "caps": list(self.caps), "warnings": list(self.warnings),
-                "model": GRADE_MODEL}
+                "trust_checked": self.trust_checked, "model": GRADE_MODEL}
 
 
 GRADE_MODEL = "ssllabs-2009r"  # the guide version the rubric follows (RUBRIC)
@@ -402,9 +407,9 @@ def grade_tls(facts: Mapping[str, Any], as_of: Any = None, chain: Sequence[Any] 
     if facts.get("tls") is False or facts.get("tls_offered") is False or facts.get("plaintext_only"):
         return Grade("-", None)
     versions = facts.get("versions") if isinstance(facts.get("versions"), Mapping) else {}
-    offered = [v for v in TLS_VERSIONS if versions.get(v) is True]
-    if not offered and facts.get("negotiated_version") in PROTOCOL_SCORE:
-        offered = [str(facts["negotiated_version"])]
+    # the negotiated version was offered too, also when the per-version probes did not record it (Q4-05)
+    negotiated = facts.get("negotiated_version")
+    offered = [v for v in TLS_VERSIONS if versions.get(v) is True or (v == negotiated and versions.get(v) is None)]
     suites = accepted_suites(facts)
     names = [n for items in suites.values() for n in items] or [str(s) for s in facts.get("ciphers") or []]
     if not names and facts.get("negotiated_cipher"):
@@ -564,7 +569,17 @@ def grade_tls(facts: Mapping[str, Any], as_of: Any = None, chain: Sequence[Any] 
         if covered is False:
             return Grade("M", score, provisional, tuple(caps + [f"certificate does not name {server_name}"]),
                          untrusted_letter=letter, warnings=tuple(warnings))
+    # staging QA stg3 Q4-05: the endpoint presented a certificate, but no served certificate carries the chain-trust
+    # link facts (an older collector, or one that reads the certificate without judging trust): never graded as if
+    # trusted, so one endpoint reads the same in every team ("trust not checked", the letter "if trusted" beside it)
+    if chain is not None and (leaf or chain) and letter not in ("D", "E", "F") \
+            and not any("chain_issuer" in f for f in _chain_facts(chain)):
+        return Grade("T", score, provisional, tuple(caps + [TRUST_NOT_CHECKED]), untrusted_letter=letter,
+                     warnings=tuple(warnings), trust_checked=False)
     return Grade(letter, score, provisional, tuple(caps), warnings=tuple(warnings))
+
+
+TRUST_NOT_CHECKED = "trust not checked: the collector recorded no chain-trust result for the served certificate"
 
 
 def _expired(not_after: Any, as_of: Any) -> bool:
@@ -843,6 +858,11 @@ def tls_net(endpoint: TlsEndpoint, evidence: str) -> dict[str, Any]:
     facts = endpoint.observed.facts
     versions = facts.get("versions") if isinstance(facts.get("versions"), Mapping) else {}
     key_map = (("SSLv3", "SSLv3"), ("TLSv1.0", "1.0"), ("TLSv1.1", "1.1"), ("TLSv1.2", "1.2"), ("TLSv1.3", "1.3"))
+    # Q4-05: the negotiated version was offered, whatever the per-version probes recorded ("TLS 1.3 unknown" beside
+    # "negotiated TLSv1.3" contradicted itself)
+    negotiated = str(facts.get("negotiated_version") or "")
+    if any(negotiated == name for name, _s in key_map) and versions.get(negotiated) is None:
+        versions = {**versions, negotiated: True}
     protocols = {short: ("offered" if versions.get(name) is True else "not_offered" if versions.get(name) is False
                          else "unknown") for name, short in key_map}
     offered = [name for name, _s in key_map if versions.get(name) is True]

@@ -246,8 +246,9 @@ def _kpi(view: object, model: _Model, width: float) -> Flowable:
     tools = sorted({str(item.get("tool") or "unknown") for item in imports})
     assessed, total, _missing, _partial = common.coverage_numbers(view)
     tool_text = ", ".join(f"{tool}" for tool in tools) if tools else "none"
-    graded = [e.grade.letter for e in model.tls if e.grade.letter != "-"]
-    poor = sum(1 for letter in graded if letter in ("C", "D", "E", "F", "T", "M"))
+    graded = [e.grade for e in model.tls if e.grade.letter != "-"]
+    # a T for trust not checked is not a trust failure (Q4-05): only judged trust issues count as poor
+    poor = sum(1 for g in graded if g.letter in ("C", "D", "E", "F", "M") or (g.letter == "T" and g.trust_checked))
     cards = [
         ("Endpoints", common.kpi_text(view, len(endpoints)), "Unique host:port, static, imported, probed"),
         ("Legacy protocol", common.kpi_text(view, legacy), "SSLv3, TLS 1.0 or TLS 1.1 offered"),
