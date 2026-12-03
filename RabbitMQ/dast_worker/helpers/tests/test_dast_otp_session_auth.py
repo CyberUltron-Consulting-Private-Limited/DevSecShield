@@ -1774,4 +1774,42 @@ def test_fill_username_resilient_passes_budget_ms_not_timeout_ms() -> None:
     assert events == ["wait:visible", "click:False", "fill:7011554991"]
 
 
+def test_page_has_logged_in_indicator_skips_missing_flutter_selectors_fast() -> None:
+    from helpers.agent.session_auth import page_has_logged_in_indicator
+
+    inner_text_calls: list[tuple[str, int | None]] = []
+
+    class _Loc:
+        def __init__(self, sel: str) -> None:
+            self.sel = sel
+
+        def count(self) -> int:
+            return 1 if self.sel in ("body", "html") else 0
+
+    class _NoCount:
+        def count(self) -> int:
+            return 0
+
+    class _PlainHtmlPage:
+        def content(self) -> str:
+            return "<html><body>Login failed</body></html>"
+
+        def locator(self, sel: str) -> _Loc:
+            return _Loc(sel)
+
+        def inner_text(self, sel: str, timeout: int | None = None) -> str:
+            inner_text_calls.append((sel, timeout))
+            return "Login failed"
+
+        def get_by_text(self, _needle: str, exact: bool = False) -> _NoCount:
+            return _NoCount()
+
+        def evaluate(self, _js: str) -> str:
+            return ""
+
+    assert page_has_logged_in_indicator(_PlainHtmlPage(), "Welcome") is False
+    # Absent Flutter selectors must be skipped without calling inner_text; present ones use 500ms timeout.
+    assert inner_text_calls == [("body", 500), ("html", 500)]
+
+
 
