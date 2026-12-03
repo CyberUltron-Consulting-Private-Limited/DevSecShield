@@ -151,3 +151,81 @@ def test_vulnerability_title_names_the_advisory() -> None:
     assert _short_finding_title(row) == "GHSA-5xjx-3w67-w9x9 in pypa/gh-action-pypi-publish"
     inv = {"title": "Inventory: /x/y", "dependency": "a/b==1", "inventory_only": True}
     assert _short_finding_title(inv) == "Inventory: a/b"
+
+
+# ------------------------------------------------------------------------------------------------------ minors
+def test_verifier_names_what_it_verified() -> None:
+    """m-Q2-9: one deployment key signs every team's files, so VERIFIED says whose scan, team and serial."""
+    from backend.utilities.cbom_sources.bom_verify import subject_line, subject_of
+
+    doc = {"serialNumber": "urn:uuid:3e1b6f0e-1111-4c2a-9a55-0d2c1f6b7a10",
+           "metadata": {"properties": [{"name": "zs:scan_id", "value": "65"}, {"name": "zs:team_id", "value": "1"},
+                                       {"name": "zs:scan_type", "value": "cbom"}]}}
+    line = subject_line(subject_of(doc))
+    assert line == ": cbom scan 65, team 1, serial urn:uuid:3e1b6f0e-1111-4c2a-9a55-0d2c1f6b7a10", line
+    pack = {"format": "zeroshield-evidence-pack/1", "subject": {"kind": "cbom-run", "run_id": 58, "team_id": 1}}
+    assert subject_line(subject_of(pack)) == ": cbom-run run 58, team 1"
+    assert subject_line({}) == ""
+
+
+def test_pack_compliance_flags_each_framework() -> None:
+    """m-Q2-10: the pack's compliance.json says per framework whether it binds the team, nothing dropped."""
+    compliance = {"cert_in_sbom": _fw(1, 0), "sebi_cscrf_sbom": _fw(1, 0), "disclaimer": "Advisory."}
+    doc = bom_applicability.pack_document("sbom_sca", compliance,
+                                          {"jurisdiction": "IN", "entity": "nbfc", "flags": []})
+    assert doc["cert_in_sbom"]["applicable"] is True and doc["sebi_cscrf_sbom"]["applicable"] is False
+    assert doc["applicability"]["not_applicable"] == [
+        {"framework": "sebi_cscrf_sbom", "label": "SEBI CSCRF", "status": "not applicable"}]
+    assert doc["disclaimer"] == "Advisory."
+
+
+def test_code_scan_pack_carries_oscal() -> None:
+    """m-Q2-11: the code scan's pack holds its OSCAL assessment results, as a Sources run's pack does."""
+    import datetime as dt
+    import json
+
+    from backend.new_models import Scan
+    from backend.routers.certin import _scan_oscal_bytes
+    from backend.utilities.integrations import oscal as OSCAL
+
+    scan = Scan(id=5, team_id=1, scan_type="cbom", title="a/b", scan_status="success",
+                scan_data={"results": [{"algorithm_name": "MD5", "location": "a.py", "impact": "High",
+                                        "finding_codes": ["WEAK_ALGORITHM"]}]},
+                scan_metadata={"repo_url": "https://github.com/a/b", "branch": "main"},
+                created_at=dt.datetime(2026, 12, 3), last_updated=dt.datetime(2026, 12, 3, 1))
+    body = _scan_oscal_bytes(scan, {"jurisdiction": "IN", "entity": "nbfc", "flags": []})
+    assert body is not None
+    doc = json.loads(body)
+    assert not OSCAL.validate(doc)
+    assert doc["assessment-results"]["metadata"]["title"] == "ZeroShield CBOM code scan #5"
+
+
+def test_platform_crypto_gets_no_package_url() -> None:
+    """m-Q2-20: "pkg:maven/JCA/JCE" named a Maven group that does not exist; the runtime's own crypto has no purl."""
+    from backend.utilities.cbom_sources.sbom_link import with_library_purls
+
+    bom = {"components": [
+        {"type": "library", "name": "JCA/JCE (javax.crypto)", "properties": [{"name": "crypto:language", "value": "java"}]},
+        {"type": "library", "name": "hashlib (stdlib)", "properties": [{"name": "crypto:language", "value": "python"}]},
+        {"type": "library", "name": "pyca/cryptography", "properties": [{"name": "crypto:language", "value": "python"}]}]}
+    got = [c.get("purl") for c in with_library_purls(bom)["components"]]
+    assert got == [None, None, "pkg:pypi/cryptography"]
+
+
+def test_code_evidence_tabs_are_spaces() -> None:
+    """m-Q2-20: a tab has no glyph in the PDF fonts."""
+    from backend.utilities.pdf.report_branding import evidence_flowable
+
+    flow = evidence_flowable("func f() {\n\tx448.ScalarMult(&o, &k, &u)\n}", getSampleStyleSheet()["Code"])
+    text = "\n".join(flow.lines) if hasattr(flow, "lines") else str(flow)
+    assert "\t" not in text and "    x448.ScalarMult" in text
+
+
+def test_cbom_page_view_carries_the_rbi_paragraph() -> None:
+    """m-Q2-20: the CBOM page shows the PDF's RBI paragraph where RBI binds the team."""
+    view = bom_applicability.page_view("cbom", {"rbi_free_ai_protection": {}, "cert_in_cbom": {}},
+                                       {"jurisdiction": "IN", "entity": "nbfc", "flags": []})
+    assert view["rbi_note"].startswith("The RBI row is the code-scan engine's RBI FREE-AI protection mapping")
+    sbom = bom_applicability.page_view("sbom_sca", {"cert_in_sbom": {}}, {"jurisdiction": "IN", "entity": "nbfc",
+                                                                          "flags": []})
+    assert "rbi_note" not in sbom

@@ -67,22 +67,22 @@ def test_ntia_passes_on_rich_inventory() -> None:
     report = run_sbom_compliance([_row()], bom_properties=_RICH_BOM)
     fw = report["ntia_minimum_elements"]
     by_id = {q["id"]: q["verdict"] for q in fw["requirements"]}
-    assert by_id["NTIA-1"] == "pass"  # supplier via purl
+    assert by_id["NTIA-1"] == "fail"  # a purl is no supplier (staging QA round 3, m-Q2-15)
     assert by_id["NTIA-2"] == "pass"
     assert by_id["NTIA-3"] == "pass"
     assert by_id["NTIA-4"] == "pass"
     assert by_id["NTIA-5"] == "pass"
     assert by_id["NTIA-6"] == "pass"
     assert by_id["NTIA-7"] == "pass"
-    assert by_id["NTIA-8"] == "not_bom_evidenceable"  # no hash
+    assert by_id["NTIA-8"] == "fail"  # no hash: a counted gap (N-Q2-6)
     assert by_id["NTIA-9"] == "pass"  # license_type present
     assert by_id["NTIA-10"] == "pass"  # vuln_scanner
 
 
-def test_ntia_missing_hash_is_nbe() -> None:
+def test_ntia_missing_hash_is_a_counted_gap() -> None:
     report = run_sbom_compliance([_row(hash=None)], bom_properties=_RICH_BOM)
     by_id = {q["id"]: q["verdict"] for q in report["ntia_minimum_elements"]["requirements"]}
-    assert by_id["NTIA-8"] == "not_bom_evidenceable"
+    assert by_id["NTIA-8"] == "fail"
 
 
 def test_ntia_hash_present_passes() -> None:

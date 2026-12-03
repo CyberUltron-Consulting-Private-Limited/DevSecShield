@@ -191,7 +191,8 @@ export function CbomDashboardCharts({
   const cardData = dashboard.card_data;
   const remediation = dashboard.remediation_actions_required;
   const remediationKpis = dashboard.remediation_metrics;
-  const totalFindings = remediation ? remediation.total_findings || 1 : 1;
+  // a scan with no findings has nothing to resolve: "—", never "0/1" (staging QA round 3, m-Q2-19)
+  const totalFindings = remediation ? remediation.total_findings || 0 : 0;
 
   // Charts data
   const severityRadarData = useMemo(() => {
@@ -335,7 +336,7 @@ export function CbomDashboardCharts({
           ))}
           <div className="flex justify-between items-center pt-2 border-t border-zinc-200 dark:border-zinc-700">
             <span className="text-sm text-zinc-600 dark:text-zinc-400">Findings resolved</span>
-            <span className="text-lg font-bold text-zinc-900 dark:text-white tabular-nums">{remediation.total_fixed}/{totalFindings}</span>
+            <span className="text-lg font-bold text-zinc-900 dark:text-white tabular-nums" data-testid="cbom-findings-resolved">{totalFindings > 0 ? `${remediation.total_fixed}/${totalFindings}` : "—"}</span>
           </div>
         </div>
       </CardContent>

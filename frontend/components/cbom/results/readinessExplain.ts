@@ -223,6 +223,8 @@ const WAVE_FALLBACK: Record<string, string> = {
 export function waveLegend(byWave: Record<string, number> | null | undefined,
                            rules?: Record<string, string> | null, scope: "run" | "code" = "run"): WaveLegendRow[] {
   const what = scope === "code" ? "scan" : "run";
+  // no asset at all (a repository with no cryptography): nothing to remediate, never "every asset needs some"
+  const total = byWave ? ["1", "2", "3", "4", "none"].reduce((sum, k) => sum + n(byWave[k]), 0) : null;
   return ["1", "2", "3", "4", "none"].map((key) => {
     const count = n(byWave?.[key]);
     const rule = rules?.[key] ?? WAVE_FALLBACK[key];
@@ -234,7 +236,9 @@ export function waveLegend(byWave: Record<string, number> | null | undefined,
     return {
       key, count, rule,
       label: key === "none" ? "No action" : `Wave ${key}`,
-      empty: count > 0 ? "" : key === "none"
+      empty: count > 0 ? "" : total === 0
+        ? (key === "none" ? `No assets to remediate: this ${what} found no cryptographic asset.` : "No assets to remediate.")
+        : key === "none"
         ? `Every asset of this ${what} needs some remediation.`
         : `No asset of this ${what} matches this rule (and none was moved here by hand), so the wave is empty.${codeWave1}`,
     };

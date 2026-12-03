@@ -57,7 +57,7 @@ import { Progress } from "@/components/ui/progress";
 import { useRouter, useSearchParams, useParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { updateScan, createTicket, toggleFindingState, postCertInAttestation, postCertInSign, getCertInEvidencePack, type SbomScanDashboardData, type SbomFinding, type SbomScanMetadata, type ScanTicketingIntegrationSettings } from "@/utils/backend_api";
-import { downloadOutcome, downloadServedBom, downloadServedVex } from "@/utils/api/bomDownload";
+import { downloadDetachedBomSignature, downloadOutcome, downloadServedBom, downloadServedVex, signatureNote } from "@/utils/api/bomDownload";
 import { showErrorToast } from "@/utils/error-handler";
 import { filterFindingsByRelatedRefs } from "@/utils/relatedFindingMatch";
 import { overlayBomCompliance } from "@/utils/overlayBomCompliance";
@@ -93,7 +93,7 @@ import { teamCompliance, type ComplianceApplicability } from "@/components/compl
 import { RbiCsfRollup, type RbiCsfRollupData } from "@/components/rbi/RbiCsfRollup";
 import { CertInLanePosture } from "@/components/certin/CertInLanePosture";
 import { InfoTip } from "@/components/ui/info-tip";
-import { riskCellHint, riskCellText } from "@/utils/riskPosture";
+import { riskCellHint, riskCellText, riskTone, toneScore } from "@/utils/riskPosture";
 import { type CertInRollupData } from "@/components/certin/certinShared";
 import { RESULTS_HEADER } from "@/components/resultsHeaderLayout";
 
@@ -232,6 +232,16 @@ export function SbomComplianceCoverage({ compliance, view, onAttest }: {
   );
 }
 
+/** What produced the findings: Syft / cdxgen inventory and Grype matches, deterministic; "agent" only when the optional
+ * LLM pass ran on them (``dss:llm_enrichment`` = applied; staging QA round 3, m-Q2-17). */
+export function analysisSubtitle(bom: unknown): string {
+  const props = ((bom as { metadata?: { properties?: { name?: string; value?: string }[] } } | null)?.metadata?.properties) ?? [];
+  const llm = props.find((p) => p?.name === "dss:llm_enrichment")?.value;
+  return llm === "applied"
+    ? "Dependency vulnerabilities from Grype, with an AI agent's mappings"
+    : "Deterministic analysis of dependency vulnerabilities (inventory tools and Grype; no AI agent)";
+}
+
 function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }) {
   const card = dashboard.card_data ?? {};
   const remediation = dashboard.remediation_actions_required ?? {};
@@ -331,8 +341,11 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardContent className="pt-4 pb-4 flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400">
-              <Target className="h-5 w-5" />
+            {/* the icon takes the score's band, grey while the score is only the worst case of unverified versions
+                (staging QA round 3, m-Q2-17: an F and an "Unverified" showed the same blue) */}
+            <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${riskTone(toneScore(card)).box}`}
+                 data-testid="sbom-res-risk-icon">
+              <Target className={`h-5 w-5 ${riskTone(toneScore(card)).icon}`} />
             </div>
             <div className="min-w-0">
               {/* the scan's one risk score (0-100, grade, words), as its list row and its PDF */}
@@ -807,6 +820,19 @@ function SbomResultsView({
     }
   };
 
+  // the detached ES256 signature over the served CycloneDX JSON, what zs_bom_verify.py and POST /signature/verify
+  // check (staging QA round 3, m-Q2-11); the HMAC record stays available as the secondary item
+  const handleDownloadDetachedSignature = async () => {
+    const tid = parseInt(teamId ?? "0", 10);
+    if (!conversationId || Number.isNaN(tid)) return;
+    try {
+      const saved = await downloadDetachedBomSignature(tid, "sbom_sca", conversationId);
+      toast.success(`Signature downloaded (${saved.filename}, ${signatureNote(saved)})`);
+    } catch (err) {
+      showErrorToast(err, "Failed to download the ES256 signature");
+    }
+  };
+
   const handleDownloadSignature = async () => {
     const tid = parseInt(teamId ?? "0", 10);
     if (!conversationId || Number.isNaN(tid)) return;
@@ -978,8 +1004,8 @@ function SbomResultsView({
           )}
           <div className={RESULTS_HEADER.title}>
             <h1 className="text-3xl font-bold text-zinc-900 dark:text-white">SCA + SBOM Scan Results</h1>
-            <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
-              Agent analysis of dependency vulnerabilities
+            <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1" data-testid="sbom-res-subtitle">
+              {analysisSubtitle((scanMetadata as SbomScanMetadata | null)?.sbom_json)}
             </p>
           </div>
         </div>
@@ -1003,14 +1029,22 @@ function SbomResultsView({
               <Download className="h-4 w-4 mr-2" />
               VEX
             </Button>
-            <Button
-              variant="outline"
-              className="cursor-pointer"
-              onClick={() => void handleDownloadSignature()}
-            >
-              <Download className="h-4 w-4 mr-2" />
-              Signature
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" className="cursor-pointer" data-testid="sbom-download-signature">
+                  <Download className="h-4 w-4 mr-2" />
+                  Signature
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem className="cursor-pointer" onClick={() => void handleDownloadDetachedSignature()}>
+                  ES256 detached signature (.sig)
+                </DropdownMenuItem>
+                <DropdownMenuItem className="cursor-pointer" onClick={() => void handleDownloadSignature()}>
+                  HMAC-SHA256 record (JSON, secondary)
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Button
               variant="outline"
               className="cursor-pointer"

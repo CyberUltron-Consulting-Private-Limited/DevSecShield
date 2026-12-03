@@ -117,7 +117,7 @@ def test_cnsa1_skips_ungraded_symmetric() -> None:
 
 
 def test_cnsa2_fails_under_parameterized_pqc() -> None:
-    # PQC fixture: ML-KEM-768, SLH-DSA-256, FALCON-512, Hybrid ML-KEM-768 are all
+    # PQC fixture: ML-KEM-768, SLH-DSA-256, FALCON-512, X25519MLKEM768 are all
     # quantum-safe but NOT the CNSA 2.0 parameter set -> CNSA-2 fails.
     v = _verdicts(_report(_FX_PQC)[_FW])
     assert v["CNSA-2"] == "fail"
@@ -127,14 +127,14 @@ def test_cnsa2_accepts_top_parameter_and_stateful_hash() -> None:
     r = _scan(_FX_PQC)
     under = {c.name for c in cnsa_underparameterized_quantum_safe(r)}
     # CNSA-mandated / SP 800-208 members are NOT in the reject set.
-    for approved in ("ML-DSA-87", "LMS", "XMSS", "Hybrid ML-KEM-1024"):
+    for approved in ("ML-DSA-87", "LMS", "XMSS", "SecP384r1MLKEM1024"):
         assert approved not in under, f"{approved} wrongly rejected"
     # Under-parameterized / out-of-suite members ARE rejected.
     for rejected in (
         "ML-KEM-768",
         "SLH-DSA-256",
         "FALCON-512",
-        "Hybrid ML-KEM-768",
+        "X25519MLKEM768",
     ):
         assert rejected in under, f"{rejected} not rejected"
 
@@ -149,8 +149,8 @@ def test_cnsa2_judges_hybrid_on_its_mlkem_component() -> None:
     # A hybrid key-agreement is CNSA-approved iff its ML-KEM component is 1024.
     r = _scan(_FX_PQC)
     under = {c.name for c in cnsa_underparameterized_quantum_safe(r)}
-    assert "Hybrid ML-KEM-1024" not in under
-    assert "Hybrid ML-KEM-768" in under
+    assert "SecP384r1MLKEM1024" not in under
+    assert "X25519MLKEM768" in under
 
 
 # --------------------------------------------------------------------------- #

@@ -51,7 +51,7 @@ const TEXT = {
   },
   // src: backend/utilities/cbom_sources/cbom_metrics.py:166-174, backend/utilities/dashboard/scan.py:1207-1208 — every row of the inventory table: findings and clean inventory
   "cbom.res.kpi.assets": {
-    what: "Every cryptographic asset this scan found: algorithms, keys, certificates, protocols and libraries in use, whether or not it is a finding.",
+    what: "Every row of the inventory table: algorithms, keys, certificates and protocols, plus the crypto libraries and TLS-verification settings in use, whether or not it is a finding. The CycloneDX file counts only its cryptographic-asset components (libraries are its library components, TLS-verification settings its platform components), so its count can be a few lower; the PDF counts the same rows as this tile.",
     why: "This is your cryptographic bill of materials; everything else on the page is a view of it.",
     example: "57 assets: 41 clean (such as AES-256-GCM) and 16 findings.",
   },

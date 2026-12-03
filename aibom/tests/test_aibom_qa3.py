@@ -211,9 +211,10 @@ def test_n20_a_flat_sbom_graph_is_partial_not_a_pass() -> None:
         return next(r for r in result[fw]["requirements"] if r["id"] == rid)
 
     ntia = verdict(flat, "ntia_minimum_elements", "NTIA-5")
-    assert ntia["verdict"] == "not_bom_evidenceable" and "flat" in ntia["evidence"]
+    # staging QA round 3, N-Q2-6: partial (flat) is a gap the BOM graph shows: fail
+    assert ntia["verdict"] == "fail" and "flat" in ntia["evidence"]
     cert = verdict(flat, "cert_in_sbom", "T5-Component-Dependencies")
-    assert cert["verdict"] == "not_bom_evidenceable" and "flat" in cert["evidence"]
+    assert cert["verdict"] == "fail" and "flat" in cert["evidence"]
     # a real graph (p0 -> p1 -> p2) still passes
     real = run_sbom_compliance([], sbom_json=_sbom([
         {"ref": "root", "dependsOn": [refs[0]]},

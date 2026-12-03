@@ -29,6 +29,17 @@ SOURCE_MB_PER_CREDIT = 0.5
 BINARY_MB_PER_CREDIT = 5.0
 
 
+def stamp_subject(run: dict, repo_url: str | None, branch: str | None, directory) -> None:
+    """The code CBOM's subject names the repository, the commit scanned and its purl (``merge_inventory``). Never fails
+    the scan: the subject is metadata."""
+    try:
+        from helpers.tools.sca_sbom_agent.merge_inventory import stamp_cbom_subject
+
+        stamp_cbom_subject(run, repo_url, branch, directory)
+    except Exception as e:
+        console.print(f"CBOM subject not stamped: {e.__class__.__name__}", style="dim yellow")
+
+
 class CBOMAgent(BaseAgent):
     def __init__(
         self,
@@ -71,6 +82,7 @@ class CBOMAgent(BaseAgent):
             # CycloneDX CBOM content-deterministic (metadata.component.name must
             # derive from the real repo, not the random temp dir basename).
             self.repo_url = getattr(context, "repo_url", None) if context else None
+            self.branch = getattr(context, "branch", None) if context else None
 
             # initialized later
             self.vulnerabilities: list[type[CryptographicAssetVulnerability]] | None = None
@@ -96,13 +108,15 @@ class CBOMAgent(BaseAgent):
         )
 
         if self.directory:
-            return scan_crypto_to_devsecshield(
+            run = scan_crypto_to_devsecshield(
                 str(self.directory), level=4, progress=self._progress, include_vendored=self.include_vendored,
                 scan_binaries=self.scan_binaries,
                 # True reads the (shallow, capped) clone's history; None keeps the engine default (a complete .git
                 # in an uploaded archive is read, a shallow clone is not)
                 scan_history=True if self.scan_history else None,
             )
+            stamp_subject(run, self.repo_url, self.branch, self.directory)
+            return run
         if self.cbom_json_file:
             return analyze_cbom_file_to_devsecshield(self.cbom_json_file, progress=self._progress)
         raise ValueError("Invalid Input, either directory or cbom_json_file is required")

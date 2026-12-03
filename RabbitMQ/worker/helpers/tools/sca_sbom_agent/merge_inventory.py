@@ -396,6 +396,20 @@ def subject_from_repo(
     return comp
 
 
+def stamp_cbom_subject(run: Any, repo_url: str | None, branch: str | None,
+                       directory: Path | str | None) -> None:
+    """A code CBOM's subject (``cbom_json.metadata.component``) as an SBOM's (``subject_from_repo``): the repository,
+    the commit scanned and its purl (staging QA round 3, m-Q2-20: it named the repository only). Without a repository
+    URL (a zip) the engine's name stays and the commit is added when the tree has one. In place."""
+    bom = run.get("cbom_json") if isinstance(run, dict) else None
+    if not isinstance(bom, dict):
+        return
+    meta = bom.setdefault("metadata", {})
+    current = meta.get("component") if isinstance(meta.get("component"), dict) else {}
+    subject = subject_from_repo(repo_url, branch, directory, fallback_name=current.get("name") or None)
+    meta["component"] = {**current, **subject} if repo_url else {**subject, **current}
+
+
 def _canonical_ref(c: dict[str, Any]) -> str:
     purl = c.get("purl")
     if isinstance(purl, str) and purl.strip():

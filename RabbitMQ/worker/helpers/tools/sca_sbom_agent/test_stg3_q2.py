@@ -135,3 +135,23 @@ def test_assembled_sbom_marks_guessed_pyproject_versions(tmp_path: Path) -> None
     assert props["dss:version_source"] == "range_lower_bound" and props["dss:version_constraint"] == ">=3.4.0"
     root = next(d for d in bom["dependencies"] if d["ref"] == bom["metadata"]["component"]["bom-ref"])
     assert crypto["bom-ref"] in root["dependsOn"]
+
+
+def test_code_cbom_subject_carries_commit_and_purl(tmp_path: Path) -> None:
+    import subprocess
+
+    from helpers.tools.sca_sbom_agent.merge_inventory import stamp_cbom_subject
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "a.txt").write_text("x")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "a.txt"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "commit", "-q", "-m", "x"], check=True)
+    sha = subprocess.run(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], capture_output=True, text=True,
+                         check=True).stdout.strip()
+    run = {"cbom_json": {"metadata": {"component": {"type": "application", "name": "age"}}}}
+    stamp_cbom_subject(run, "https://user:secret@github.com/FiloSottile/age.git", "main", tmp_path)
+    comp = run["cbom_json"]["metadata"]["component"]
+    assert comp["name"] == "FiloSottile/age" and comp["version"] == sha
+    assert comp["purl"] == f"pkg:github/FiloSottile/age@{sha}"
+    assert "secret" not in str(comp)

@@ -2641,6 +2641,9 @@ def evidence_flowable(code_text: str, style: ParagraphStyle) -> Flowable:
     XPreformatted of ``_code_markup`` with the same style, so the code keeps its lines and indentation."""
     from backend.utilities.pdf.report_options import is_cp1252
 
+    # a tab has no glyph in the PDF's fonts (drawn as a box, or nothing): expanded to spaces at 4-column stops, as an
+    # editor shows Go / Makefile indentation (staging QA round 3, m-Q2-20)
+    code_text = "\n".join(line.expandtabs(4) for line in code_text.split("\n"))
     if is_cp1252(code_text):
         return Preformatted(code_text, style, maxLineLength=90)
     from reportlab.platypus import XPreformatted

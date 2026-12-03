@@ -110,10 +110,11 @@ def test_m1_partial_graph_is_not_a_pass():
         ROWS, sbom_json=_bom("partial", [{"ref": ROOT, "dependsOn": ["pkg:pypi/a@1"]}])
     )
     ntia5 = _verdict(result, "ntia_minimum_elements", "NTIA-5")
-    assert ntia5["verdict"] == "not_bom_evidenceable"
+    # a partial graph is a counted gap the BOM shows (staging QA round 3, N-Q2-6), never a pass
+    assert ntia5["verdict"] == "fail"
     assert ntia5["evidence"].startswith("partial: 1/2")
     t5 = _verdict(result, "cert_in_sbom", "T5-Component-Dependencies")
-    assert t5["verdict"] == "not_bom_evidenceable" and "1/2" in t5["evidence"]
+    assert t5["verdict"] == "fail" and "1/2" in t5["evidence"]
 
 
 def test_m1_declared_graph_reaching_every_component_passes():

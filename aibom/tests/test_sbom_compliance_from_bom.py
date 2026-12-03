@@ -95,12 +95,13 @@ def test_dependency_relationship_passes_only_when_the_graph_reaches_every_compon
 def test_hash_licence_and_supplier_are_counted_from_the_document():
     report = run_sbom_compliance(ROWS, sbom_json=BOM)
     hashes = _req(report, "ntia_minimum_elements", "NTIA-8")
-    assert hashes["verdict"] == "not_bom_evidenceable" and "1/2" in hashes["evidence"]
+    # partial coverage is a counted gap, not "not BOM-evidenceable" (staging QA round 3, N-Q2-6)
+    assert hashes["verdict"] == "fail" and "1/2" in hashes["evidence"]
     licence = _req(report, "ntia_minimum_elements", "NTIA-9")
-    assert licence["verdict"] == "not_bom_evidenceable" and "1/2" in licence["evidence"]
-    assert (
-        _req(report, "ntia_minimum_elements", "NTIA-1")["verdict"] == "pass"
-    )  # supplier or purl on both
+    assert licence["verdict"] == "fail" and "1/2" in licence["evidence"]
+    # "PyPI" (a registry) and a purl are no supplier (staging QA round 3, m-Q2-15)
+    supplier = _req(report, "ntia_minimum_elements", "NTIA-1")
+    assert supplier["verdict"] == "fail" and "0/2" in supplier["evidence"]
 
 
 def test_author_and_timestamp_come_from_the_metadata_not_the_checker():
