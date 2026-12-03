@@ -1213,7 +1213,14 @@ def page_has_logged_in_indicator(page: Any, indicator: str) -> bool:
 
     for sel in ("body", "flt-semantics-host", "flt-glass-pane", "html"):
         try:
-            text = (page.inner_text(sel) or "").lower()
+            # Never wait 60s default_timeout on absent Flutter tags (e.g. non-Flutter pages).
+            loc_fn = getattr(page, "locator", None)
+            if callable(loc_fn) and loc_fn(sel).count() == 0:
+                continue
+            try:
+                text = (page.inner_text(sel, timeout=500) or "").lower()
+            except TypeError:
+                text = (page.inner_text(sel) or "").lower()
             if needle_l in text:
                 return True
         except Exception:
