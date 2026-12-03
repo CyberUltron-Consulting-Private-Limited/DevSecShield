@@ -264,11 +264,21 @@ export function providerLabel(provider: unknown): string {
 /** The "Risk by Component" names: each bom-ref the scores key by, as its finding names it (QA stg3 Q3-08: the chart
  * printed bom-refs such as ``modelfile-output/…``). A ref no finding names keeps the ref. */
 export function componentNames(findings: Json[] | null | undefined): Record<string, string> {
+  const rows = (findings ?? [])
+    .map((f) => ({
+      ref: String(f?.bom_ref ?? ""),
+      name: String(f?.asset_name ?? f?.component_name ?? f?.title ?? ""),
+      location: String(f?.location ?? ""),
+    }))
+    .filter((r) => r.ref && r.name);
+  const seen: Record<string, number> = {};
+  for (const r of rows) seen[r.name] = (seen[r.name] ?? 0) + 1;
   const out: Record<string, string> = {};
-  for (const f of findings ?? []) {
-    const ref = String(f?.bom_ref ?? "");
-    const name = String(f?.asset_name ?? f?.component_name ?? f?.title ?? "");
-    if (ref && name && !(ref in out)) out[ref] = name;
+  for (const r of rows) {
+    if (r.ref in out) continue;
+    // two weight files of one name (layer_0/weights_up.bin, layer_1/weights_up.bin) are told apart by their folder
+    const folder = r.location.split("/").slice(-2, -1)[0];
+    out[r.ref] = seen[r.name] > 1 && folder ? `${r.name} (${folder})` : r.name;
   }
   return out;
 }

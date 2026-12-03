@@ -27,11 +27,18 @@ assert.equal(providerLabel("acme-gateway"), "acme-gateway");
 assert.equal(licenceLabel("LicenseRef-not-declared"), "No licence declared");
 assert.deepEqual(
   componentNames([
-    { bom_ref: "modelfile-output/sparse_profile/layer_0/weights_up.bin", asset_name: "weights_up.bin" },
-    { bom_ref: "modelref-gpt-4o", asset_name: "gpt-4o" },
+    { bom_ref: "modelfile-output/sparse_profile/layer_0/weights_up.bin", asset_name: "weights_up.bin",
+      location: "output/sparse_profile/layer_0/weights_up.bin" },
+    { bom_ref: "modelfile-output/sparse_profile/layer_1/weights_up.bin", asset_name: "weights_up.bin",
+      location: "output/sparse_profile/layer_1/weights_up.bin" },
+    { bom_ref: "modelref-gpt-4o", asset_name: "gpt-4o", location: "router/config.py" },
     { asset_name: "no ref" },
   ]),
-  { "modelfile-output/sparse_profile/layer_0/weights_up.bin": "weights_up.bin", "modelref-gpt-4o": "gpt-4o" },
+  {
+    "modelfile-output/sparse_profile/layer_0/weights_up.bin": "weights_up.bin (layer_0)",
+    "modelfile-output/sparse_profile/layer_1/weights_up.bin": "weights_up.bin (layer_1)",
+    "modelref-gpt-4o": "gpt-4o",
+  },
 );
 
 // Q3-14: a proprietary licence is never the open-source green; no licence is red
@@ -59,6 +66,7 @@ assert.ok(!/toast\./.test(estimate.slice(estimate.indexOf("onSuccess"), estimate
 assert.match(sidebar, /disabled=\{!scanInputsValid \|\| startScanMutation\.isPending\}/);
 assert.match(sidebar, /if \(startScanMutation\.isPending\) return;/);
 assert.match(sidebar, /<ScanRequestError message=\{startError\} \/>/);
+assert.match(sidebar, /startErrorRef\.current\?\.scrollIntoView/);
 assert.match(sidebar, /onError: \(err\) => \{\n\s+setStartError\(handleApiError\(err\)\.message\);/);
 
 // Q3-08: the page passes names to "Risk by Component" and labels Shadow AI rows

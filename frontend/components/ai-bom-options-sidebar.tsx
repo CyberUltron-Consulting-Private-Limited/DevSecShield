@@ -1,6 +1,6 @@
 "use client";
 
-import { Dispatch, SetStateAction, useEffect, useState } from "react";
+import { Dispatch, SetStateAction, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
@@ -146,6 +146,11 @@ export function AiBomOptionsSidebar({
 
   // why the last "Start scan" press did not start a scan, shown under the button (QA stg3 Q3-06)
   const [startError, setStartError] = useState<string | null>(null);
+  const startErrorRef = useRef<HTMLDivElement | null>(null);
+  // the refusal is brought into view: the button can sit at the foot of the sidebar
+  useEffect(() => {
+    if (startError) startErrorRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [startError]);
 
   const startScanMutation = useMutation({
     mutationFn: () =>
@@ -419,7 +424,9 @@ export function AiBomOptionsSidebar({
                   <p className="text-xs text-zinc-500">Uses {displayCredits} credits.</p>
                 )}
                 {/* a refused start is said here, next to the button pressed (QA stg3 Q3-06) */}
-                <ScanRequestError message={startError} />
+                <div ref={startErrorRef}>
+                  <ScanRequestError message={startError} />
+                </div>
               </div>
             ) : creditsInvalid ? (
               <p className="text-sm text-amber-400">Credit Estimation failed due to invalid inputs from user. Ensure there are documents that match the include/exclude patterns.</p>

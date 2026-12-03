@@ -535,7 +535,7 @@ export default function AiBomResults({
   const assetTypeData = useMemo(() => {
     if (!dashboard) return [];
     return Object.entries(dashboard.asset_type_distribution)
-      .map(([name, count]) => ({ name: providerLabel(name), count }))
+      .map(([name, count]) => ({ name: assetTypeLabel(name), count }))
       .filter((d) => d.count > 0)
       .sort((a, b) => b.count - a.count);
   }, [dashboard]);
@@ -543,7 +543,7 @@ export default function AiBomResults({
   const providerData = useMemo(() => {
     if (!dashboard) return [];
     return Object.entries(dashboard.provider_distribution)
-      .map(([name, count]) => ({ name: name.replace(/_/g, " "), count }))
+      .map(([name, count]) => ({ name: providerLabel(name), count }))
       .filter((d) => d.count > 0)
       .sort((a, b) => b.count - a.count);
   }, [dashboard]);

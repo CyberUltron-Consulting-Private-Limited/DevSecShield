@@ -78,7 +78,7 @@ import {
 } from "recharts";
 import { IfAllowed } from "@/components/rbac/team-access";
 import { readinessHint, readinessText, readinessTone, unlicensedHint } from "@/components/ai-bom/aibomCards";
-import { licenceFill, licenceLabel, providerLabel } from "@/components/ai-bom/aibomDisplay";
+import { assetTypeLabel, licenceFill, licenceLabel, providerLabel } from "@/components/ai-bom/aibomDisplay";
 
 type ScanStatus = "pending" | "started" | "retry" | "failure" | "success" | "not_started" | "cancelled";
 
@@ -148,7 +148,7 @@ function AIBOMScanListDashboard({ dashboardData }: { dashboardData: AiBomScanDas
   // Asset type distribution for bar chart
   const assetTypeData = useMemo(() => {
     return Object.entries(dashboardData.asset_type_distribution)
-      .map(([name, count]) => ({ name: name.replace(/_/g, " "), count, fill: "hsl(220 70% 50%)" }))
+      .map(([name, count]) => ({ name: assetTypeLabel(name), count, fill: "hsl(220 70% 50%)" }))
       .filter((d) => d.count > 0)
       .sort((a, b) => b.count - a.count);
   }, [dashboardData.asset_type_distribution]);
@@ -465,10 +465,10 @@ function AIBOMScanListDashboard({ dashboardData }: { dashboardData: AiBomScanDas
                     {dashboardData.top_risks.slice(0, 10).map((risk, i) => (
                       <TableRow key={i}>
                         <TableCell className="font-medium text-zinc-900 dark:text-zinc-100">{risk.asset_name}</TableCell>
-                        <TableCell className="text-zinc-600 dark:text-zinc-400">{risk.asset_type?.replace(/_/g, " ")}</TableCell>
-                        <TableCell className="text-zinc-600 dark:text-zinc-400">{risk.provider}</TableCell>
+                        <TableCell className="text-zinc-600 dark:text-zinc-400">{assetTypeLabel(risk.asset_type)}</TableCell>
+                        <TableCell className="text-zinc-600 dark:text-zinc-400">{providerLabel(risk.provider)}</TableCell>
                         <TableCell>
-                          <Badge variant="outline" className="border-zinc-500/50 text-zinc-600 dark:text-zinc-400">{risk.license_type}</Badge>
+                          <Badge variant="outline" title={risk.license_type} className="border-zinc-500/50 text-zinc-600 dark:text-zinc-400">{licenceLabel(risk.license_type)}</Badge>
                         </TableCell>
                         <TableCell className="text-zinc-600 dark:text-zinc-400 max-w-[200px] truncate" title={risk.impact}>{risk.impact}</TableCell>
                       </TableRow>
