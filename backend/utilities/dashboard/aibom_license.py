@@ -209,3 +209,26 @@ def resolve_aibom_license(asset: dict[str, Any]) -> str:
         kind_or_type=str(kind_or_type),
         provider=str(provider),
     )
+
+
+#: a licence id in a reader's words (QA stg3 Q3-08: the PDF printed "LicenseRef-not-declared" and "NOASSERTION")
+_LICENCE_WORDS = {
+    "licenseref-not-declared": "No licence declared",
+    "noassertion": "Not asserted",
+    "licenseref-not-applicable": "Not applicable",
+    "licenseref-proprietary": "Proprietary (provider terms)",
+}
+
+
+def licence_words(lic: Any) -> str:
+    """``LicenseRef-not-declared`` -> "No licence declared", ``NOASSERTION`` -> "Not asserted", another
+    ``LicenseRef-llama-community`` -> "llama community (custom licence)"; an SPDX id stays as it is."""
+    text = str(lic or "").strip()
+    if not text:
+        return "—"
+    known = _LICENCE_WORDS.get(text.lower())
+    if known:
+        return known
+    if text.lower().startswith("licenseref-"):
+        return text[len("LicenseRef-"):].replace("-", " ") + " (custom licence)"
+    return text

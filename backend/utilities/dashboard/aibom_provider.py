@@ -115,6 +115,21 @@ def infer_aibom_provider(
 SERVICE_ASSET_TYPES = frozenset({"external_provider", "local_model_server", "self_hosted_model_server"})
 
 
+#: a provider id in a reader's words (QA stg3 Q3-08: the PDF and the page printed "openai", "credential")
+PROVIDER_LABELS = {
+    "openai": "OpenAI", "anthropic": "Anthropic", "bedrock": "Amazon Bedrock", "vertex": "Google Vertex AI",
+    "cohere": "Cohere", "mistral": "Mistral AI", "huggingface": "Hugging Face", "azure": "Azure OpenAI",
+    "ollama": "Ollama (self-hosted)", "google": "Google", "groq": "Groq", "together": "Together AI",
+    "openrouter": "OpenRouter", "deepseek": "DeepSeek", "xai": "xAI", "alibaba": "Alibaba Cloud", "pypi": "PyPI",
+    "credential": "Not applicable (credential)", "local": "Local (in the repository)",
+}
+
+
+def provider_label(provider: Any) -> str:
+    text = str(provider or "").strip()
+    return PROVIDER_LABELS.get(text.lower(), text) if text else "—"
+
+
 def is_service_asset(component_type: Any) -> bool:
     return str(component_type or "").strip().lower() in SERVICE_ASSET_TYPES
 
