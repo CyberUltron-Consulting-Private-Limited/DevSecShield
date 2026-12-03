@@ -840,7 +840,7 @@ export default function CbomResults({
               variant="outline"
               className="cursor-pointer"
               onClick={() => void handleDownloadDetachedSignature()}
-              title="The detached ES256 signature (DER) of the CycloneDX JSON: zs_bom_verify.py detached FILE FILE.sig"
+              title="The detached ES256 signature (DER) of the JSON BOM download: zs_bom_verify.py detached FILE FILE.sig"
               data-testid="cbom-download-signature"
             >
               <Download className="h-4 w-4 mr-2" />
