@@ -310,7 +310,8 @@ def _handshake_notes(net: dict[str, Any]) -> str:
 # name, a date or an ARN is never cut mid-word
 _REGISTER_HEADERS = ("Endpoint", "Evidence", "Min / max", "Grade", "Weak suites", "Key exchange",
                      "Handshake notes (FS, downgrade, HSTS)", "Certificate", "Finding codes", "Location")
-_REGISTER_WEIGHTS = (112, 62, 46, 58, 30, 76, 92, 82, 84, 126)
+# Endpoint keeps room for "host:port discrepancy" on one line; Location wraps its ARN at separators
+_REGISTER_WEIGHTS = (134, 62, 46, 58, 30, 72, 92, 80, 82, 108)
 _UNBROKEN = frozenset({1})  # Evidence ("probed:CBOM Sources", "imported:testssl"): wraps at its space only
 
 
