@@ -32,6 +32,7 @@ from backend.utilities.pdf.cbom_deliverable_common import (
 )
 from backend.utilities.pdf.cbom_deliverable_common import section_heading as _section_heading
 from backend.utilities.pdf.cbom_pdf_outline import Bookmark
+from backend.utilities.pdf.cbom_risk_register_pdf import breakable
 from backend.utilities.pdf.report_branding import REPORT_META
 
 DOCUMENT_NUMBER = 7  # SOW D7 (REPORT_META sow_id; the Document ID reads it)
@@ -293,54 +294,52 @@ def _cert_summary(net: dict[str, Any]) -> str:
     if not cert:
         return ""
     subject = cert.get("subject") or ""
-    after = cert.get("not_after") or ""
+    after = str(cert.get("not_after") or "")[:10]  # the date: the time of day never decides a register row
     return f"{subject} until {after}".strip()
 
 
+def _handshake_notes(net: dict[str, Any]) -> str:
+    """Forward secrecy, downgrade protection and HSTS in one cell (each only when read)."""
+    hsts = net.get("hsts")
+    parts = [str(net.get("fs") or ""), str(net.get("downgrade") or ""), f"HSTS {hsts}" if hsts else ""]
+    return "; ".join(p for p in parts if p)
+
+
+# staging QA stg3 Q4-03 (Q3-10): 10 columns, not 13 (TLS 1.3 is in the protocol table, FS / downgrade / HSTS share one
+# cell, HSTS was always empty on its own), and every cell breaks only after a separator so a finding code, a suite
+# name, a date or an ARN is never cut mid-word
+_REGISTER_HEADERS = ("Endpoint", "Evidence", "Min / max", "Grade", "Weak suites", "Key exchange",
+                     "Handshake notes (FS, downgrade, HSTS)", "Certificate", "Finding codes", "Location")
+_REGISTER_WEIGHTS = (112, 62, 46, 58, 30, 76, 92, 82, 84, 126)
+_UNBROKEN = frozenset({1})  # Evidence ("probed:CBOM Sources", "imported:testssl"): wraps at its space only
+
+
 def _endpoint_register(view: object, styles: Styles, width: float) -> list[Flowable]:
+    widths = common.fit_widths(_REGISTER_WEIGHTS, width)
     rows = []
     for fact in _endpoints(view):
         net = common.net_of(fact)
         weak_suites = NE.stored_weak_suites(net.get("weak_suites"))
-        rows.append(
-            [
-                _mark(fact, common.endpoint_label(fact)),
-                common.evidence_kind(fact),
-                f"{net.get('min') or ''} / {net.get('max') or ''}".strip(" /"),
-                _protocol_word(net, "1.3"),
-                net.get("grade") or "",
-                len(weak_suites),
-                _kx(net),
-                net.get("fs") or "",
-                net.get("hsts") or "",
-                net.get("downgrade") or "",
-                _cert_summary(net),
-                common.codes_cell(fact),
-                _where(fact),
-            ]
-        )
+        cells = [
+            _mark(fact, common.endpoint_label(fact)),
+            common.evidence_kind(fact),
+            f"{net.get('min') or ''} / {net.get('max') or ''}".strip(" /"),
+            net.get("grade") or "",
+            len(weak_suites),
+            _kx(net),
+            _handshake_notes(net),
+            _cert_summary(net),
+            common.codes_cell(fact),
+            _where(fact),
+        ]
+        rows.append([cell if isinstance(cell, int) or i in _UNBROKEN else breakable(cell, w)
+                     for i, (cell, w) in enumerate(zip(cells, widths))])
     return [
         *section_heading("Endpoint register", styles),
         *common.register(
-            (
-                "Endpoint",
-                "Evidence",
-                "Min / max",
-                "TLS 1.3",
-                "Grade",
-                "Weak suites",
-                "Key exchange",
-                "FS",
-                "HSTS",
-                "Downgrade",
-                "Certificate",
-                "Finding codes",
-                "Location",
-            ),
+            _REGISTER_HEADERS,
             rows,
-            # Location holds an ARN and the sources that read it: the widest column (pre-staging QA 3, Q3-10: at 54 it
-            # wrapped an ARN a few characters per line)
-            (130, 60, 40, 30, 34, 30, 46, 42, 46, 38, 46, 52, 120),
+            _REGISTER_WEIGHTS,
             width,
             styles,
             view=view,
@@ -607,22 +606,29 @@ def _grade_rubric(styles: Styles, width: float) -> list[Flowable]:
     ]
 
 
+_GRADES_WEIGHTS = (90, 45, 50, 30, 125, 45, 100, 70, 90, 75)
+
+
 def _grades(model: _Model, styles: Styles, width: float) -> list[Flowable]:
+    widths = common.fit_widths(_GRADES_WEIGHTS, width)
     rows = []
     for e in model.tls:
         facts = e.observed.facts
-        rows.append([
+        cells = [
             e.key, e.service, e.grade.text, "" if e.grade.score is None else e.grade.score,
             "; ".join(e.grade.reasons), facts.get("negotiated_version") or "",
             suite_label(facts.get("negotiated_cipher")), ", ".join(e.groups),
             "complete" if not e.grade.provisional else "incomplete: " + "; ".join(e.not_read[:3]),
             _seen(e.observed),
-        ])
+        ]
+        # Q4-03: a suite or group name breaks after "_" or "-", never mid-word (TLS_AES_256_GCM_SHA38 / 4)
+        rows.append([breakable(c, w) if i in (0, 6, 7) and isinstance(c, str) else c
+                     for i, (c, w) in enumerate(zip(cells, widths))])
     return [
         *section_heading("TLS endpoint grades", styles),
         *_table(("Endpoint", "Service", "Grade", "Score", "Caps and trust", "Negotiated", "Cipher",
                           "Groups", "Suite enumeration", "Source"), rows,
-                         (90, 50, 50, 30, 130, 45, 100, 60, 90, 75), width, styles, "graded endpoints",
+                         _GRADES_WEIGHTS, width, styles, "graded endpoints",
                          # every cap, trust issue and warning, and every source, printed whole (review 6058574998
                          # F4: a legacy appliance's 528 characters ended in "..."); the grade has at most one reason
                          # per rubric rule, so the rubric's own bound holds for the cell

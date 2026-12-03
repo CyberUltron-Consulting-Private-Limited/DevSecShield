@@ -726,3 +726,24 @@ def test_q4_07_declared_listener_grade_and_one_static_rsa_spelling():
     rows = NE.stored_weak_suites(alb["net"]["weak_suites"])
     labels = {NE.weak_reason_label(r) for row in rows for r in row["reasons"]}
     assert labels == {"static RSA key exchange"}
+
+
+def test_q4_03_endpoint_register_fits_and_never_cuts_a_token_mid_word(view):
+    """Staging QA stg3 Q4-03 (Q3-10): the endpoint register had 13 columns, an always-empty HSTS column, and cut
+    finding codes, suite names and dates mid-word ("WEAK_CIPHE / R", "TLS_FALL / BACK_SCS / V", "unkno / wn").  It now
+    has 10 columns (handshake notes in one), and a cell breaks only after a separator (_ - / : . @) or a space."""
+    import re
+
+    pages = [p.extract_text() or "" for p in PdfReader(io.BytesIO(D7.build_pdf(view))).pages]
+    body = "\n".join(pages)
+    start = body.index("Endpoint register")
+    section = body[start:body.index("TLS endpoint grades", start)]
+    header = section.split("10.0.0.10:443", 1)[0]
+    assert "\nHSTS\n" not in header and "TLS\n1.3" not in header  # no lone HSTS / TLS 1.3 column
+    assert "Handshake notes" in header.replace("\n", " ")
+    joined = re.sub(r"\n", " ", re.sub(r"([_\-/:.@;,])\n", r"\1", section))
+    for token in ("WEAK_CIPHER", "PROTO_TLS10", "STATIC_RSA_KEX", "TLS_FALLBACK_SCSV supported", "X25519MLKEM768",
+                  "2027-12-16"):
+        assert token in joined, token
+    for cut in ("WEAK_CIPHE\nR", "unkno\nwn", "BACK_SCS\nV"):
+        assert cut not in section
