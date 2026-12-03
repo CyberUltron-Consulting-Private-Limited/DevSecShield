@@ -25,8 +25,8 @@ concurrency:
 jobs:
   waves:
     name: CBOM waves (hermetic)
-    # A schedule, never a pull request. ghrunner has no sudo: softhsm2 and poppler-utils are installed on the host.
-    runs-on: dss-vm
+    # A schedule, never a pull request.
+    runs-on: ubuntu-latest
     timeout-minutes: 150
     env:
       PYTHONPATH: ${{ github.workspace }}
@@ -47,21 +47,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: System packages
-        if: runner.environment == 'github-hosted'
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends softhsm2 poppler-utils
-
-      - name: System packages are on the self-hosted host
-        if: runner.environment == 'self-hosted'
-        run: |
-          set -euo pipefail
-          missing=""
-          for p in softhsm2 poppler-utils; do
-            dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing="$missing $p"
-          done
-          if [ -n "$missing" ]; then
-            echo "::error::not installed on the self-hosted runners' host:$missing (the job has no sudo; install them there)"
-            exit 1
-          fi
 
       - name: Install the backend, aibom and scan node environments
         run: |

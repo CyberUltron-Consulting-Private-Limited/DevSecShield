@@ -118,8 +118,7 @@ jobs:
           persist-credentials: false
 
       - name: Free disk space
-        # GitHub's runners only: the self-hosted ones have no sudo for the job, and their Docker store is shared by
-        # the jobs running beside this one and keeps the layer cache.
+        # Needs sudo, which GitHub's runners give the job.
         if: (inputs.free-disk-space || matrix.image.free-disk-space) && runner.environment == 'github-hosted'
         # Only tools this job never runs: the build uses Docker, and the steps below use curl, tar, jq and the
         # runner's own Node. (/mnt is on the same disk as / on these runners, run 43159313549: no second disk to use.)
@@ -182,14 +181,13 @@ jobs:
           tags: ${{ env.IMAGE_REF }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
-          # The gha cache on GitHub's runners; the self-hosted runners' BuildKit keeps its layer cache between jobs.
+          # The gha layer cache, one scope per image.
           cache-from: ${{ inputs.cache && runner.environment == 'github-hosted' && format('type=gha,scope=img-{0}', matrix.image.name) || '' }}
           cache-to: ${{ inputs.cache && inputs.cache-write && runner.environment == 'github-hosted' && format('type=gha,scope=img-{0},mode=min', matrix.image.name) || '' }}
 
       - name: Free the build cache
         # Intermediate stages and cache mounts (for example uv's wheel cache) are not part of the image, and the
         # layer cache was already exported by the build. Trivy below writes its own temporary copy of the image.
-        # Not on the self-hosted runners: that cache is what makes their next build fast.
         if: runner.environment == 'github-hosted'
         run: |
           docker builder prune --all --force | tail -n 1
@@ -274,11 +272,6 @@ jobs:
           path: image-reports/
           if-no-files-found: ignore
           retention-days: 14
-
-      - name: Remove the image (self-hosted runner)
-        # The runner outlives the job; the layers stay in the build cache for the next build.
-        if: always() && runner.environment == 'self-hosted'
-        run: docker image rm "$IMAGE_REF" > /dev/null 2>&1 || true
 
       - name: Disk headroom
         if: always()
