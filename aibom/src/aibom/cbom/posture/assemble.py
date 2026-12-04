@@ -11,7 +11,7 @@ from aibom.cbom.posture.context import CbomScanResult, PostureSink
 from aibom.cbom.posture.curves import weak_curve_tokens
 from aibom.cbom.posture.model import EncryptionFact
 from aibom.cbom.posture.safeio import DecodedFile
-from aibom.cbom.weakness import weak_by_name
+from aibom.cbom.weakness import split_suites, weak_by_name
 from aibom.model.component import AIComponent, InfraComponent
 from aibom.model.result import Edge, Flag
 from aibom.scan.registry import ScanContext
@@ -333,9 +333,8 @@ def _weak_cipher_net(fact: EncryptionFact) -> dict[str, Any] | None:
     ptype = "ssh" if fact.kind == "ssh_service" else "tls"
     weak: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for raw in suite.split(","):
-        part = raw.strip()
-        if not part or part in seen:
+    for part in split_suites(suite):  # review m5: commas, colons and whitespace
+        if part in seen:
             continue
         seen.add(part)
         # Q4-01: classify each declared suite on its own; a strong ECDHE-GCM

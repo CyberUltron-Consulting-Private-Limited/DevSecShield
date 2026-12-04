@@ -789,6 +789,15 @@ def _suite_token_attacks(token: str, ptype: str) -> list[str]:
     return reasons
 
 
+def split_suites(bag: str) -> list[str]:
+    """The suite tokens of a cipherSuite value, split on commas, colons and spaces.
+
+    TLS / IKE lists and the OpenSSL / Spring colon form, read as
+    ``cipher_suite_findings`` reads them (PR #548 review m5).
+    """
+    return [tok.strip() for tok in _SUITE_TOKEN_SPLIT.split(bag or "") if tok.strip()]
+
+
 def weak_by_name(token: str, protocol_type: str = "tls") -> list[str]:
     """The attack/CVE reasons that make ONE named suite weak; empty when acceptable.
 
