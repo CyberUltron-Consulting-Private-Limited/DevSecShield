@@ -162,6 +162,11 @@ def _source(vuln_id: str) -> dict[str, str]:
     return {"name": "OSV", "url": f"https://osv.dev/vulnerability/{vuln_id}"}
 
 
+def _package_purl(purl: Any) -> str:
+    """The purl without qualifiers and subpath, lower case: the package's identity."""
+    return str(purl).split("#", 1)[0].split("?", 1)[0].lower()
+
+
 def _component_refs(bom: dict[str, Any] | None) -> dict[str, str]:
     """name / name@version / purl (lower-case) -> bom-ref, so a statement points
     at the BOM's own component."""
@@ -173,8 +178,9 @@ def _component_refs(bom: dict[str, Any] | None) -> dict[str, str]:
         name = str(comp.get("name") or "").strip().lower()
         if comp.get("purl"):
             out.setdefault(str(comp["purl"]).lower(), ref)
-            # a served purl keeps its qualifiers (QA round 4 q2 B3); a finding names the package without them
-            out.setdefault(str(comp["purl"]).split("#", 1)[0].split("?", 1)[0].lower(), ref)
+            # a served purl keeps its qualifiers (QA round 4 q2 B3); a finding
+            # names the package without them
+            out.setdefault(_package_purl(comp["purl"]), ref)
         if name:
             if comp.get("version"):
                 out.setdefault(f"{name}@{str(comp['version']).lower()}", ref)
@@ -187,7 +193,7 @@ def _affects_ref(row: dict[str, Any], index: int, refs: dict[str, str]) -> str:
         if row.get(key):
             return str(row[key])
     if row.get("purl"):
-        for key in (str(row["purl"]).lower(), str(row["purl"]).split("#", 1)[0].split("?", 1)[0].lower()):
+        for key in (str(row["purl"]).lower(), _package_purl(row["purl"])):
             if key in refs:
                 return refs[key]
     dep = str(

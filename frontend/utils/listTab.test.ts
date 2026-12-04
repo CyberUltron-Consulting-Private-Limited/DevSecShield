@@ -19,7 +19,9 @@ test("m4-5: the list tab round-trips through the URL", () => {
 test("m4-5: the SBOM and CBOM scan lists keep their tab in the URL", () => {
   for (const page of ["app/[team_id]/sbom_sca/page.tsx", "app/[team_id]/cbom/page.tsx"]) {
     const src = readFileSync(join(__dirname, "..", page), "utf8");
-    assert.match(src, /tabFromSearch\(window\.location\.search/, page);
-    assert.match(src, /rememberTab\(/, page);
+    assert.match(src, /useListTab\(LIST_TABS, "dashboard"\)/, page);
   }
+  const hook = readFileSync(join(__dirname, "useListTab.ts"), "utf8");
+  assert.match(hook, /tabFromSearch\(search, allowed, fallback\)/);
+  assert.match(hook, /rememberTab\(next, fallback\)/);
 });
