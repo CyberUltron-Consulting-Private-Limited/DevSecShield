@@ -275,7 +275,7 @@ def redact_line(
             return tok
         if re.search(r"(https?|ftp)://\S*$", out[:m.start()]):  # part of a URL
             return tok
-        if "/" in tok and not _B64_RUN.fullmatch(tok):  # a path ("org/mlkem768p256tag")
+        if "/" in tok and not _B64_RUN.fullmatch(tok):  # a path ("org/v1/tag2")
             return tok
         if _DECLARED.search(out[:m.start()]):  # a name being declared
             return tok

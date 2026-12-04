@@ -72,13 +72,21 @@ def _canonical_purl(purl: str) -> str:
     return raw.split("#", 1)[0].split("?", 1)[0] if raw else ""
 
 
+# qualifiers a tool adds for its own bookkeeping, not part of the package's identity (Syft's ``package-id``)
+_TOOL_QUALIFIERS = frozenset({"package-id"})
+
+
 def _served_purl(raw: str, canonical: str) -> str:
     """The purl the served SBOM carries: the inventory's own, qualifiers (arch, distro, upstream, …) and subpath kept
-    (staging QA round 4 q2 B3), when it names the same package as ``canonical``; else ``canonical``."""
+    (staging QA round 4 q2 B3), when it names the same package as ``canonical``; else ``canonical``. A tool's own
+    bookkeeping qualifier (Syft's ``package-id``) is not kept."""
     raw = (raw or "").strip()
-    if raw and canonical and raw != canonical and _canonical_purl(raw) == canonical:
-        return raw
-    return canonical
+    if not raw or not canonical or _canonical_purl(raw) != canonical:
+        return canonical
+    rest, hash_, subpath = raw.partition("#")
+    _, _, query = rest.partition("?")
+    kept = [q for q in query.split("&") if q and q.split("=", 1)[0].lower() not in _TOOL_QUALIFIERS]
+    return canonical + (f"?{'&'.join(kept)}" if kept else "") + (f"#{subpath}" if hash_ and subpath else "")
 
 
 def _identity_key(comp: dict[str, Any]) -> str:

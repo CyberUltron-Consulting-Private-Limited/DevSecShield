@@ -173,6 +173,8 @@ def _component_refs(bom: dict[str, Any] | None) -> dict[str, str]:
         name = str(comp.get("name") or "").strip().lower()
         if comp.get("purl"):
             out.setdefault(str(comp["purl"]).lower(), ref)
+            # a served purl keeps its qualifiers (QA round 4 q2 B3); a finding names the package without them
+            out.setdefault(str(comp["purl"]).split("#", 1)[0].split("?", 1)[0].lower(), ref)
         if name:
             if comp.get("version"):
                 out.setdefault(f"{name}@{str(comp['version']).lower()}", ref)
@@ -184,8 +186,10 @@ def _affects_ref(row: dict[str, Any], index: int, refs: dict[str, str]) -> str:
     for key in ("bom_ref", "bom-ref"):
         if row.get(key):
             return str(row[key])
-    if row.get("purl") and str(row["purl"]).lower() in refs:
-        return refs[str(row["purl"]).lower()]
+    if row.get("purl"):
+        for key in (str(row["purl"]).lower(), str(row["purl"]).split("#", 1)[0].split("?", 1)[0].lower()):
+            if key in refs:
+                return refs[key]
     dep = str(
         row.get("dependency")
         or row.get("package_name")
