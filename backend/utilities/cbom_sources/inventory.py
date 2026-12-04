@@ -1021,7 +1021,7 @@ RESOURCE_KIND = {
 def _resource_algorithm(row: CbomCollectedAsset, facts: dict[str, Any], curve: str | None, mode: str,
                         parts: CertificateParts, role: str) -> str | None:
     """The bom-ref of the algorithm component a resource row uses (named for the algorithm: AES-256, RSA-2048,
-    Falcon-512), or None when the row states no algorithm."""
+    a post-quantum signature by its algid name), or None when the row states no algorithm."""
     stated = _stated_algorithm(row, facts)
     if not stated or stated.lower() == "unknown":
         return None

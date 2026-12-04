@@ -3308,15 +3308,10 @@ def _probed_tls_fact(item: Any, collection: CollectionAgg, asset: AssetAgg) -> d
         value = versions.get(name)
         protocols[key] = "offered" if value is True else ("not_offered" if value is False else "unknown")
     offered = [key for _name, key in _TLS_VERSION_KEYS if protocols[key] == "offered"]
-    from backend.utilities.cbom_sources import network_estate as _NE
-
-    # one row per suite, its reasons printed once, DHE AEAD over >= 2048-bit groups not weak (staging QA stg4 N4)
-    accepted = _NE.weak_classes(facts)
-    by_suite: dict[str, list[str]] = {}
-    for reason, suites in sorted(accepted.items()):
-        for suite in suites:
-            by_suite.setdefault(str(suite), []).append(str(reason))
-    weak = [{"suite": suite, "reasons": _NE.one_reason_text(why)} for suite, why in by_suite.items()]
+    accepted = facts.get("weak_ciphers_accepted") if isinstance(facts.get("weak_ciphers_accepted"), Mapping) else {}
+    weak = [{"suite": str(suite), "reasons": [str(reason)]}
+            for reason, suites in sorted(accepted.items()) if isinstance(suites, (list, tuple))
+            for suite in suites]
     leaf = facts.get("leaf") if isinstance(facts.get("leaf"), Mapping) else {}
     scsv = facts.get("fallback_scsv")
     downgrade = "" if scsv is None else ("TLS_FALLBACK_SCSV supported" if scsv else "TLS_FALLBACK_SCSV not supported")
@@ -3330,6 +3325,9 @@ def _probed_tls_fact(item: Any, collection: CollectionAgg, asset: AssetAgg) -> d
         "min": ("TLS " + offered[0] if offered and offered[0] != "SSLv3" else (offered[0] if offered else "")),
         "max": ("TLS " + offered[-1] if offered and offered[-1] != "SSLv3" else (offered[-1] if offered else "")),
         "weak_suites": weak,
+        # the DH group size the probe read: D7 reads the weak rows through network_estate.net_weak_suites, which keeps
+        # DHE AEAD suites over a group of at least 2048 bits out (staging QA stg4 N4)
+        **({"dh_bits": facts["dh_bits"]} if isinstance(facts.get("dh_bits"), int) else {}),
         "kx": {"curves": [str(facts["negotiated_group"])] if facts.get("negotiated_group") else []},
         "fs": "RSA key exchange accepted" if accepted.get("static_rsa") else "",
         "downgrade": downgrade,

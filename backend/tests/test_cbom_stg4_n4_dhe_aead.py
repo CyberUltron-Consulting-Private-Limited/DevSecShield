@@ -71,3 +71,24 @@ def test_the_d7_net_block_of_the_mysql_endpoint_lists_no_dhe_aead() -> None:
                               groups=())
     net = NE.tls_net(endpoint, "probed")["net"]
     assert [(w["suite"], w["reasons"]) for w in net["weak_suites"]] == [("TLS_RSA_WITH_RC4_128_SHA", ["RC4"])]
+
+
+def test_rows_stored_once_per_class_read_as_one_row_per_suite() -> None:
+    """The team roll-up's net block lists a suite once per probe class; D7 reads one row per suite."""
+    net = {"dh_bits": 2048, "weak_suites": [
+        {"suite": "TLS_RSA_WITH_RC4_128_SHA", "reasons": ["obsolete"]},
+        {"suite": "TLS_RSA_WITH_RC4_128_SHA", "reasons": ["static_rsa"]},
+        {"suite": "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256", "reasons": ["dhe"]},
+        {"suite": "TLS_DHE_RSA_WITH_AES_128_CBC_SHA", "reasons": ["cbc"]},
+        {"suite": "TLS_DHE_RSA_WITH_AES_128_CBC_SHA", "reasons": ["dhe"]}]}
+    rows = [(r["suite"], r["reasons"]) for r in NE.net_weak_suites(net)]
+    assert rows == [("TLS_RSA_WITH_RC4_128_SHA", ["obsolete", "static_rsa"]),
+                    ("TLS_DHE_RSA_WITH_AES_128_CBC_SHA", ["cbc", "dhe"])]
+
+
+def test_the_roll_up_net_block_keeps_the_dh_group_size() -> None:
+    import inspect
+
+    from backend.utilities.dashboard import cbom_team_rollup as ROLLUP
+
+    assert '"dh_bits": facts["dh_bits"]' in inspect.getsource(ROLLUP._probed_tls_fact)

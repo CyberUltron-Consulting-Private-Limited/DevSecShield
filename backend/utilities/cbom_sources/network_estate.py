@@ -409,7 +409,16 @@ def stored_weak_suites(rows: Any, dh_bits: int | None = None) -> list[dict[str, 
                     out.append({**row, "suite": part, "reasons": why})
             continue
         out.append({**row, "reasons": reasons})
-    return out
+    # one row per suite: a suite stored once per probe class (the roll-up's net block) reads as one row, its reasons
+    # printed once each (staging QA stg4 N4)
+    merged: dict[str, dict[str, Any]] = {}
+    for row in out:
+        key = str(row.get("suite") or "")
+        if key in merged:
+            merged[key]["reasons"] = one_reason_text([*merged[key]["reasons"], *row["reasons"]])
+        else:
+            merged[key] = row
+    return list(merged.values())
 
 
 def net_weak_suites(net: Any) -> list[dict[str, Any]]:
