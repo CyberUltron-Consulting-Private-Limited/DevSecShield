@@ -3052,8 +3052,9 @@ def _verified_decode_follows(token: str, line: str, body: list[str]) -> bool:
             continue
         if _indent(ln) < level:
             return False  # the block ended (an else / elif / except, or a dedent)
-        if _indent(ln) == level and call.search(ln) and not _JWT_NO_VERIFY.search(ln):
-            args = ln[call.search(ln).end():]
+        hit = call.search(ln) if _indent(ln) == level else None
+        if hit is not None and not _JWT_NO_VERIFY.search(ln):
+            args = ln[hit.end():]
             if _JWT_KEYED.match(args) or re.search(r"\balgorithms\s*=", args):
                 return True
     return False
@@ -3094,7 +3095,7 @@ def _drop_jwt_header_peeks(
             body.append(ln)
         assigned = _PY_ASSIGN.match(line)
         token = _JWT_TOKEN_ARG.search(line)
-        verified_after = bool(token) and _verified_decode_follows(
+        verified_after = token is not None and _verified_decode_follows(
             token.group(1), line, body
         )
         if verified_after or (assigned and _header_reads_only(assigned.group(1), body)):
