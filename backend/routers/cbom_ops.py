@@ -322,11 +322,11 @@ def _apply_schedule(session: Session, team_id: int, user_id: int, s: CbomCollect
                 raise HTTPException(status_code=400, detail="source_ids: a source was not found in this team")
         s.source_ids = ids
     if s.frequency == "weekly" and s.weekday is None:
-        raise HTTPException(status_code=400, detail="weekday: choose the day of the week (0 = Monday)")
+        raise HTTPException(status_code=400, detail="Weekday: choose the day of the week (0 = Monday)")
     if s.frequency == "monthly" and s.monthday is None:
-        raise HTTPException(status_code=400, detail="monthday: choose the day of the month (1-28)")
+        raise HTTPException(status_code=400, detail="Day of month: choose the day of the month (1-28)")
     if not any((s.include or {}).values()):
-        raise HTTPException(status_code=400, detail="include: choose at least one group to scan")
+        raise HTTPException(status_code=400, detail="Include: choose at least one group to scan")
     if "soc_ack" in fields and fields["soc_ack"] is not None:
         s.soc_ack_by, s.soc_ack_at = (user_id, now) if fields["soc_ack"] else (None, None)
     if (s.include or {}).get("network") and s.soc_ack_at is None:

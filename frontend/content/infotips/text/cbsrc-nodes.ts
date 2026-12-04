@@ -302,6 +302,12 @@ const TEXT = {
     why: "Leave out groups that should only run on demand.",
     example: "Servers, Kubernetes, databases and cloud.",
   },
+  // src: frontend/components/cbom/sources/SchedulesCard.tsx:134, frontend/components/cbom/sources/scheduleForm.ts:45 — none selected by default; at least one
+  "cbsrc.sched.sources": {
+    what: "The sources each scheduled run collects, from the ticked groups. None is selected at first and at least one must be picked: a schedule never scans every source, or every network range, because nothing was chosen.",
+    why: "A network schedule that silently took every range could probe public test ranges the SOC never agreed to.",
+    example: "Lab network 10.232.0.0/24 only.",
+  },
   // src: frontend/components/cbom/sources/scheduleForm.ts:19 — any, or at least low, medium, high, critical
   "cbsrc.sched.min_crit": {
     what: "Limit the schedule to sources whose business criticality is at least this level, or Any.",

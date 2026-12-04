@@ -244,7 +244,9 @@ def test_m4_a_kerberos_account_is_a_secret_key_with_every_key_type():
     # pre-staging QA 3, N6: broken today, so no NIST category is met (level 0), as the code-scan CBOM states RC4
     assert rc4["primitive"] == "stream-cipher" and rc4["nistQuantumSecurityLevel"] == 0
     assert rc4["classicalSecurityLevel"] == 128
-    assert {p["value"] for c in algs.values() for p in c["properties"]} == {"kerberos_key"}
+    assert {p["value"] for c in algs.values() for p in c["properties"] if p["name"] == "zs:part_of"} == {"kerberos_key"}
+    # staging QA stg3 Q4-02: an enctype has no OID, and the part says why instead of staying silent
+    assert all(p["name"] in ("zs:part_of", "zs:oid_basis") for c in algs.values() for p in c["properties"])
     # a second account with the same types shares the parts
     INV._component(_row("DC2$", facts, row_id=2), "corp AD", parts=parts)
     assert len(parts.components()) == 3

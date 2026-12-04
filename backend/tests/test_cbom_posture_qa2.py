@@ -410,8 +410,12 @@ def test_run_assets_carry_the_d7_grade_of_a_probed_endpoint():
                       today=dt.date(2026, 11, 24))
     assert items[1]["tls_grade"] is None
     grade = items[0]["tls_grade"]
-    assert grade == NE.grade_tls(facts, dt.date(2026, 11, 24)).record()
-    assert (grade["grade"], grade["letter"], grade["provisional"]) == ("B*", "B", True)
+    # the chain D7 reads for an endpoint with no chain rows (an empty one): its served certificate carries no
+    # chain-trust result, so it reads "trust not checked" with the letter it would have (staging QA stg3 lane q4, Q4-05)
+    assert grade == NE.grade_tls(facts, dt.date(2026, 11, 24), []).record()
+    assert (grade["grade"], grade["letter"], grade["if_trusted"], grade["provisional"]) == \
+        ("trust not checked (if trusted: B*)", "T", "B", True)
+    assert grade["trust_checked"] is False
     assert "TLS 1.0 / 1.1 offered" in grade["caps"] and isinstance(grade["score"], int)
 
 

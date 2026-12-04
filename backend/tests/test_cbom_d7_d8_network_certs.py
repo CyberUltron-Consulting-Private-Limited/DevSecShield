@@ -61,11 +61,14 @@ LEAF10 = {"subject": "CN=web10.lab", "issuer": "CN=ZS Lab Root,O=ZS", "not_after
 CERT_LEAF10 = {"subject": "CN=web10.lab", "issuer": "CN=ZS Lab Root,O=ZS", "serial": "1a2b3c4d5e6f7081",
                "not_before": "2026-01-01T00:00:00Z", "not_after": "2027-12-16T08:34:23Z", "key_alg": "RSA",
                "key_size": 2048, "sig_alg": "sha256WithRSAEncryption", "san": ["web10.lab", "www.web10.lab"],
-               "is_ca": False, "self_signed": False, "fingerprint_sha256": FP_LEAF10, "source": "tls"}
+               "is_ca": False, "self_signed": False, "fingerprint_sha256": FP_LEAF10, "source": "tls",
+               # the CB-17 chain-trust link facts the network probe records (certparse.chain_links); without them the
+               # grade reads "trust not checked" (staging QA stg3 Q4-05)
+               "chain_issuer": "sent", "chain_top": False}
 CERT_ROOT = {"subject": "CN=ZS Lab Root,O=ZS", "issuer": "CN=ZS Lab Root,O=ZS", "serial": "3e8",
              "not_before": "2026-01-01T00:00:00Z", "not_after": "2036-01-01T00:00:00Z", "key_alg": "RSA",
              "key_size": 4096, "sig_alg": "sha256WithRSAEncryption", "san": [], "is_ca": True, "self_signed": True,
-             "fingerprint_sha256": FP_ROOT, "source": "tls"}
+             "fingerprint_sha256": FP_ROOT, "source": "tls", "chain_issuer": "self", "chain_top": True}
 CERT_ACM_NODE = {"subject": "CN=pay.bank.example", "issuer": "CN=Amazon RSA 2048 M02,O=Amazon,C=US",
                  "serial": "f3a1c2b4d5e6f708192a3b4c5d6e7f80", "not_before": "2026-06-01T00:00:00Z",
                  "not_after": "2026-12-10T23:59:59Z", "key_alg": "RSA", "key_size": 2048,
@@ -179,7 +182,8 @@ def engine():
               _tls(["TLSv1.2", "TLSv1.3"], {"TLSv1.3": ["TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256"],
                                            "TLSv1.2": ["TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"]},
                    group="X25519MLKEM768", leaf={**CERT_ACM_NODE, "key_size": 2048}))
-        asset(net, "certificate", "certificate", "10.0.0.11:443#chain[0]", CERT_ACM_NODE, name="CN=pay.bank.example")
+        asset(net, "certificate", "certificate", "10.0.0.11:443#chain[0]",
+              {**CERT_ACM_NODE, "chain_issuer": "trusted", "chain_top": True}, name="CN=pay.bank.example")
         asset(net, "tls_endpoint", "protocol", "10.0.0.12:25",
               _tls(["TLSv1.2"], {"TLSv1.2": ["TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "TLS_RSA_WITH_RC4_128_SHA"]},
                    service="starttls-smtp", label="SMTP"), codes=("WEAK_CIPHER",))
@@ -537,12 +541,66 @@ def test_key_exchange_tiers_and_an_unrecorded_key_exchange_is_capped_and_said():
     from backend.utilities.cbom_sources import network_estate as NE
 
     assert [NE.kx_score(b) for b in (384, 512, 1024, 2048, 4096, None)] == [20, 40, 80, 90, 100, 80]
-    grade = NE.grade_tls(_tls(["TLSv1.3"], {"TLSv1.3": ["TLS_AES_256_GCM_SHA384"]}, group=""), NOW.date())
-    assert grade.letter == "B" and "key exchange not recorded (scored as < 2048 bits)" in grade.caps
+    # a DHE suite with no recorded group: the finite-field group may be 1024 bits, so it stays capped and said
+    dhe = NE.grade_tls(_tls(["TLSv1.2"], {"TLSv1.2": ["TLS_DHE_RSA_WITH_AES_256_GCM_SHA384"]}, group=""), NOW.date())
+    assert dhe.letter == "B" and "key exchange not recorded (scored as < 2048 bits)" in dhe.caps
     weak_dh = _tls(["TLSv1.2"], {"TLSv1.2": ["TLS_DHE_RSA_WITH_AES_256_GCM_SHA384"]}, group="")
     weak_dh["server_temp_key"] = "DH, 768 bits"
     assert NE.grade_tls(weak_dh, NOW.date()).letter == "F"
     assert any("< 512 = 20" in rule and "not recorded" in rule for _part, rule in NE.RUBRIC)
+
+
+def test_q4_06_tls13_or_ecdhe_without_a_recorded_group_is_not_capped():
+    """Staging QA stg3 Q4-06: TLS 1.3 key exchange is always ephemeral (EC)DHE over a RFC 8446 group (the weakest,
+    ffdhe2048, is 2048 bits) and a TLS 1.2 ECDHE suite uses a RFC 8422 curve (P-256 or stronger), so an unrecorded
+    group scores the 2048-bit floor, is not capped at B and is forward secret."""
+    from backend.utilities.cbom_sources import network_estate as NE
+
+    only13 = NE.grade_tls(_tls(["TLSv1.3"], {"TLSv1.3": ["TLS_AES_256_GCM_SHA384"]}, group=""), NOW.date())
+    assert only13.letter in ("A", "A-", "A+") and not any("key exchange" in c for c in only13.caps), only13
+    negotiated = {"versions": {}, "negotiated_version": "TLSv1.3", "negotiated_cipher": "TLS_AES_128_GCM_SHA256",
+                  "leaf": {"key_alg": "RSA", "key_size": 2048}}
+    g = NE.grade_tls(negotiated, NOW.date())
+    assert g.letter in ("A", "A-", "A+") and not any("key exchange" in c for c in g.caps), g
+    ecdhe12 = NE.grade_tls(_tls(["TLSv1.2"], {"TLSv1.2": ["TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"]}, group=""),
+                           NOW.date())
+    assert not any("key exchange" in c or "forward secrecy" in c for c in ecdhe12.caps), ecdhe12
+    assert ecdhe12.letter in ("A", "A-"), ecdhe12
+    assert any("2048-bit floor" in rule for _part, rule in NE.RUBRIC)
+
+
+def test_q4_05_a_database_endpoint_without_a_trust_result_is_not_graded_as_trusted():
+    """Staging QA stg3 Q4-05: 10.232.0.20:5432 read A in team 2 (database collector, no chain-trust facts) and
+    "T (if trusted: A)" in team 1 (network probe).  A served certificate with no chain-trust result reads "trust not
+    checked (if trusted: A)"; one whose trust was judged keeps its letter; and a negotiated TLS 1.3 is never printed
+    as "TLS 1.3 unknown" beside it."""
+    from types import SimpleNamespace
+
+    from backend.utilities.cbom_sources import network_estate as NE
+
+    facts = {"versions": {"TLSv1.2": True}, "negotiated_version": "TLSv1.3", "negotiated_cipher": "TLS_AES_256_GCM_SHA384",
+             "cipher_suites": {"TLSv1.2": [{"name": "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"}]},
+             "negotiated_group": "secp256r1", "service": "postgres",
+             "leaf": {"subject": "CN=pg.lab", "issuer": "CN=ZS CBOM Lab Root CA", "key_alg": "EC", "key_size": 256,
+                      "sig_alg": "ecdsa-with-SHA256", "not_after": "2027-12-14"}}
+    unjudged = NE.grade_tls(facts, NOW.date(), [{"subject": "CN=pg.lab", "issuer": "CN=ZS CBOM Lab Root CA"}])
+    assert unjudged.letter == "T" and unjudged.trust_checked is False
+    assert unjudged.text.startswith("trust not checked (if trusted: A") and NE.TRUST_NOT_CHECKED in unjudged.caps
+    assert unjudged.record()["trust_checked"] is False and unjudged.record()["if_trusted"].startswith("A")
+    judged = NE.grade_tls(facts, NOW.date(), [{"subject": "CN=pg.lab", "issuer": "CN=ZS CBOM Lab Root CA",
+                                                "chain_issuer": "trusted", "chain_top": True}])
+    assert judged.letter.startswith("A") and judged.trust_checked
+    untrusted = NE.grade_tls(facts, NOW.date(), [{"subject": "CN=pg.lab", "issuer": "CN=ZS CBOM Lab Root CA",
+                                                   "chain_issuer": "missing", "chain_top": True}])
+    assert untrusted.text.startswith("T (if trusted: A") and untrusted.trust_checked
+    # a caller that passes no chain at all (pure handshake grading) is unchanged
+    assert NE.grade_tls(facts, NOW.date()).letter.startswith("A")
+    observed = SimpleNamespace(key="10.232.0.20:5432", facts=facts, source="lab-postgres", also_seen=(), codes=(),
+                               impact="", item=SimpleNamespace(row={"title": "postgres"}))
+    endpoint = NE.TlsEndpoint(observed=observed, service="postgres", starttls=True, grade=unjudged, suites={},
+                              suites_complete={}, groups=("secp256r1",))
+    net = NE.tls_net(endpoint, "probed:CBOM")["net"]
+    assert net["protocols"]["1.3"] == "offered" and net["max"] == "TLS 1.3"
 
 
 def test_d8_sections_are_pdf_bookmarks(d8_pdf):
@@ -606,3 +664,108 @@ def test_very_large_d7_tables_are_capped_and_say_where_the_full_list_is():
     suites = D7._suites(model, _shared_styles(), styles_width)
     marks = [f for f in suites if isinstance(f, D7.Bookmark) and f.level == 1]
     assert len(marks) == D7.SUITE_ENDPOINT_CAP
+
+
+def test_q4_04_one_endpoint_once_no_null_group_and_the_sni_in_the_run_name():
+    """Staging QA stg3 Q4-04: 10.232.0.45:443 was printed twice (a 21-day-old collection of the disabled source "Lab
+    network", "not graded", groups "<NULL>", and the enabled source's newer "/shop.lab" row), and the run API named
+    the endpoint without "/shop.lab"."""
+    import datetime as dt
+    from types import SimpleNamespace
+
+    from backend.utilities.cbom_sources import inventory as INV
+    from backend.utilities.cbom_sources import network_estate as NE
+    from backend.utilities.cbom_sources.cert_estate import EstateInputs
+    from backend.utilities.pdf import cbom_network_tls_pdf as D7
+
+    def item(label, enabled, days_ago, facts, job):
+        coll = SimpleNamespace(label=label, source_kind="network", source_enabled=enabled, job_id=job,
+                               observed_at=dt.datetime(2026, 12, 3, tzinfo=dt.timezone.utc) - dt.timedelta(days=days_ago),
+                               network_scope="", machine_scope="", source_ref=f"src-{job}")
+        return SimpleNamespace(node_type="tls_endpoint", collection=coll, facts=facts, target="10.232.0.45",
+                               row={"location": "10.232.0.45:443", "title": "https 10.232.0.45:443"})
+
+    old = item("Lab network", False, 21, {"versions": {"TLSv1.2": False}, "negotiated_group": "<NULL>",
+                                           "groups": ["<NULL>"]}, 1)
+    new = item("qa3-q4-range-45", True, 0, {**_tls(["TLSv1.2", "TLSv1.3"], {"TLSv1.3": ["TLS_AES_256_GCM_SHA384"]}),
+                                             "sni": "shop.lab"}, 2)
+    view = SimpleNamespace(estate=EstateInputs(rows=(old, new)), as_of=NOW.date())
+    endpoints, _deleted = NE.tls_endpoints(view)
+    assert [e.key for e in endpoints] == ["10.232.0.45:443/shop.lab"]
+    # alone, the disabled source's endpoint is still listed (nothing newer replaces it), with no "<NULL>" group
+    alone, _d = NE.tls_endpoints(SimpleNamespace(estate=EstateInputs(rows=(old,)), as_of=NOW.date()))
+    assert [e.key for e in alone] == ["10.232.0.45:443"] and alone[0].groups == ()
+    assert D7._kx({"kx": {"curves": ["<NULL>"]}}) == "—"
+    # the run API name carries the server name the probe sent
+    row = SimpleNamespace(id=1, asset_type="tls_endpoint", cdx_type="protocol", job_id=2, source_id=2, target="10.232.0.45",
+                          location="10.232.0.45:443", name="https 10.232.0.45:443", algorithm=None, key_size=None,
+                          protocol="tls", facts={"sni": "shop.lab"}, quantum_vulnerable=None, impact=None,
+                          finding=None, finding_codes=[], run_impact=None, run_finding=None)
+    view_row = {"impact": None, "finding": None, "finding_codes": [], "as_of_run": None}
+    assert INV.public_asset(row, {2: "qa3"}, view=view_row)["name"] == "https 10.232.0.45:443/shop.lab"
+
+
+def test_q4_07_declared_listener_grade_and_one_static_rsa_spelling():
+    """Staging QA stg3 Q4-07: a declared ALB / CloudFront listener printed a blank grade, and D7 spelled the same
+    weak class "static_rsa" and "static rsa" next to "static RSA key exchange"."""
+    from backend.utilities.cbom_sources import network_estate as NE
+    from backend.utilities.cbom_sources import posture_mapper as M
+
+    alb = M.posture_fact("load_balancer_tls", {"protocols": ["TLSv1.2", "TLSv1.3"], "ssl_policy": "ELBSecurityPolicy-TLS13",
+                                               "ciphers": ["TLS_RSA_WITH_AES_128_GCM_SHA256"]},
+                         fact_id="sources:1:alb", name="AIServerLB:443", location="arn:aws:elasticloadbalancing:x")
+    assert alb["net"]["grade"] == "not graded (declared)"
+    plain = M.posture_fact("load_balancer_tls", {"tls": False}, fact_id="sources:1:alb80", name="AIServerLB:80",
+                           location="arn:aws:elasticloadbalancing:y")
+    assert plain["net"]["grade"] == "no TLS"
+    cdn = M.posture_fact("cdn_tls", {"minimum_protocol_version": "TLSv1.2_2021"}, fact_id="sources:1:cf",
+                         name="d111.cloudfront.net", location="arn:aws:cloudfront::1:distribution/E1")
+    assert cdn["net"]["grade"] == "not graded (declared)"
+    for raw in ("static_rsa", "static rsa", "static RSA key exchange"):
+        assert NE.weak_reason_label(raw) == "static RSA key exchange"
+    rows = NE.stored_weak_suites(alb["net"]["weak_suites"])
+    labels = {NE.weak_reason_label(r) for row in rows for r in row["reasons"]}
+    assert labels == {"static RSA key exchange"}
+
+
+def test_q4_03_endpoint_register_fits_and_never_cuts_a_token_mid_word(view):
+    """Staging QA stg3 Q4-03 (Q3-10): the endpoint register had 13 columns, an always-empty HSTS column, and cut
+    finding codes, suite names and dates mid-word ("WEAK_CIPHE / R", "TLS_FALL / BACK_SCS / V", "unkno / wn").  It now
+    has 10 columns (handshake notes in one), and a cell breaks only after a separator (_ - / : . @) or a space."""
+    import re
+
+    pages = [p.extract_text() or "" for p in PdfReader(io.BytesIO(D7.build_pdf(view))).pages]
+    body = "\n".join(pages)
+    start = body.index("Endpoint register")
+    section = body[start:body.index("TLS endpoint grades", start)]
+    header = section.split("10.0.0.10:443", 1)[0]
+    assert "\nHSTS\n" not in header and "TLS\n1.3" not in header  # no lone HSTS / TLS 1.3 column
+    assert "Handshake notes" in header.replace("\n", " ")
+    joined = re.sub(r"\n", " ", re.sub(r"([_\-/:.@;,])\n", r"\1", section))
+    for token in ("WEAK_CIPHER", "PROTO_TLS10", "STATIC_RSA_KEX", "TLS_FALLBACK_SCSV supported", "X25519MLKEM768",
+                  "2027-12-16"):
+        assert token in joined, token
+    for cut in ("WEAK_CIPHE\nR", "unkno\nwn", "BACK_SCS\nV"):
+        assert cut not in section
+
+
+def test_review_m1_trust_not_checked_keeps_a_would_be_c_in_c_or_worse():
+    """PR #548 review M1: RC4 on TLS 1.2 with no chain-trust facts grades "trust not checked (if trusted: C)" and must
+    still count as "C or worse"; a would-be A or B without trust facts does not. One predicate (Grade.c_or_worse) for
+    the D7 card and the run API record (Rule P)."""
+    from types import SimpleNamespace
+
+    from backend.utilities.cbom_sources import network_estate as NE
+    from backend.utilities.pdf import cbom_network_tls_pdf as PDF
+
+    leaf = {"subject": "CN=x", "issuer": "CN=y", "key_alg": "RSA", "key_size": 2048, "sig_alg": "sha256WithRSAEncryption",
+            "not_after": "2030-01-01"}
+    rc4 = _tls(["TLSv1.2"], {"TLSv1.2": ["TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "TLS_RSA_WITH_RC4_128_SHA"]}, leaf=leaf)
+    good = _tls(["TLSv1.2", "TLSv1.3"], {"TLSv1.3": ["TLS_AES_256_GCM_SHA384"]}, leaf=leaf)
+    c = NE.grade_tls(rc4, NOW.date(), [])
+    a = NE.grade_tls(good, NOW.date(), [])
+    assert c.text == "trust not checked (if trusted: C)" and c.c_or_worse and c.record()["c_or_worse"] is True
+    assert a.text.startswith("trust not checked (if trusted: A") and not a.c_or_worse
+    assert a.record()["c_or_worse"] is False
+    model = SimpleNamespace(tls=[SimpleNamespace(grade=c), SimpleNamespace(grade=a)])
+    assert PDF.c_or_worse_count(model) == 1

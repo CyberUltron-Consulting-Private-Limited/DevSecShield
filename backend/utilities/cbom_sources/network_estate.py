@@ -61,7 +61,9 @@ RUBRIC = (
     ("Key exchange (30 %)", ("Strength of the negotiated key exchange in RSA-equivalent bits: < 512 = 20, < 1024 = 40, "
                             "< 2048 = 80, < 4096 = 90, >= 4096 = 100 (X25519 / P-256 count as 3072, P-384 / P-521 / "
                             "X448 as 7680, a finite-field DH group as its modulus size, a post-quantum hybrid group as "
-                            "100). Static RSA key exchange counts the certificate key. When the probe recorded no key "
+                            "100). Static RSA key exchange counts the certificate key. TLS 1.3, or a TLS 1.2 ECDHE "
+                            "suite, with no recorded group is ephemeral over a RFC 8446 / RFC 8422 group and scores the "
+                            "2048-bit floor (ffdhe2048, the weakest such group). When the probe recorded no other key "
                             "exchange it scores 80 (the < 2048 tier), the grade is capped at B and the endpoint says "
                             "'key exchange not recorded'.")),
     ("Cipher strength (40 %)", ("Average of the strongest and the weakest accepted suite: 0 bits (NULL) = 0, < 128 = 20, "
@@ -90,7 +92,9 @@ RUBRIC = (
     ("T", ("Certificate not trusted: the leaf is expired or self-signed, the chain ends at a CA the scan node's trust "
           "store does not hold, or a certificate in the chain is signed with SHA-1 (2009n). The letter it would have "
           "is shown beside it. An endpoint that would get D, E or F keeps that letter, with the trust issues among its "
-          "reasons (T and M are for servers that are otherwise well configured).")),
+          "reasons (T and M are for servers that are otherwise well configured). 'trust not checked (if trusted: X)': "
+          "the endpoint presented a certificate but the collector recorded no chain-trust result, so the grade is "
+          "not given as if it were trusted.")),
     ("Provisional", ("A grade followed by * was computed on an incomplete suite enumeration (handshake budget used up "
                     "or a version not read); the endpoint may accept more suites than listed.")),
     ("Divergence", ("Not tested, so never a cap: Heartbleed, ROBOT, POODLE (TLS), DROWN, Ticketbleed, CVE-2014-0224, "
@@ -135,17 +139,30 @@ class Grade:
     caps: tuple[str, ...] = ()
     untrusted_letter: str = ""  # the letter ignoring trust (T) or the name mismatch (M)
     warnings: tuple[str, ...] = ()  # why an A is an A- (or not an A+)
+    trust_checked: bool = True  # False: the collector recorded no chain-trust result (T, "trust not checked")
 
     @property
     def text(self) -> str:
         if self.letter == "-":  # no TLS at all, or too little handshake data to grade (its reason is the cap)
             return "not graded" if self.caps else "no TLS"
         base = self.letter + ("*" if self.provisional else "")
+        if self.letter == "T" and not self.trust_checked:
+            return f"trust not checked (if trusted: {self.untrusted_letter}{'*' if self.provisional else ''})"
         if self.letter == "T":
             return f"{base} (if trusted: {self.untrusted_letter})"
         if self.letter == "M":
             return f"{base} (if the name matched: {self.untrusted_letter})"
         return base
+
+    @property
+    def c_or_worse(self) -> bool:
+        """THE "grade C or worse" rule (D7's card, the run API record): C to F, M, a T whose trust was judged, and a
+        "trust not checked" T whose letter if trusted is C or worse (PR #548 review M1: a would-be C stays counted)."""
+        if self.letter in ("C", "D", "E", "F", "M"):
+            return True
+        if self.letter == "T":
+            return self.trust_checked or self.untrusted_letter in ("C", "D", "E", "F")
+        return False
 
     @property
     def reasons(self) -> tuple[str, ...]:
@@ -156,7 +173,7 @@ class Grade:
         """The grade as the run API and the endpoint dialog show it (the same object D7 prints)."""
         return {"grade": self.text, "letter": self.letter, "score": self.score, "provisional": self.provisional,
                 "if_trusted": self.untrusted_letter or None, "caps": list(self.caps), "warnings": list(self.warnings),
-                "model": GRADE_MODEL}
+                "trust_checked": self.trust_checked, "c_or_worse": self.c_or_worse, "model": GRADE_MODEL}
 
 
 GRADE_MODEL = "ssllabs-2009r"  # the guide version the rubric follows (RUBRIC)
@@ -237,6 +254,21 @@ def _kx_bits(facts: Mapping[str, Any], static_rsa: bool, leaf_bits: int | None) 
     return None
 
 
+# The weakest group TLS 1.3 (RFC 8446 s4.2.7: secp256r1+, x25519, x448, ffdhe2048+) and TLS 1.2 ECDHE (RFC 8422 s5.1.1:
+# secp256r1+, x25519, x448) can use, in RSA-equivalent bits: ffdhe2048.
+EPHEMERAL_KX_FLOOR = 2048
+
+
+def _ephemeral_ec_floor(offered: Sequence[str], facts: Mapping[str, Any], upper: Sequence[str]) -> bool:
+    """Whether an unrecorded key exchange is still known to be ephemeral over a group of at least
+    ``EPHEMERAL_KX_FLOOR`` bits: TLS 1.3 offered or negotiated (its key exchange is always (EC)DHE over a RFC 8446
+    group), or a TLS 1.2 ECDHE suite accepted.  A finite-field DHE suite (its group may be 1024 bits) or a TLS 1.2
+    endpoint with only static RSA keeps the "not recorded" cap."""
+    if any(("DHE" in n and "ECDHE" not in n) or re.search(r"(^|[_-])EDH[_-]", n) for n in upper):
+        return False
+    return "TLSv1.3" in offered or facts.get("negotiated_version") == "TLSv1.3" or any("ECDHE" in n for n in upper)
+
+
 def kx_score(bits: int | None) -> int:
     """The key-exchange part of the score; an unrecorded key exchange scores the < 2048 tier (80)."""
     if bits is None:
@@ -269,6 +301,49 @@ def weak_by_name(names: Iterable[str]) -> dict[str, list[str]]:
                 out.setdefault(reason, [])
                 if name not in out[reason]:
                     out[reason].append(str(name))
+    return out
+
+
+LEGACY_WEAK_REASON = "weak cipher suite"
+
+# The probe's weak-suite classes (``weak_ciphers_accepted`` keys) as the documents print them: one spelling each
+# (staging QA stg3 Q4-07: D7 printed "static_rsa", "static rsa" and "static RSA key exchange" for one class)
+WEAK_CLASS_LABELS = {"obsolete": "obsolete", "static_rsa": "static RSA key exchange", "cbc": "CBC",
+                     "dhe": "finite-field DHE"}
+
+
+def weak_reason_label(reason: Any) -> str:
+    """The printed form of a weak-suite reason: a probe class by its label, any other reason as written."""
+    text = str(reason or "").strip()
+    key = text.casefold().replace(" ", "_")
+    if key in WEAK_CLASS_LABELS:
+        return WEAK_CLASS_LABELS[key]
+    by_label = {label.casefold(): label for label in WEAK_CLASS_LABELS.values()}
+    return by_label.get(text.casefold(), text.replace("_", " "))
+
+
+def stored_weak_suites(rows: Any) -> list[dict[str, Any]]:
+    """The weak-suite rows a stored ``net`` block lists, with the pre-Q4-01 generic reason re-tested per suite.
+
+    Code-scan facts stored before the per-suite fix carried ``"weak cipher suite"`` on EVERY suite of a declared list
+    (a strong ECDHE-GCM suite included).  Such a row is re-classified by name (``weak_by_name``): a strong suite is
+    dropped, a weak one gets its own reason.  Rows with a real reason pass through unchanged."""
+    out: list[dict[str, Any]] = []
+    for row in rows if isinstance(rows, (list, tuple)) else ():
+        if not isinstance(row, Mapping):
+            if row:
+                out.append({"suite": str(row), "reasons": []})
+            continue
+        reasons = [str(r) for r in row.get("reasons") or () if str(r)]
+        suite = str(row.get("suite") or "")
+        if reasons and set(reasons) == {LEGACY_WEAK_REASON} and suite:
+            # a legacy row may hold a whole colon-joined list as one "suite" (review m5): one row per weak suite
+            for part in dict.fromkeys(p for p in re.split(r"[,:\s]+", suite) if p):
+                why = list(weak_by_name([part]))
+                if why:
+                    out.append({**row, "suite": part, "reasons": why})
+            continue
+        out.append({**row, "reasons": reasons})
     return out
 
 
@@ -360,9 +435,9 @@ def grade_tls(facts: Mapping[str, Any], as_of: Any = None, chain: Sequence[Any] 
     if facts.get("tls") is False or facts.get("tls_offered") is False or facts.get("plaintext_only"):
         return Grade("-", None)
     versions = facts.get("versions") if isinstance(facts.get("versions"), Mapping) else {}
-    offered = [v for v in TLS_VERSIONS if versions.get(v) is True]
-    if not offered and facts.get("negotiated_version") in PROTOCOL_SCORE:
-        offered = [str(facts["negotiated_version"])]
+    # the negotiated version was offered too, also when the per-version probes did not record it (Q4-05)
+    negotiated = facts.get("negotiated_version")
+    offered = [v for v in TLS_VERSIONS if versions.get(v) is True or (v == negotiated and versions.get(v) is None)]
     suites = accepted_suites(facts)
     names = [n for items in suites.values() for n in items] or [str(s) for s in facts.get("ciphers") or []]
     if not names and facts.get("negotiated_cipher"):
@@ -398,6 +473,8 @@ def grade_tls(facts: Mapping[str, Any], as_of: Any = None, chain: Sequence[Any] 
                             or (bool(negotiated_group) and not _is_sentinel_group(negotiated_group))))
     static_rsa = bool(weak.get("static_rsa")) or any(re.match(r"TLS_RSA_WITH", n) for n in names)
     kx = _kx_bits(facts, static_rsa and not has_fs, leaf_bits)
+    if kx is None and _ephemeral_ec_floor(offered, facts, upper):
+        kx = EPHEMERAL_KX_FLOOR  # staging QA stg3 Q4-06: TLS 1.3 / ECDHE without a recorded group is not "unrecorded"
     bits = [_suite_bits(n) for n in names]
     strong, weakest = max(bits), min(bits)
     cipher = sum((0 if b == 0 else 20 if b < 128 else 80 if b < 256 else 100) for b in (strong, weakest)) / 2
@@ -520,7 +597,17 @@ def grade_tls(facts: Mapping[str, Any], as_of: Any = None, chain: Sequence[Any] 
         if covered is False:
             return Grade("M", score, provisional, tuple(caps + [f"certificate does not name {server_name}"]),
                          untrusted_letter=letter, warnings=tuple(warnings))
+    # staging QA stg3 Q4-05: the endpoint presented a certificate, but no served certificate carries the chain-trust
+    # link facts (an older collector, or one that reads the certificate without judging trust): never graded as if
+    # trusted, so one endpoint reads the same in every team ("trust not checked", the letter "if trusted" beside it)
+    if chain is not None and (leaf or chain) and letter not in ("D", "E", "F") \
+            and not any("chain_issuer" in f for f in _chain_facts(chain)):
+        return Grade("T", score, provisional, tuple(caps + [TRUST_NOT_CHECKED]), untrusted_letter=letter,
+                     warnings=tuple(warnings), trust_checked=False)
     return Grade(letter, score, provisional, tuple(caps), warnings=tuple(warnings))
+
+
+TRUST_NOT_CHECKED = "trust not checked: the collector recorded no chain-trust result for the served certificate"
 
 
 def _expired(not_after: Any, as_of: Any) -> bool:
@@ -767,9 +854,31 @@ def chain_index(certs: Sequence[Any]) -> dict[str, tuple[ChainCert, ...]]:
     return {endpoint: tuple(slots[i] for i in sorted(slots)) for endpoint, slots in found.items()}
 
 
+def superseded_by_enabled(rows: Sequence[Any]) -> list[Any]:
+    """``rows`` without a disabled source's read of a ``host:port`` that an enabled source read later (staging QA stg3
+    Q4-04: a 21-day-old "not graded" read of 10.232.0.45:443 by the disabled "Lab network" printed next to the
+    enabled source's newer 10.232.0.45:443/shop.lab).  The newest read from an enabled source wins; a disabled
+    source's read that nothing newer replaces stays."""
+    newest: dict[str, Any] = {}
+    for item in rows:
+        if getattr(item.collection, "source_enabled", True):
+            key = chain_key(item.row.get("location") if isinstance(item.row, Mapping) else "", item)
+            at = item.collection.observed_at
+            newest[key] = max(newest.get(key, at), at)
+    out = []
+    for item in rows:
+        key = chain_key(item.row.get("location") if isinstance(item.row, Mapping) else "", item)
+        if not getattr(item.collection, "source_enabled", True) and key in newest \
+                and newest[key] >= item.collection.observed_at:
+            continue
+        out.append(item)
+    return out
+
+
 def tls_endpoints(view: Any) -> tuple[list[TlsEndpoint], int]:
     """(unique TLS endpoints, rows left out because their source was deleted)."""
     rows, deleted = _rows(view, ("tls_endpoint",))
+    rows = superseded_by_enabled(rows)
     certs, _d = _rows(view, ("certificate",))
     certs.sort(key=lambda i: (i.collection.observed_at, i.collection.job_id), reverse=True)  # newest read wins
     chains = chain_index(certs)
@@ -777,8 +886,10 @@ def tls_endpoints(view: Any) -> tuple[list[TlsEndpoint], int]:
     for observed in dedupe(rows):
         facts = observed.facts
         service = str(facts.get("service") or facts.get("protocol_label") or "tls")
-        groups = [norm_group(g) for g in (facts.get("groups") or []) if g]
-        if facts.get("negotiated_group") and norm_group(facts["negotiated_group"]) not in groups:
+        # a tool's "<NULL>" / "none" is no group (Q4-04: D7 printed a literal <NULL>)
+        groups = [norm_group(g) for g in (facts.get("groups") or []) if g and not _is_sentinel_group(str(g))]
+        if facts.get("negotiated_group") and not _is_sentinel_group(str(facts["negotiated_group"])) \
+                and norm_group(facts["negotiated_group"]) not in groups:
             groups.insert(0, norm_group(facts["negotiated_group"]))
         complete = facts.get("cipher_suites_complete") if isinstance(facts.get("cipher_suites_complete"), Mapping) \
             else {}
@@ -799,6 +910,11 @@ def tls_net(endpoint: TlsEndpoint, evidence: str) -> dict[str, Any]:
     facts = endpoint.observed.facts
     versions = facts.get("versions") if isinstance(facts.get("versions"), Mapping) else {}
     key_map = (("SSLv3", "SSLv3"), ("TLSv1.0", "1.0"), ("TLSv1.1", "1.1"), ("TLSv1.2", "1.2"), ("TLSv1.3", "1.3"))
+    # Q4-05: the negotiated version was offered, whatever the per-version probes recorded ("TLS 1.3 unknown" beside
+    # "negotiated TLSv1.3" contradicted itself)
+    negotiated = str(facts.get("negotiated_version") or "")
+    if any(negotiated == name for name, _s in key_map) and versions.get(negotiated) is None:
+        versions = {**versions, negotiated: True}
     protocols = {short: ("offered" if versions.get(name) is True else "not_offered" if versions.get(name) is False
                          else "unknown") for name, short in key_map}
     offered = [name for name, _s in key_map if versions.get(name) is True]
@@ -811,7 +927,7 @@ def tls_net(endpoint: TlsEndpoint, evidence: str) -> dict[str, Any]:
     reasons: dict[str, list[str]] = {}
     for reason, suites in sorted(weak_map.items()):
         for suite in suites if isinstance(suites, (list, tuple)) else ():
-            reasons.setdefault(str(suite), []).append(str(reason).replace("_", " "))
+            reasons.setdefault(str(suite), []).append(str(reason))  # the class key; printed by weak_reason_label
     for reason, suites in weak_by_name([n for items in endpoint.suites.values() for n in items]).items():
         for suite in suites:
             if reason not in reasons.setdefault(suite, []):

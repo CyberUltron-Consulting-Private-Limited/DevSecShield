@@ -130,6 +130,23 @@ def _filtered(query, *, asset_type: str | None, impact: str | None, quantum: boo
     return query
 
 
+def endpoint_name(row: Any) -> Any:
+    """The asset's name, with the server name (SNI) a TLS probe sent when it is not the host: one host:port probed
+    for two server names is two endpoints, named as D7 keys them ("https 10.232.0.45:443/shop.lab", staging QA stg3
+    Q4-04)."""
+    from backend.utilities.cbom_sources.resource_identity import split_endpoint
+
+    name = row.name
+    facts = row.facts if isinstance(row.facts, dict) else {}
+    sni = str(facts.get("sni") or facts.get("server_name") or "").strip()
+    if not sni or not name or row.asset_type != "tls_endpoint":
+        return name
+    host = split_endpoint(str(row.location or "").split("#", 1)[0])[0].casefold().rstrip(".")
+    if sni.casefold().rstrip(".") == host or str(name).casefold().endswith("/" + sni.casefold()):
+        return name
+    return f"{name}/{sni}"
+
+
 def public_asset(row: CbomCollectedAsset, source_names: dict[int, str], job_names: dict[int, str] | None = None,
                  view: dict[str, Any] | None = None, grade: dict[str, Any] | None = None,
                  pqc: tuple[str, str] | None = None) -> dict[str, Any]:
@@ -142,7 +159,7 @@ def public_asset(row: CbomCollectedAsset, source_names: dict[int, str], job_name
         "id": row.id, "type": row.asset_type, "cdx_type": row.cdx_type, "job_id": row.job_id,
         "source_id": row.source_id,
         "source_name": source_names.get(row.source_id or 0) or (job_names or {}).get(row.job_id),
-        "target": row.target, "location": row.location, "name": row.name, "algorithm": row.algorithm,
+        "target": row.target, "location": row.location, "name": endpoint_name(row), "algorithm": row.algorithm,
         # the corrected verdict (``posture.stored_verdict``): the Vulnerable badge agrees with ``pqc_class``
         "key_size": row.key_size, "protocol": row.protocol, "quantum_vulnerable": POSTURE.stored_verdict(row),
         "impact": view["impact"], "finding": view["finding"], "finding_codes": view["finding_codes"],
@@ -683,6 +700,29 @@ def _algorithm(ref: str, name: str, primitive: str, *, oid: str | None = None, c
     return {"type": "cryptographic-asset", "bom-ref": ref, "name": name[:255], "cryptoProperties": crypto}
 
 
+# staging QA stg3 Q4-02: why an algorithm carries no OID (the code lane's rule: what was read does not resolve to one
+# OID, e.g. AES or 3DES without a mode, ECDSA without a hash; none is invented)
+OID_UNRESOLVED = {"name": "zs:oid_basis", "value": "not resolvable to one OID (no mode or hash read); none is invented"}
+
+
+def _oid_basis(component: dict[str, Any]) -> list[dict[str, str]]:
+    crypto = component.get("cryptoProperties") or {}
+    return [OID_UNRESOLVED] if crypto.get("assetType") == "algorithm" and "oid" not in crypto else []
+
+
+def _key_oid(name: str) -> str | None:
+    """The OID of an elliptic-curve KEY's algorithm (staging QA stg3 Q4-02): an EC / ECDSA / ECDH key (Weierstrass
+    curve, named or not) is an id-ecPublicKey key (RFC 5480 s2.1.1), whatever scheme it is used with; algid states
+    that OID. X25519 / Ed25519 keys have their own rows."""
+    from backend.utilities.cbom_sources import algid
+
+    ident = algid.resolve(name)
+    if ident is None or ident.family_label not in ("EC", "ECDSA", "ECDH"):
+        return None
+    ec = algid.resolve("EC")
+    return ec.oid if ec is not None else None
+
+
 # CycloneDX 1.6 algorithmProperties in schema order (the XML writer follows its own spec order)
 _ALGORITHM_ORDER = ("primitive", "parameterSetIdentifier", "curve", "executionEnvironment", "implementationPlatform",
                     "certificationLevel", "mode", "padding", "cryptoFunctions", "classicalSecurityLevel",
@@ -766,7 +806,7 @@ class CertificateParts:
             self._by_key[full] = ref
             component = build(ref)
             component["properties"] = [self.PART_OF if part_of == "certificate" else
-                                        {"name": "zs:part_of", "value": part_of}]
+                                        {"name": "zs:part_of", "value": part_of}, *_oid_basis(component)]
             self._components.append(component)
         return ref
 
@@ -955,6 +995,16 @@ def _detail_properties(row: CbomCollectedAsset, facts: dict[str, Any], crypto: d
     return props
 
 
+# staging QA stg3 Q4-02: the CycloneDX component type of a posture fact (an asset that states no algorithm and is not a
+# certificate, protocol or key): what the fact describes; anything else is a "platform" (a service or appliance)
+POSTURE_FACT_KIND = {
+    "os_crypto_policy": "operating-system",
+    "database_config": "application", "database_user_auth": "application", "db_login_policy": "application",
+    "identity_provider": "application",
+    "db_encryption": "data", "storage_encryption": "data", "disk_encryption": "data",
+}
+
+
 def _component(row: CbomCollectedAsset, source_name: str | None, view: dict[str, Any] | None = None,
                prov: PROV.JobProvenance | None = None, shared: dict[tuple, list] | None = None,
                parts: CertificateParts | None = None, elsewhere: POSTURE.JudgedElsewhere | None = None,
@@ -1019,6 +1069,16 @@ def _component(row: CbomCollectedAsset, source_name: str | None, view: dict[str,
             out["purl"] = purl
         return out
     crypto: dict[str, Any] = {"assetType": row.cdx_type if row.cdx_type in ("certificate", "protocol", "related-crypto-material") else "algorithm"}
+    if crypto["assetType"] == "algorithm" and row.cdx_type != "algorithm" and not _stated_algorithm(row, facts):
+        # staging QA stg3 Q4-02: a posture fact (an OS crypto policy, a database's settings, a tablespace without
+        # encryption, a key store or cluster) states no algorithm, so it is not a CycloneDX algorithm: it is the
+        # component kind it describes, with its findings and grade as properties (still an asset of the run)
+        props.append({"name": "zs:component_role", "value": "posture_fact"})
+        if row.protocol:
+            props.append({"name": "zs:protocol", "value": row.protocol})
+        props += _detail_properties(row, facts, {}, size, curve, signature, pqc, assessed) + provenance
+        return {"type": POSTURE_FACT_KIND.get(row.asset_type, "platform"), "bom-ref": ref, "name": str(name)[:255],
+                "evidence": {"occurrences": [{"location": row.location}]}, "properties": props}
     algorithm = row.algorithm
     if crypto["assetType"] == "certificate":
         refs = _certificate_parts(row, facts, size, curve, signature, parts if parts is not None else CertificateParts())
@@ -1068,7 +1128,8 @@ def _component(row: CbomCollectedAsset, source_name: str | None, view: dict[str,
                                                                          CertificateParts()).ref(
                 "key-algorithm", (alg_name, size, alg_curve), lambda ref: _algorithm(
                     ref, alg_name, CDX_ALG.describe(alg_name, key_size=size).get("primitive") or "unknown",
-                    curve=alg_curve, parameter=str(size) if size and not alg_curve else None), part_of="key")
+                    oid=_key_oid(alg_name), curve=alg_curve,
+                    parameter=str(size) if size and not alg_curve else None), part_of="key")
         if row.asset_type == "kerberos_account":
             alg_ref, kerberos = _kerberos_parts(facts, parts if parts is not None else CertificateParts())
             if alg_ref:
@@ -1125,6 +1186,8 @@ def _component(row: CbomCollectedAsset, source_name: str | None, view: dict[str,
     props += _detail_properties(row, facts, crypto, size, curve, signature, pqc, assessed) + provenance
     if facts.get("source") == "ct":
         props += ct_properties(facts)
+    if crypto["assetType"] == "algorithm":
+        props += _oid_basis({"cryptoProperties": crypto})
     return {"type": "cryptographic-asset", "bom-ref": ref, "name": str(name)[:255], "cryptoProperties": crypto,
             "evidence": {"occurrences": [{"location": row.location}]}, "properties": props}
 

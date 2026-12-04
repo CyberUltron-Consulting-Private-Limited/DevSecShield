@@ -65,9 +65,9 @@ const TEXT = {
   },
   // src: backend/utilities/cbom_sources/cbom_metrics.py:136-137 — algorithm_type certificate
   "cbom.kpi.certificates": {
-    what: "X.509 certificates found in code, files or on live endpoints.",
+    what: "X.509 certificate occurrences found in code, files or on live endpoints: one per scan or source that read a certificate, each certificate of a served chain included. The Certificate register (D8) counts unique certificates (one per certificate, those the provider deleted left out), so its number can be lower.",
     why: "Certificates expire and carry keys and signature algorithms that need migrating.",
-    example: "The certificate served on api.example.com:443.",
+    example: "161 occurrences here, 155 unique certificates in D8: one certificate read by two sources counts twice here.",
   },
   // src: backend/utilities/cbom_sources/cbom_metrics.py:138-139 — algorithm_type key or secret
   "cbom.kpi.keys": {
