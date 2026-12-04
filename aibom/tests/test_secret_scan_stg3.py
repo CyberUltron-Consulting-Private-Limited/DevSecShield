@@ -18,17 +18,6 @@ from aibom.integrations.devsecshield import scan_to_devsecshield
 from aibom.scan.pipeline import scan_repo
 from aibom.scan.scanners.secret_scan import _detect, _mask
 
-_EXAMPLE_WORDS = (
-    "abc",
-    "123",
-    "xxx",
-    "example",
-    "your",
-    "dummy",
-    "placeholder",
-    "redacted",
-)
-
 # pocketpaw src/pocketpaw/deep_work/planner.py:66
 PLANNER = (
     '            specialties=["planning", "research", "architecture", '
@@ -55,12 +44,9 @@ CONFIG_UI = '_CONFIG_INITIALIZED_KEY = "_config_defaults_initialized"\n'
 
 
 def _random_body(n: int) -> str:
-    """A random key body with no example word in it (so the test never flakes)."""
+    """A random key body (no filtering: a real key may hold any substring)."""
     alphabet = string.ascii_letters + string.digits
-    while True:
-        body = "".join(secrets.choice(alphabet) for _ in range(n))
-        if not any(w in body.lower() for w in _EXAMPLE_WORDS):
-            return body
+    return "".join(secrets.choice(alphabet) for _ in range(n))
 
 
 def _secrets(root: Path) -> list:

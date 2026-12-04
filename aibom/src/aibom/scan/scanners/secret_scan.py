@@ -102,13 +102,21 @@ _NOT_SECRET_VALUE = re.compile(
 # identifier) is never a key: real keys are random, with digits or mixed case.
 _KEBAB_WORDS = re.compile(r"[a-z]+(?:-[a-z]+)+")
 # The value of an HTML ``class`` / JSX ``className`` attribute is a list of CSS class
-# names, never a credential (``class="ask-user-option"``).
+# names, never a credential (``class="ask-user-option"``). Trade-off (review 6184914027
+# nit): a provider key placed inside an open ``class`` / ``className`` value on its
+# line is not reported.
 _CLASS_ATTR_OPEN = re.compile(r"""\bclass(?:Name)?\s*=\s*\{?\s*["'`][^"'`]*$""")
 # Documentation (a comment, a docstring, a doctest) shows example keys
-# (``sk-abc123def456``): one there is skipped unless it looks like a real random key.
-_EXAMPLE_WORDS = (
-    "abc", "123", "xxx", "example", "your", "dummy", "placeholder", "redacted", "...",
+# (``sk-abc123def456``, ``AKIAIOSFODNN7EXAMPLE``): one there is skipped only when it
+# carries an example token or a sequential run, never a bare ``abc`` / ``123`` that a
+# random key holds by chance (review 6184914027 M1: 0.3-0.7% of real keys skipped).
+_EXAMPLE_TOKEN = re.compile(
+    r"(?i:example|your[_-]|yourkey|dummy|placeholder|redacted|abc123|abcdef)"
+    r"|x{8,}|X{8,}|\.\.\.|<|>|123456"
 )
+# a body this much below a random string's entropy for its length is a pattern
+# (``sk-aaaa…``), not a key; length-aware, so a 20-character AWS id never trips it
+_ENTROPY_FRACTION = 0.6
 _LINE_COMMENT = re.compile(r"^\s*(?:#|//|/\*|\*|>>>|--|;)")
 
 # Test fixtures carry mock / sequential dummy keys (sk-1234567890abcdef) that are
@@ -169,8 +177,10 @@ def _in_docs(text: str, pos: int, spans: list[tuple[int, int]]) -> bool:
 
 
 def _looks_like_example(value: str) -> bool:
-    low = value.lower()
-    return any(w in low for w in _EXAMPLE_WORDS) or _shannon_entropy(value) < 3.5
+    if _EXAMPLE_TOKEN.search(value):
+        return True
+    floor = _ENTROPY_FRACTION * math.log2(max(2, min(len(value), 62)))
+    return _shannon_entropy(value) < floor
 
 
 def _in_class_attr(text: str, pos: int) -> bool:
