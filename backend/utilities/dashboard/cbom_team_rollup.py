@@ -3325,6 +3325,9 @@ def _probed_tls_fact(item: Any, collection: CollectionAgg, asset: AssetAgg) -> d
         "min": ("TLS " + offered[0] if offered and offered[0] != "SSLv3" else (offered[0] if offered else "")),
         "max": ("TLS " + offered[-1] if offered and offered[-1] != "SSLv3" else (offered[-1] if offered else "")),
         "weak_suites": weak,
+        # the DH group size the probe read: D7 reads the weak rows through network_estate.net_weak_suites, which keeps
+        # DHE AEAD suites over a group of at least 2048 bits out (staging QA stg4 N4)
+        **({"dh_bits": facts["dh_bits"]} if isinstance(facts.get("dh_bits"), int) else {}),
         "kx": {"curves": [str(facts["negotiated_group"])] if facts.get("negotiated_group") else []},
         "fs": "RSA key exchange accepted" if accepted.get("static_rsa") else "",
         "downgrade": downgrade,

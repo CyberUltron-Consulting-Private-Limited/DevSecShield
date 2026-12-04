@@ -364,8 +364,9 @@ def test_d7_leaves_deleted_sources_out_and_says_so(view, d7_text):
 def test_d7_grades_follow_the_rubric(view):
     _scoped, model = D7._scoped(view)
     grades = {e.key: e.grade for e in model.tls}
-    # TLS 1.0 offered + static RSA accepted -> B cap; enumeration incomplete -> provisional
-    assert grades["10.0.0.10:443"].text == "B*"
+    # TLS 1.0 offered + static RSA accepted -> B cap; enumeration incomplete -> provisional; the server sends the
+    # private ZS Lab Root itself, which is not a trust anchor -> T (staging QA stg4 N2)
+    assert grades["10.0.0.10:443"].text == "T* (if trusted: B)"
     # TLS 1.2 / 1.3, AEAD only, hybrid PQ group, 2048-bit leaf: no cap -> A
     assert grades["10.0.0.11:443"].text == "A"
     # RC4 accepted -> C
@@ -381,7 +382,8 @@ def test_d7_has_collapsible_bookmarks_for_the_suite_lists(view):
     assert "Accepted cipher suites by endpoint" in titles
     children = next(item for item in outline if isinstance(item, list))
     # lowest grade first: the endpoints that need work open first
-    assert [c.title for c in children] == ["10.0.0.12:25 (C)", "10.0.0.10:443 (B*)", "10.0.0.11:443 (A)"]
+    assert [c.title for c in children] == ["10.0.0.10:443 (T* (if trusted: B))", "10.0.0.12:25 (C)",
+                                           "10.0.0.11:443 (A)"]
     for section in ("SSH endpoints", "IKE / IPsec proposals", "OPC UA endpoint security", "TLS grade rubric"):
         assert section in titles, section
 

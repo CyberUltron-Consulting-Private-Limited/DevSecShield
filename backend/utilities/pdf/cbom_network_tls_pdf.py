@@ -69,7 +69,7 @@ def _legacy(fact: dict[str, Any]) -> bool:
 
 
 def _weak(fact: dict[str, Any]) -> bool:
-    return bool(NE.stored_weak_suites(common.net_of(fact).get("weak_suites")))
+    return bool(NE.net_weak_suites(common.net_of(fact)))
 
 
 @dataclass(frozen=True)
@@ -171,9 +171,29 @@ def _fold_collected(facts: list[PostureFactAgg]) -> list[PostureFactAgg]:
     return out
 
 
+ARN_SHORT_AT = 48  # an ARN longer than this is shortened in the register (staging QA stg4 Q4-03: about 6 lines)
+
+
+def short_arn(value: str) -> str:
+    """A long ARN with its middle elided: the service and the resource type and name stay, the region and account and
+    the inner id segments read "…" ("arn:…:elasticloadbalancing:…:listener/app/aimesh-ALB/…/ba1a7f921aa23de8"). The
+    full id is listed under "Full resource ids". Anything else, or a short ARN, is returned unchanged."""
+    text = str(value or "")
+    if not text.startswith("arn:") or len(text) <= ARN_SHORT_AT:
+        return text
+    parts = text.split(":", 5)
+    if len(parts) < 6:
+        return text
+    resource = parts[5]
+    segments = resource.split("/")
+    if len(segments) > 4:
+        resource = "/".join([*segments[:3], "…", segments[-1]])
+    return f"arn:…:{parts[2]}:…:{resource}"
+
+
 def _where(fact: dict[str, Any]) -> str:
     """The Location cell: a collected listener names its resource id and every source that read it."""
-    where = common.location_of(fact)
+    where = short_arn(common.location_of(fact))
     if not _collected_tls(fact) or not fact.get("source"):
         return where
     also = [str(label) for label in common.as_rows(fact.get("also_seen"))]
@@ -324,7 +344,7 @@ def _endpoint_register(view: object, styles: Styles, width: float) -> list[Flowa
     rows = []
     for fact in _endpoints(view):
         net = common.net_of(fact)
-        weak_suites = NE.stored_weak_suites(net.get("weak_suites"))
+        weak_suites = NE.net_weak_suites(net)
         cells = [
             _mark(fact, common.endpoint_label(fact)),
             common.evidence_kind(fact),
@@ -351,6 +371,29 @@ def _endpoint_register(view: object, styles: Styles, width: float) -> list[Flowa
             cap_key="endpoints",
             noun="endpoints",
         ),
+        *_full_ids(view, styles, width),
+    ]
+
+
+def _full_ids(view: object, styles: Styles, width: float) -> list[Flowable]:
+    """The ids the register shortened (``short_arn``), whole: one row per id, broken at its separators."""
+    rows: list[list[Any]] = []
+    seen: set[str] = set()
+    widths = common.fit_widths((260, 460), width)
+    for fact in _endpoints(view):
+        full = common.location_of(fact)
+        short = short_arn(full)
+        if short == full or full in seen:
+            continue
+        seen.add(full)
+        rows.append([breakable(short, widths[0]), breakable(full, widths[1])])
+    if not rows:
+        return []
+    return [
+        *section_heading("Full resource ids", styles),
+        common.note("The endpoint register shortens long cloud resource ids in the middle (…); each is listed here "
+                    "whole.", styles),
+        *common.register(("Shown as", "Full id"), rows, (260, 460), width, styles, noun="resource ids"),
     ]
 
 
@@ -392,7 +435,7 @@ def suite_label(name: Any) -> str:
 def _weak_suites(view: object, styles: Styles, width: float) -> list[Flowable]:
     rows = []
     for fact in _endpoints(view):
-        for mapped in NE.stored_weak_suites(common.net_of(fact).get("weak_suites")):
+        for mapped in NE.net_weak_suites(common.net_of(fact)):
             reasons = mapped.get("reasons") or []
             reason_text = "; ".join(NE.weak_reason_label(item) for item in common.as_rows(reasons))
             rows.append([common.endpoint_label(fact), suite_label(mapped.get("suite")), reason_text])
@@ -620,14 +663,17 @@ def _grades(model: _Model, styles: Styles, width: float) -> list[Flowable]:
     for e in model.tls:
         facts = e.observed.facts
         cells = [
-            e.key, e.service, e.grade.text, "" if e.grade.score is None else e.grade.score,
+            # staging QA stg4 Q4-03: "starttls-postgres" broke mid-word ("starttls-post / gres"); it reads as the
+            # STARTTLS table does ("STARTTLS postgres"), wrapping at its space
+            e.key, e.service.replace(NE.STARTTLS_PREFIX, "STARTTLS "), e.grade.text,
+            "" if e.grade.score is None else e.grade.score,
             "; ".join(e.grade.reasons), facts.get("negotiated_version") or "",
             suite_label(facts.get("negotiated_cipher")), ", ".join(e.groups),
             "complete" if not e.grade.provisional else "incomplete: " + "; ".join(e.not_read[:3]),
             _seen(e.observed),
         ]
         # Q4-03: a suite or group name breaks after "_" or "-", never mid-word (TLS_AES_256_GCM_SHA38 / 4)
-        rows.append([breakable(c, w) if i in (0, 6, 7) and isinstance(c, str) else c
+        rows.append([breakable(c, w) if i in (0, 1, 6, 7) and isinstance(c, str) else c
                      for i, (c, w) in enumerate(zip(cells, widths))])
     return [
         *section_heading("TLS endpoint grades", styles),
