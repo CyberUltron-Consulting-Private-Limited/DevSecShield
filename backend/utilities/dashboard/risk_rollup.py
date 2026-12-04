@@ -110,7 +110,7 @@ def endpoint_for_record(value: Any) -> str | None:
     return f"{scheme}://{host}{path}"
 
 
-SCOPE_NAMES = 12  # how many target names a tile's scope lists
+SCOPE_NAMES = 12  # how many target names a tile prints (the API lists one per scan id)
 UPLOAD_FLAGS = ("zip_file_used", "sbom_file_used", "cbom_file_used", "ai_bom_file_used")
 _BOM_KEYS = ("sbom_json", "cbom_json", "ai_bom_json")
 # subjects a worker writes when the scan has no repository (an upload): not a project's name
@@ -286,11 +286,13 @@ def team_posture(scan_type: str, scans: Iterable[Any]) -> dict[str, Any]:
     scans = list(scans)
     current = latest_successful(scan_type, scans)
     by_id = sorted(current, key=lambda s: int(getattr(s, "id", 0) or 0))
-    # ``names``: the scans the tile read, by title (the page prints "latest scan of N targets" and lists them)
+    # ``names``: the scans the tile read, by title, one per ``scan_ids`` entry in the same order (``names[i]`` is the
+    # title of ``scan_ids[i]``; ``targets`` == len(scan_ids) == len(names)). The page prints "latest scan of N targets"
+    # and lists the first SCOPE_NAMES of them (QA stg4 q3 N8: the API listed 12 names for 15 scan ids).
     scope = {"basis": "latest successful scan per target", "targets": len(current),
              "scan_ids": [int(getattr(s, "id", 0) or 0) for s in by_id],
              "names": [str(getattr(s, "title", None) or f"scan {getattr(s, 'id', '')}").strip()[:80]
-                       for s in by_id][:SCOPE_NAMES]}
+                       for s in by_id]}
     if scan_type == "sbom_sca":
         return {**sbom_team_posture(current), "risk_posture_scope": scope}
     totals = dict.fromkeys(SEVERITIES, 0)

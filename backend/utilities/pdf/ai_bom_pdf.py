@@ -42,6 +42,7 @@ from backend.utilities.pdf.report_branding import (
     count_label,
     escape_html,
     finding_location,
+    path_cell_markup,
     format_scan_duration,
     get_report_styles,
     make_cover_callback,
@@ -279,7 +280,8 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
                 str(idx),
                 impact,
                 Paragraph(escape_html(str(title)), styles["table_cell"]),
-                Paragraph(escape_html(location), styles["mono_cell"]),
+                # wraps at "/" only, never inside a file name (QA stg4 q3 Q3-14)
+                Paragraph(path_cell_markup(location), styles["mono_cell"]),
             ]
         )
     if ctx.has("catalog"):
