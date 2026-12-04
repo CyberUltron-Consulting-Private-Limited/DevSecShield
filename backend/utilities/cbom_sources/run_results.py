@@ -530,7 +530,10 @@ def _assemble(acc: _Acc, posture: dict[str, Any], top_risks: list[dict[str, Any]
             "total_crypto_vulnerabilities": findings,
             "total_informational": assets - findings,
             "total_weak_algorithms": acc.weak,
-            "total_quantum_vulnerable": vulnerable,
+            # staging QA round 4 N4-01: the rows, as "Crypto assets", the list row, the chip and ?quantum=true count
+            # them (``run_quantum.with_quantum``); the distinct count (the readiness basis) beside it
+            "total_quantum_vulnerable": int(posture.get("quantum_vulnerable_rows", vulnerable)),
+            "distinct_quantum_vulnerable": vulnerable,
             "total_certificates": acc.certificates,
             "total_keys": acc.keys,
             # null when posture withholds it (nothing judged, or more unidentified than judged): never 0 % (Rule P)
