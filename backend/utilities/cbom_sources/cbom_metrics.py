@@ -316,7 +316,17 @@ class CodeRowSummary:
         return {**self.severity, INFORMATIONAL: self.informational}
 
     def top(self, n: int = 10) -> list[dict[str, Any]]:
-        return sorted(self.top_risks, key=lambda x: x["risk_score"], reverse=True)[:n]
+        """The "Top Cryptographic Risks" list ("Sorted by impact"): by impact first, then by score, then by name, as
+        the Board Report (D14) orders its findings (``cbom_board_report_pdf._risk_key``; staging QA round 3 R3-07: a
+        Medium with a higher score came before a High)."""
+        rank = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
+
+        def key(x: dict[str, Any]) -> tuple:
+            score = x.get("risk_score")
+            return (rank.get(str(x.get("impact") or "").capitalize(), 9), 0 if score is not None else 1,
+                    -(score or 0.0), str(x.get("algorithm_name") or "").casefold())
+
+        return sorted(self.top_risks, key=key)[:n]
 
 
 def summarize_code_rows(rows: Iterable[Any]) -> CodeRowSummary:

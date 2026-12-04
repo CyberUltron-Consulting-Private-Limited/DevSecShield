@@ -112,8 +112,11 @@ def _results(api, run_id, team=1, who="alice"):
 
 
 def _posture(engine, run_id):
+    """What /runs/{id}/posture serves: the posture with the run's quantum findings (staging QA round 3 R3-03)."""
+    from backend.utilities.cbom_sources import run_quantum as RQ
+
     with Session(engine) as s:
-        return POSTURE.run_posture(s, team_id=1, run_id=run_id, risk_model=None)
+        return RQ.with_quantum(s, 1, run_id, POSTURE.run_posture(s, team_id=1, run_id=run_id, risk_model=None))
 
 
 # ----------------------------------------------------------------------------- B6 Rule P
@@ -132,11 +135,11 @@ def test_b6_rule_p_figures_equal_run_posture_and_not_the_code_lane_adapter(api, 
     assert card["quantum_readiness_score"] == p["pqc_readiness_pct"]
     assert card["quantum_readiness_judged"] is True
     assert card["total_quantum_vulnerable"] == classes["quantum-vulnerable"]
-    assert card["total_crypto_assets"] == p["assets"]
+    assert card["total_crypto_assets"] == p["asset_rows"]  # staging QA round 3 R3-02: the run's asset rows
     assert card["total_crypto_vulnerabilities"] == sum(p["impacts"].values())
     sev = dash["severity_distribution"]
     assert {k: sev[k.lower()] for k in p["impacts"]} == p["impacts"]
-    assert sev["informational"] == p["assets"] - sum(p["impacts"].values())
+    assert sev["informational"] == p["asset_rows"] - sum(p["impacts"].values())
     assert dash["quantum_readiness"] == {
         "quantum_vulnerable": classes["quantum-vulnerable"],
         "quantum_safe": classes["quantum-safe"] + classes["hybrid"] + classes["grover-weakened"],

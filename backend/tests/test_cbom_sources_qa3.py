@@ -167,10 +167,11 @@ def test_q1_02_every_configured_source_is_listed_with_its_latest_attempt(qa3, qa
     assert unread["Core banking Oracle"]["last_attempt_run_id"] == qa3.runs["failed"]
     d1 = _doc(qa3_view, "scope-baseline-register")
     assert "Configured sources with no completed CBOM Sources collection: 2 (Core banking Oracle, Prod Kubernetes)" in d1
-    assert f"run #{qa3.runs['failed']}: unreachable: connection timed out" in d1
-    assert f"run #{qa3.runs['partial']}: auth_failed" in d1
+    # staging QA round 3: the collector's code in words
+    assert f"run #{qa3.runs['failed']}: Unreachable: connection timed out" in d1
+    assert f"run #{qa3.runs['partial']}: Login failed" in d1
     d2 = _doc(qa3_view, "methodology-evidence-plan")
-    assert f"Core banking Oracle (FAILED, run #{qa3.runs['failed']}: unreachable" in d2
+    assert f"Core banking Oracle (FAILED, run #{qa3.runs['failed']}: Unreachable" in d2
     assert "Configured sources with no completed collection" in d2
 
 

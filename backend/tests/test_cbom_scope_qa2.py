@@ -154,7 +154,7 @@ def test_sources_row_reads_scans_first_scanned_and_latest_attempt_from_history()
     assert row.last_attempt_status == R.STATUS_FAILURE and row.last_attempt_reason == "auth_failed"
     chip, tone, detail = d1._attempt_parts(row)
     assert (chip, tone) == ("FAILED", "critical")
-    assert detail.startswith("run #53 (auth_failed), 2026-11-23; figures reflect run #8 of 2026-11-14")
+    assert detail.startswith("run #53 (Login failed), 2026-11-23; figures reflect run #8 of 2026-11-14")
 
 
 def test_sources_row_is_success_when_the_latest_attempt_is_the_current_collection():

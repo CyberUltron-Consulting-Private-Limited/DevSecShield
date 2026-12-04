@@ -145,9 +145,21 @@ def _run_changes(engine, team_id: int, run_id: int, limit: int) -> dict:
         # left out by the never-scan list (CB-11): "excluded" by policy, apart from both
         unread = DRIFT.run_unread(session, run) if run.status in DRIFT.FINISHED else {"not_read": [], "excluded": []}
         not_read, excluded = unread["not_read"], unread["excluded"]
+        # staging QA2 Q1-09 (open in round 3): a certificate whose subject spelling changed is no removal and addition
+        hidden, relabelled = DRIFT.relabel_pairs(session.exec(select(CbomDriftEvent).where(
+            CbomDriftEvent.team_id == team_id, CbomDriftEvent.run_id == run.id,
+            CbomDriftEvent.kind.in_(["removed_asset", "new_asset", "resolved", "opened"]))).all())  # type: ignore[attr-defined]
+        counts = _counts(session, team_id, run_id=run.id)
+        if hidden:
+            for kind, n in session.exec(select(CbomDriftEvent.kind, func.count()).where(
+                    CbomDriftEvent.id.in_(sorted(hidden))).group_by(CbomDriftEvent.kind)).all():  # type: ignore[union-attr]
+                counts[kind] = counts.get(kind, 0) - int(n)
+            counts = {k: v for k, v in counts.items() if v > 0}
+        events = [e for e in _events(session, team_id, run_id=run.id, limit=limit + len(hidden))
+                  if e["id"] not in hidden][:limit]
         return {"run_id": run.id, "status": run.status, "recorded": run.drift_at is not None,
-                "recorded_at": iso_z(run.drift_at), "counts": _counts(session, team_id, run_id=run.id),
-                "events": _events(session, team_id, run_id=run.id, limit=limit),
+                "recorded_at": iso_z(run.drift_at), "counts": counts,
+                "events": events, "collector_changes": relabelled,
                 "not_read": not_read[:limit], "not_read_count": len(not_read),
                 "excluded": excluded[:limit], "excluded_count": len(excluded)}
 

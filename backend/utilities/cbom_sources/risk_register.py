@@ -796,6 +796,7 @@ def removed_groups(session: Session, team_id: int) -> list[tuple[Any, Any, Any, 
 def removed_from_scope(session: Session, team_id: int, *, items: int = 0) -> dict[str, Any]:
     """``{"total", "q_grades", "items"}``: the register rows of assets only deleted sources read (``items``: up to
     that many rows, worst first). ``summary`` leaves them out of ``total`` and ``q_grades``."""
+    from backend.utilities.cbom_sources import estate as E
     from backend.utilities.cbom_sources import qgrade as QG
 
     groups = removed_groups(session, team_id)
@@ -808,6 +809,16 @@ def removed_from_scope(session: Session, team_id: int, *, items: int = 0) -> dic
         out["items"] = [public_row(r) for r in session.execute(sa.select(_RT).where(_removed_condition(team_id))
                                                                .order_by(_RT.c.q_rank, _RT.c.item_key)
                                                                .limit(items)).all()]
+        # staging QA round 3 R3-06: a row re-graded after its source was deleted has no source name (the source row
+        # is gone); D12 section G's "Last read by (deleted)" reads the name the estate kept for that source
+        refs = sorted({i["source_ref"] for i in out["items"] if not i.get("source_name") and i.get("source_ref")})
+        if refs:
+            es = E._ES
+            names = {ref: name for ref, name in session.execute(sa.select(es.c.source_ref, es.c.source_name).where(
+                es.c.team_id == team_id, es.c.source_ref.in_(refs))).all() if name}
+            for i in out["items"]:
+                if not i.get("source_name"):
+                    i["source_name"] = names.get(i.get("source_ref") or "")
     return out
 
 
