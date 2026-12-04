@@ -594,14 +594,17 @@ def pqc_timeline_rows() -> tuple[TimelineRow, ...]:
             when="2025 to 2035",
             milestone=f"{CNSA_2_0_TIMETABLE}. {CNSA_VERIFY_NOTE}",
             status="Advisory",
-            source="NSA CNSA 2.0 advisory (Sept 2022)",
+            # staging QA round 3 R3-04: the label names the document the link opens (the May 2025 re-issue)
+            source="NSA CNSA 2.0 advisory (May 2025 re-issue of Sept 2022)",
             url=URL_CNSA_2_0,
         ),
         TimelineRow(
             when="2027 to 2031",
             milestone=CNSA_2_0_FAQ_DATES,
             status="Advisory",
-            source="NSA CNSA 2.0 FAQ (Dec 2024)",
+            # the FAQ's v2.1 (Dec 2024) is served at its first (Sept 2022) address: both dates named, so the label
+            # and the link's path agree
+            source="NSA CNSA 2.0 FAQ (v2.1 Dec 2024; first issued Sept 2022)",
             url=URL_CNSA_2_0_FAQ,
         ),
     ]

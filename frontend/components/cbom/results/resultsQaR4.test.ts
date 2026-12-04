@@ -169,7 +169,8 @@ test("D: the wave legend is worded for a code scan, and code scans render it", (
   assert.match(rows[1].empty, /No asset of this scan/);
   assert.match(waveLegend({ "3": 1 }, undefined, "run")[1].empty, /No asset of this run/);
   // no asset at all: nothing to remediate (stg3 lane q2, minor 19)
-  assert.match(waveLegend({}, undefined, "run")[1].empty, /No assets to remediate/);
+  assert.match(waveLegend({}, undefined, "run")[1].empty, /No asset of this run is counted/);
+  assert.match(waveLegend({}, undefined, "code")[1].empty, /No assets to remediate/);
   const html = text(renderToStaticMarkup(h(WaveLegend, { byWave: { "3": 2, "4": 1 }, rules: { "1": "R1", "2": "R2", "3": "R3", "4": "R4", none: "RN" }, scope: "code" })));
   assert.match(html, /What goes in each wave/);
   assert.match(html, /Wave 3 \(2\) ?: R3\./);

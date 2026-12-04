@@ -96,6 +96,15 @@ test("waves: one legend row per wave, the plan's counts, and why a wave is empty
   assert.match(waveLegend({}, undefined)[0].rule, /internet-facing or in-transit \(HNDL\) asset/);
 });
 
+test("waves: a run that counts no asset says so, never 'every asset needs some remediation' (stg3 R3-06)", () => {
+  for (const plan of [{}, { "1": 0, "2": 0, "3": 0, "4": 0, none: 0 }] as Record<string, number>[]) {
+    const rows = waveLegend(plan, undefined);
+    assert.ok(rows.every((r) => r.empty === "No asset of this run is counted, so every wave is empty."), JSON.stringify(rows));
+  }
+  // a plan with assets keeps its per-wave reasons
+  assert.match(waveLegend({ none: 3 }, undefined)[0].empty, /No asset of this run matches this rule/);
+});
+
 const runRow = (i: number, over: Partial<PqcMigrationRowLike> = {}): PqcMigrationRowLike => ({
   name: `HTTPS 10.0.0.${i}:443`, primitive: "key-agree", key_size: null, curve: "x25519", nist_quantum_security_level: 0,
   migration_target: null, migration_roadmap: "Offer a hybrid key-exchange group first", suggested_fix: "Offer a hybrid key-exchange group first",

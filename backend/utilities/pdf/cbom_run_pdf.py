@@ -85,6 +85,13 @@ def _no_score_note(status: Any) -> str | None:
     return None if gate is None else RUN_NO_SCORE_SENTENCE[gate]
 
 
+def _assets_text(posture: dict[str, Any]) -> str:
+    rows, distinct = int(posture.get("asset_rows", posture.get("assets", 0)) or 0), int(posture.get("assets", 0) or 0)
+    if rows == distinct:
+        return str(rows)
+    return f"{rows} ({distinct} distinct: a certificate read at several places counted once)"
+
+
 def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture: dict[str, Any],
                   heatmap: dict[str, Any], head: dict[str, Any], findings: list[dict[str, Any]],
                   vex_states: dict[str, int],
@@ -131,7 +138,9 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
         ("Scan type", "CBOM Sources run (collected from infrastructure)"),
         ("Run", f"#{run['id']} · {run['status']}"),
         ("Sources", source_names),
-        ("Assets judged", str(posture.get("assets", 0))),
+        # staging QA round 3 R3-02: the run's asset count (the list row's, the header's, the card's), the distinct
+        # count beside it when a certificate read at several places makes them differ
+        ("Assets", _assets_text(posture)),
         ("Findings", str(findings_total)),
         ("PQC readiness", readiness),
         ("Report as of", generated),
@@ -288,7 +297,7 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
             ["Source", "Scan node", "Job", "Outcome", "Assets", "Duration"],
             [[_p(p["source"], styles), _p(p.get("node"), styles), f"{p['kind']} · {p['status']}",
               _p(str(p.get("outcome") or "—") + (f": {short(p['error'], ERROR_CHARS)}" if p.get("error") else ""),
-                 styles), str(p.get("assets") or 0),
+                 styles), str(p.get("assets") or 0) + (f" (+{p['not_collected']} gap)" if p.get("not_collected") else ""),
               f"{p['duration_s']} s" if p.get("duration_s") is not None else "—"] for p in provenance],
             styles=styles, col_widths=[1.4 * inch, 1.2 * inch, 1.2 * inch, 1.8 * inch, 0.7 * inch, 0.8 * inch]))
     else:
@@ -461,7 +470,7 @@ def run_headline(status: Any, posture: Any) -> tuple[str | None, tuple[str, str,
 def headline_not_assessed(posture: Any) -> str | None:
     """Why this run's headline prints "Not assessed" (no grade letter, no band word), or None when it has a score:
     the roll-up's one rule (``cbom_team_rollup.run_not_assessed``; review 6108374811 of #505) over the run posture's
-    own numbers, the ones this report prints as "Assets judged" and "Findings"."""
+    own numbers, the ones this report prints as "Assets" and "Findings"."""
     from backend.utilities.dashboard.cbom_team_rollup import RUN_NOT_ASSESSED_REASONS, run_not_assessed  # noqa: PLC0415
 
     data = posture if isinstance(posture, dict) else {}

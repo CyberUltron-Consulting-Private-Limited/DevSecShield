@@ -223,8 +223,11 @@ const WAVE_FALLBACK: Record<string, string> = {
 export function waveLegend(byWave: Record<string, number> | null | undefined,
                            rules?: Record<string, string> | null, scope: "run" | "code" = "run"): WaveLegendRow[] {
   const what = scope === "code" ? "scan" : "run";
-  // no asset at all (a repository with no cryptography): nothing to remediate, never "every asset needs some"
-  const total = byWave ? ["1", "2", "3", "4", "none"].reduce((sum, k) => sum + n(byWave[k]), 0) : null;
+  // staging QA round 3 R3-06: a run that counts no asset (only coverage gaps, or what a since-deleted source read)
+  // has every wave empty for that reason, not because "every asset needs some remediation"; a code scan that counts
+  // none found no cryptography at all: nothing to remediate (staging QA round 3, lane q2, minor 19)
+  const counted = byWave ? Object.values(byWave).reduce((sum, v) => sum + n(v), 0) : null;
+  const nothing = counted !== 0 ? null : scope === "code" ? "No assets to remediate." : `No asset of this ${what} is counted, so every wave is empty.`;
   return ["1", "2", "3", "4", "none"].map((key) => {
     const count = n(byWave?.[key]);
     const rule = rules?.[key] ?? WAVE_FALLBACK[key];
@@ -236,11 +239,10 @@ export function waveLegend(byWave: Record<string, number> | null | undefined,
     return {
       key, count, rule,
       label: key === "none" ? "No action" : `Wave ${key}`,
-      empty: count > 0 ? "" : total === 0
-        ? (key === "none" ? `No assets to remediate: this ${what} found no cryptographic asset.` : "No assets to remediate.")
-        : key === "none"
+      empty: count > 0 ? "" : (nothing && scope === "code" && key === "none"
+        ? `No assets to remediate: this ${what} found no cryptographic asset.` : nothing) ?? (key === "none"
         ? `Every asset of this ${what} needs some remediation.`
-        : `No asset of this ${what} matches this rule (and none was moved here by hand), so the wave is empty.${codeWave1}`,
+        : `No asset of this ${what} matches this rule (and none was moved here by hand), so the wave is empty.${codeWave1}`),
     };
   });
 }
