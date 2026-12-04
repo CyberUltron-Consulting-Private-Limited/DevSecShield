@@ -18,26 +18,77 @@ def haproxy_facts(text: str, path: str) -> tuple[EncryptionFact, ...]:
     default_ciphers = _inherited(doc.entries, "ssl-default-bind-ciphers")
     default_options = _inherited(doc.entries, "ssl-default-bind-options")
     server_options = _inherited(doc.entries, "ssl-default-server-options")
-    groups: dict[str, list] = {}
+    groups: dict[tuple[str, tuple[int, ...]], list] = {}
     for entry in doc.entries:
         parent = entry.parent or ""
         if parent.startswith(_SECTIONS):
-            groups.setdefault(parent, []).append(entry)
+            groups.setdefault((parent, entry.scope), []).append(entry)
     facts: list[EncryptionFact] = []
-    for index, (parent, entries) in enumerate(groups.items(), start=1):
-        fact = _section(
-            parent,
-            entries,
-            path,
-            index,
-            shared,
-            default_ciphers,
-            default_options,
-            server_options,
-        )
-        if fact is not None:
-            facts.append(fact)
+    for index, ((parent, _scope), entries) in enumerate(groups.items(), start=1):
+        parts = _bind_parts(entries)
+        for part, part_entries in enumerate(parts, start=1):
+            fact = _section(
+                parent,
+                part_entries,
+                path,
+                index,
+                shared,
+                default_ciphers,
+                default_options,
+                server_options,
+                part if len(parts) > 1 else 0,
+            )
+            if fact is not None:
+                facts.append(fact)
     return tuple(facts)
+
+
+_BIND_SETTINGS = ("crt", "ciphers", "ciphersuites", "curves", "ssl-min-ver")
+_BIND_FLAGS = ("force-tlsv12", "no-sslv3", "no-tlsv10", "no-tlsv11", "no-tlsv12")
+
+
+def _bind_signature(item) -> tuple[str, ...]:
+    words = [arg.casefold() for arg in item.args]
+    found: list[str] = []
+    for name in _BIND_SETTINGS:
+        if name in words and words.index(name) + 1 < len(words):
+            found.append(f"{name}={item.args[words.index(name) + 1]}")
+    found.extend(flag for flag in _BIND_FLAGS if flag in words)
+    return tuple(found)
+
+
+def _bind_parts(entries: list) -> list[list]:
+    """QA stg4 N1: TLS ``bind`` lines of one section with different own settings
+    (certificate, ciphers, floor, curves) are separate endpoints; binds that share
+    them stay one fact. Plaintext binds and the other lines stay with the first."""
+    binds = [
+        item
+        for item in entries
+        if item.name.casefold() == "bind"
+        and item.args
+        and "ssl" in [arg.casefold() for arg in item.args]
+    ]
+    order: list[tuple[str, ...]] = []
+    for item in binds:
+        signature = _bind_signature(item)
+        if signature not in order:
+            order.append(signature)
+    if len(order) < 2:
+        return [entries]
+    tls_ids = {id(item) for item in binds}
+    rest = [item for item in entries if id(item) not in tls_ids]
+    parts: list[list] = []
+    for number, signature in enumerate(order):
+        own = [item for item in binds if _bind_signature(item) == signature]
+        parts.append(
+            (
+                rest
+                if number == 0
+                else [item for item in rest if item.name.casefold() != "bind"]
+            )
+            + own
+        )
+    return parts
 
 
 def _inherited(entries: list, name: str) -> str | None:
@@ -59,6 +110,7 @@ def _section(
     default_ciphers: str | None,
     default_options: str | None,
     server_options: str | None,
+    part: int = 0,
 ) -> EncryptionFact | None:
     binds = [item for item in entries if item.name.casefold() == "bind" and item.args]
     servers = [
@@ -112,6 +164,8 @@ def _section(
     if floor:
         basis.append(BasisEntry("protocol_min", floor))
     address = f"haproxy.{parent.split()[0]}[{index}]"
+    if part:
+        address = f"{address}.bind[{part}]"
     return EncryptionFact(
         id=fact_id("tls_endpoint", "self_hosted", "haproxy", address, path),
         kind="tls_endpoint",
