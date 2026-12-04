@@ -323,7 +323,69 @@ def weak_reason_label(reason: Any) -> str:
     return by_label.get(text.casefold(), text.replace("_", " "))
 
 
-def stored_weak_suites(rows: Any) -> list[dict[str, Any]]:
+_AEAD = re.compile(r"_GCM_|_CCM(_8)?$|_CCM(_8)?_|CHACHA20_POLY1305|-GCM-|-CCM|CHACHA20-POLY1305")
+
+
+def dh_group_bits(facts: Mapping[str, Any]) -> int | None:
+    """The finite-field DH group size the probe recorded (``dh_bits``, an ffdheNNNN group or the OpenSSL
+    ``Server Temp Key`` "DH, 2048 bits"), or None."""
+    raw = facts.get("dh_bits")
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+        return raw
+    match = _FFDHE.match(norm_group(facts.get("negotiated_group") or "").casefold())
+    if match:
+        return int(match.group(1))
+    parts = [p.strip() for p in str(facts.get("server_temp_key") or "").split(",") if p.strip()]
+    if parts and parts[0].casefold() in ("dh", "dhe", "ffdh"):
+        return next((int(m.group(1)) for p in parts if (m := _BITS.search(p.casefold()))), None)
+    return None
+
+
+def dhe_suite_acceptable(suite: Any, dh_bits: int | None) -> bool:
+    """A finite-field DHE suite with an AEAD cipher (GCM, CCM, ChaCha20-Poly1305) over a group of at least 2048 bits
+    is not weak (Mozilla Server Side TLS "Intermediate" lists DHE-RSA-AES128/256-GCM and DHE-RSA-CHACHA20-POLY1305
+    with ffdhe2048; staging QA stg4 N4: MySQL's five DHE-2048 AEAD suites were listed as weak)."""
+    upper = str(suite or "").upper()
+    return bool(dh_bits and dh_bits >= EPHEMERAL_KX_FLOOR and ("DHE" in upper or "EDH" in upper)
+                and "ECDHE" not in upper and _AEAD.search(upper))
+
+
+def weak_classes(facts: Mapping[str, Any]) -> dict[str, list[str]]:
+    """The probe's weak classes (``weak_ciphers_accepted``) without the DHE AEAD suites over a group of at least
+    2048 bits (``dhe_suite_acceptable``): the one reading of the probe's classes every view prints."""
+    raw = facts.get("weak_ciphers_accepted") if isinstance(facts.get("weak_ciphers_accepted"), Mapping) else {}
+    bits = dh_group_bits(facts)
+    out: dict[str, list[str]] = {}
+    for reason, suites in raw.items():
+        kept = [str(s) for s in suites if s and not (str(reason) == "dhe" and dhe_suite_acceptable(s, bits))] \
+            if isinstance(suites, (list, tuple)) else []
+        if kept:
+            out[str(reason)] = kept
+    return out
+
+
+# a name rule's reason says more than the probe's generic "obsolete" class: a suite RC4 names is "RC4", never
+# "obsolete; RC4" (staging QA stg4 N4: one suite, two reason texts)
+_NAMED_REASONS = frozenset(reason for reason, _test in _WEAK_RULES)
+
+
+def one_reason_text(reasons: Iterable[Any]) -> list[str]:
+    """The reasons of one weak suite, each printed once (``weak_reason_label``), the generic "obsolete" class dropped
+    when a name rule names the reason."""
+    out: list[str] = []
+    seen: set[str] = set()
+    items = [str(r) for r in reasons if str(r)]
+    named = any(r in _NAMED_REASONS for r in items)
+    for reason in items:
+        label = weak_reason_label(reason)
+        if (named and label == "obsolete") or label.casefold() in seen:
+            continue
+        seen.add(label.casefold())
+        out.append(reason)
+    return out
+
+
+def stored_weak_suites(rows: Any, dh_bits: int | None = None) -> list[dict[str, Any]]:
     """The weak-suite rows a stored ``net`` block lists, with the pre-Q4-01 generic reason re-tested per suite.
 
     Code-scan facts stored before the per-suite fix carried ``"weak cipher suite"`` on EVERY suite of a declared list
@@ -335,8 +397,10 @@ def stored_weak_suites(rows: Any) -> list[dict[str, Any]]:
             if row:
                 out.append({"suite": str(row), "reasons": []})
             continue
-        reasons = [str(r) for r in row.get("reasons") or () if str(r)]
+        reasons = one_reason_text(row.get("reasons") or ())
         suite = str(row.get("suite") or "")
+        if reasons and set(reasons) <= {"dhe", WEAK_CLASS_LABELS["dhe"]} and dhe_suite_acceptable(suite, dh_bits):
+            continue
         if reasons and set(reasons) == {LEGACY_WEAK_REASON} and suite:
             # a legacy row may hold a whole colon-joined list as one "suite" (review m5): one row per weak suite
             for part in dict.fromkeys(p for p in re.split(r"[,:\s]+", suite) if p):
@@ -346,6 +410,14 @@ def stored_weak_suites(rows: Any) -> list[dict[str, Any]]:
             continue
         out.append({**row, "reasons": reasons})
     return out
+
+
+def net_weak_suites(net: Any) -> list[dict[str, Any]]:
+    """``stored_weak_suites`` of a posture fact's ``net`` block, with the DH group size it records (``dh_bits``)."""
+    net = net if isinstance(net, Mapping) else {}
+    raw = net.get("dh_bits")
+    bits = int(raw) if isinstance(raw, (int, str)) and not isinstance(raw, bool) and str(raw).isdigit() else None
+    return stored_weak_suites(net.get("weak_suites"), bits)
 
 
 def _chain_facts(chain: Sequence[Any] | None) -> list[Mapping[str, Any]]:
@@ -973,7 +1045,7 @@ def tls_net(endpoint: TlsEndpoint, evidence: str) -> dict[str, Any]:
     def label(name: str) -> str:
         return name.replace("TLSv", "TLS ") if name.startswith("TLSv") else name
 
-    weak_map = facts.get("weak_ciphers_accepted") if isinstance(facts.get("weak_ciphers_accepted"), Mapping) else {}
+    weak_map = weak_classes(facts)
     # the probe's weak classes and the name rules the grade caps on (RC4, 3DES, NULL, EXPORT, anon), one row per suite
     reasons: dict[str, list[str]] = {}
     for reason, suites in sorted(weak_map.items()):
@@ -983,7 +1055,7 @@ def tls_net(endpoint: TlsEndpoint, evidence: str) -> dict[str, Any]:
         for suite in suites:
             if reason not in reasons.setdefault(suite, []):
                 reasons[suite].append(reason)
-    weak = [{"suite": suite, "reasons": why} for suite, why in reasons.items()]
+    weak = [{"suite": suite, "reasons": one_reason_text(why)} for suite, why in reasons.items()]
     leaf = facts.get("leaf") if isinstance(facts.get("leaf"), Mapping) else {}
     scsv = facts.get("fallback_scsv")
     downgrade = "" if scsv is None else ("TLS_FALLBACK_SCSV supported" if scsv else "TLS_FALLBACK_SCSV not supported")
