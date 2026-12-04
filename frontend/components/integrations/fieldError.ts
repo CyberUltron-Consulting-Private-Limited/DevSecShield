@@ -9,7 +9,7 @@ export interface FieldError {
   message: string;
 }
 
-const PREFIX = /^([A-Za-z][A-Za-z0-9_.]*):\s+(.+)$/s;
+const PREFIX = /^([A-Za-z][A-Za-z0-9_.]*):\s+([\s\S]+)$/;
 
 function sentence(text: string): string {
   const t = text.trim();
