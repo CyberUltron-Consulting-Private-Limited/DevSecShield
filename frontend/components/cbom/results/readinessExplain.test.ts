@@ -189,3 +189,12 @@ test("show these N: the group's type and code, every other filter cleared", () =
   assert.deepEqual([...html.matchAll(/data-pqc-group="([^"]+)" data-type="([^"]+)"/g)].map((m) => [m[1], m[2]]),
     [["NO_PQ_KEX", "tls_endpoint"], ["STATIC_RSA_KEX", "tls_endpoint"], ["none", "private_key"]]);
 });
+
+test("a scan with no cryptographic asset: no wave text says every asset needs remediation (stg3 m-Q2-19)", () => {
+  const rows = waveLegend({ "1": 0, "2": 0, "3": 0, "4": 0, none: 0 }, undefined, "code");
+  assert.equal(rows[4].empty, "No assets to remediate: this scan found no cryptographic asset.");
+  assert.ok(rows.slice(0, 4).every((r) => r.empty === "No assets to remediate."));
+  // with assets, the empty-wave reasons stay
+  const some = waveLegend({ "2": 3, none: 0 }, undefined, "code");
+  assert.equal(some[4].empty, "Every asset of this scan needs some remediation.");
+});

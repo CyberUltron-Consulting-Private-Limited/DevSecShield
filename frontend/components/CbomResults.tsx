@@ -49,7 +49,7 @@ import { Button } from "@/components/ui/button";
 import { useRouter, useSearchParams, useParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { updateScan, toggleFindingState, createTicket, postCertInAttestation, postCertInSign, getCertInEvidencePack, type CbomScanDashboardData, type CbomFinding, type CbomScanMetadata, type CbomGraph, type ScanTicketingIntegrationSettings } from "@/utils/backend_api";
-import { downloadOutcome, downloadServedVex, type SignedDownload } from "@/utils/api/bomDownload";
+import { downloadDetachedBomSignature, downloadOutcome, downloadServedVex, signatureNote, type SignedDownload } from "@/utils/api/bomDownload";
 import { showErrorToast } from "@/utils/error-handler";
 import { downloadCbomScanBom, INFORMATIONAL_LABEL, type CbomCoverageReport, type CbomImportReport } from "@/utils/api/cbom_outputs";
 import { downloadOscal } from "@/utils/api/integrations";
@@ -487,6 +487,17 @@ export default function CbomResults({
     }
   };
 
+  // the detached ES256 signature over the served CycloneDX JSON, what zs_bom_verify.py and POST /signature/verify
+  // check (staging QA round 3, m-Q2-11); the HMAC record stays available as the secondary item
+  const handleDownloadDetachedSignature = async () => {
+    try {
+      const saved = await downloadDetachedBomSignature(tid, "cbom", sid);
+      toast.success(`Signature downloaded (${saved.filename}, ${signatureNote(saved)})`);
+    } catch (err) {
+      showErrorToast(err, "Failed to download the ES256 signature");
+    }
+  };
+
   const handleDownloadSignature = async () => {
     try {
       let sig = (scanMetadata as CbomScanMetadata | null)?.bom_signature;
@@ -828,10 +839,21 @@ export default function CbomResults({
             <Button
               variant="outline"
               className="cursor-pointer"
-              onClick={() => void handleDownloadSignature()}
+              onClick={() => void handleDownloadDetachedSignature()}
+              title="The detached ES256 signature (DER) of the JSON BOM download: zs_bom_verify.py detached FILE FILE.sig"
+              data-testid="cbom-download-signature"
             >
               <Download className="h-4 w-4 mr-2" />
               Signature
+            </Button>
+            <Button
+              variant="ghost"
+              className="cursor-pointer text-zinc-600 dark:text-zinc-400"
+              onClick={() => void handleDownloadSignature()}
+              title="Secondary: the HMAC-SHA256 record the server keeps for the BOM (JSON)"
+              data-testid="cbom-download-hmac"
+            >
+              HMAC record
             </Button>
             <Button
               variant="outline"

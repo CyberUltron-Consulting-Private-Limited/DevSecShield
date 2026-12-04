@@ -73,9 +73,9 @@
       "scan": "9a484e0d66cdb47484c17600c448a3ad9320607140db08dd04b4cf5c136396d4"
     },
     "synthetic-crypto-pqc": {
-      "cyclonedx": "3e5925c54b734b3231474e8e2ed9b9fe777ec3ebf08e46704185f7f6ef62a1ff",
-      "normalize": "a4d4afd1ae6dc3148268c60c55cbd1da28ecf7670594e811e84dfb8d7a149d05",
-      "scan": "0e2c30ed60883147f177be156d7404d0b7016264bf13069e27b122f4c607e1f6"
+      "cyclonedx": "809ce229278d1876ad6213e6dd4b291cdc5fc9def8124d19d85a4ea2a5cb07f8",
+      "normalize": "1fc3eb87cb878b8436cd91d1f21a08c72d669a165584f92dc673f45fd861ac2e",
+      "scan": "60bfb6ac503a665442f80f600bb608ac727e5dc62a50e3a2632900f1022e6e3b"
     },
     "synthetic-crypto-protocols": {
       "cyclonedx": "264fc912d745c77ecc32790eece0471c75cae81c8b3ed2140cfbb1ebbf56c606",

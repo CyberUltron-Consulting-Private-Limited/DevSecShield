@@ -18,6 +18,8 @@ export interface ComplianceApplicability {
   basis?: string;
   binding?: string[];
   not_applicable?: { framework: string; label: string }[];
+  /** the RBI instrument that binds the team's entity type, as the CBOM PDF words it (staging QA round 3, m-Q2-20) */
+  rbi_note?: string | null;
 }
 
 // TODO(#498): #498 adds the same `groupsForFrameworks` to frameworkLabels.ts for the AI BOM page. Once both PRs are on
@@ -65,12 +67,15 @@ export function bindingCompliance<T extends object>(
 /** The sentence under the matrix: which profile chose the frameworks, and which it leaves out. */
 export function applicabilityNote(view: ComplianceApplicability | null | undefined): string | null {
   if (!view) return null;
+  const rbi = typeof view.rbi_note === "string" && view.rbi_note.trim() ? view.rbi_note.trim() : "";
   if (!view.regulatory_profile) {
-    return "Team regulatory profile: regulated entity not set. Every framework is shown.";
+    return ["Team regulatory profile: regulated entity not set. Every framework is shown.", rbi].filter(Boolean).join(" ");
   }
   const names = (view.not_applicable ?? []).map((n) => n.label);
-  if (names.length === 0) return null;
-  return `Frameworks shown for this team's regulatory profile (${view.basis}). Not applicable to it: ${names.join(", ")}.`;
+  const shown = names.length
+    ? `Frameworks shown for this team's regulatory profile (${view.basis}). Not applicable to it: ${names.join(", ")}.`
+    : "";
+  return [shown, rbi].filter(Boolean).join(" ") || null;
 }
 
 const plain = (s: unknown) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");

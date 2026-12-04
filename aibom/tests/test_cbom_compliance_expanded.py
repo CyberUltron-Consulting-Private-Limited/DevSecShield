@@ -218,7 +218,8 @@ def test_non_approved_algorithms_inverts_the_allowlist() -> None:
 def test_quantum_safe_mechanisms_reads_hybrid_and_pqc_families() -> None:
     r = _scan(_FX_PQC)
     names = {c.name for c in quantum_safe_mechanisms(r)}
-    assert any(n.startswith("Hybrid") for n in names)
+    # registered named groups (stg3 N-Q2-1)
+    assert "X25519MLKEM768" in names and "SecP384r1MLKEM1024" in names
     assert "ML-KEM-768" in names and "ML-DSA-87" in names
     # A classical RSA is not a quantum-safe mechanism.
     assert "RSA-2048" not in names

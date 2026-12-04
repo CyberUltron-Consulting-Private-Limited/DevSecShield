@@ -17,6 +17,7 @@ if _REPO not in sys.path:
 
 from backend.utilities.compliance.certin_attest import bom_dict_from_scan_data  # noqa: E402
 from backend.utilities.dashboard.scan_metadata import get_scan_metadata  # noqa: E402
+from backend.utilities.compliance.sbom_compliance_model import engine_model  # noqa: E402
 
 
 def _scan(scan_data, *, repo_url=None):
@@ -119,6 +120,8 @@ def test_scan_metadata_surfaces_single_compliance_property() -> None:
             },
         },
         "results": [{"dependency": "urllib3==2.0.0"}],
+        # stored under today's compliance rules: surfaced as stored (a stale one is recomputed, Rule P)
+        "sbom_compliance_model": engine_model(),
     }
     meta = get_scan_metadata("sbom_sca", _scan(data))
     bom = meta.get("sbom_json")
@@ -198,7 +201,7 @@ def test_industry_sbom_strips_syft_and_per_framework_noise() -> None:
     flask = bom["components"][0]
     assert flask.get("licenses") == [{"license": {"id": "BSD-3-Clause"}}]
     assert flask.get("purl") == "pkg:pypi/flask@3.0.0"
-    assert flask.get("supplier", {}).get("name")
+    assert "supplier" not in flask  # PyPI distributes flask, it does not supply it (staging QA round 3, m-Q2-15)
     assert flask.get("evidence", {}).get("occurrences") == [
         {"location": "/requirements.txt"}
     ]
@@ -339,4 +342,4 @@ def test_industry_sbom_dedupes_same_action_version_and_keeps_locations() -> None
     assert sha["hashes"][0]["content"] == "9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0"
     sphinx = by_nv[("sphinx", "7.2.6")]
     assert sphinx["licenses"] == [{"license": {"id": "BSD-2-Clause"}}]
-    assert sphinx["supplier"]["name"] == "PyPI"
+    assert "supplier" not in sphinx  # a registry is no supplier (stg3 m-Q2-15)

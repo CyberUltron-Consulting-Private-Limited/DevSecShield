@@ -17,6 +17,7 @@ from helpers.tools.sca_sbom_agent.summary_manager import SBOMSCASummaryManager
 from helpers.context.progress_writer import StateUpdateWriter
 from langchain.text_splitter import CharacterTextSplitter
 from helpers.tools.sca_sbom_agent.parser import parse_sbom_results_to_strings
+from helpers.tools.sca_sbom_agent.pyproject_deps import pyproject_document, pyproject_only
 from helpers.tools.sca_sbom_agent.syft import run_syft
 from helpers.tools.sca_sbom_agent.cdxgen_run import run_cdxgen
 from helpers.tools.sca_sbom_agent.syft import action_pins, own_go_modules, version_constraints
@@ -298,9 +299,15 @@ class SCASBOMAgent(BaseAgent):
             locks = lock_document(self.directory)  # pip-format *.lock files neither tool reads (review M2)
             if locks is not None:
                 tools.append("pip-lock")
-            source_docs = [d for d in (syft_doc, cdxgen_doc, locks) if d]
+            # PEP 621 / Poetry / PDM requirements in pyproject.toml, which neither tool reads (staging QA r3 N-Q2-5)
+            pyproj, pyproj_constraints = pyproject_only(
+                pyproject_document(self.directory), (syft_doc, cdxgen_doc, locks))
+            if pyproj is not None:
+                tools.append("pyproject")
+            source_docs = [d for d in (syft_doc, cdxgen_doc, locks, pyproj) if d]
             merged_comps = merge_cdx_components(*source_docs)
-            merged_comps, constraints, dropped = prefer_pinned(merged_comps, version_constraints(syft_path))
+            merged_comps, constraints, dropped = prefer_pinned(
+                merged_comps, {**pyproj_constraints, **version_constraints(syft_path)})
             merged_comps = drop_own_modules(merged_comps, own_go_modules(self.directory))
             info = getattr(self, "repo_info", None) or {}
             subject = subject_from_repo(
