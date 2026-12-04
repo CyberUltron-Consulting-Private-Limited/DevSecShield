@@ -219,8 +219,9 @@ def test_real_world_names_are_judged_correctly(tmp_path):
 
 
 def test_analysis_is_deterministic(tmp_path, monkeypatch):
-    # the analysis time seeds the serialNumber (#549 m4): pin the clock the adapter reads
-    # (imported by name), or two runs either side of a second boundary differ (CI flake on #554)
+    # the analysis time seeds the serialNumber (#549 m4): pin the clock the adapter
+    # reads (imported by name), or two runs either side of a second boundary differ
+    # (CI flake on #554)
     import aibom.integrations.cbom_devsecshield as adapter
     from aibom.emit.identity import utc_now
 

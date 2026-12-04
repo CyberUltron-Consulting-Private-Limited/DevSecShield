@@ -198,7 +198,8 @@ def _pin_clock(monkeypatch, moment: str) -> None:
 def test_adapter_is_deterministic(monkeypatch) -> None:
     """Identical input and scan time -> identical run-object (duration aside). The scan
     time seeds the serialNumber (one document per scan, #549 m4), so two unpinned runs
-    either side of a second boundary differ there: the clock is pinned (CI flake on #554)."""
+    either side of a second boundary differ there: the clock is pinned (CI flake,
+    #554)."""
     from aibom.emit.identity import utc_now
 
     _pin_clock(monkeypatch, utc_now())
