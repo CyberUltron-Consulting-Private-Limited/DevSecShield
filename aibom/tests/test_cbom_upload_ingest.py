@@ -218,13 +218,19 @@ def test_real_world_names_are_judged_correctly(tmp_path):
     assert rows["c"]["finding_codes"] == ["QUANTUM_VULNERABLE"]                    # P-256: sound today, not quantum-safe
 
 
-def test_analysis_is_deterministic(tmp_path):
+def test_analysis_is_deterministic(tmp_path, monkeypatch):
+    # the analysis time seeds the serialNumber (#549 m4): pin the clock the adapter reads
+    # (imported by name), or two runs either side of a second boundary differ (CI flake on #554)
+    import aibom.integrations.cbom_devsecshield as adapter
+    from aibom.emit.identity import utc_now
+
+    pinned = utc_now()
+    monkeypatch.setattr(adapter, "utc_now", lambda: pinned)
     path = _write(tmp_path, SAMPLE)
     a = analyze_cbom_file_to_devsecshield(path)
     b = analyze_cbom_file_to_devsecshield(path)
     for run in (a, b):
         run.pop("duration_of_scan", None)
-        run["cbom_json"]["metadata"].pop("timestamp")  # the analysis time
     assert json.dumps(a, sort_keys=True, default=str) == json.dumps(b, sort_keys=True, default=str)
 
 

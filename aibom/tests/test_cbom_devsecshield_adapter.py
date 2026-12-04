@@ -188,14 +188,33 @@ def test_flagged_findings_carry_owasp_and_compliance_maps() -> None:
         )
 
 
-def test_adapter_is_deterministic() -> None:
-    """Identical input -> identical run-object (duration aside)."""
+def _pin_clock(monkeypatch, moment: str) -> None:
+    # the adapter imports ``utc_now`` by name, so the clock is pinned on its module
+    import aibom.integrations.cbom_devsecshield as adapter
+
+    monkeypatch.setattr(adapter, "utc_now", lambda: moment)
+
+
+def test_adapter_is_deterministic(monkeypatch) -> None:
+    """Identical input and scan time -> identical run-object (duration aside). The scan
+    time seeds the serialNumber (one document per scan, #549 m4), so two unpinned runs
+    either side of a second boundary differ there: the clock is pinned (CI flake on #554)."""
+    from aibom.emit.identity import utc_now
+
+    _pin_clock(monkeypatch, utc_now())
     a, b = _run(), _run()
     for run in (a, b):
         run.pop("duration_of_scan")
-        # the scan time (metadata.timestamp) is the one field that may differ
-        run["cbom_json"]["metadata"].pop("timestamp")
     assert a == b
+
+
+def test_two_scan_times_are_two_documents(monkeypatch) -> None:
+    """The same inventory scanned at two times gets two serialNumbers (#549 m4)."""
+    _pin_clock(monkeypatch, "2026-12-04T10:00:00Z")
+    first = _run()["cbom_json"]["serialNumber"]
+    _pin_clock(monkeypatch, "2026-12-04T10:00:01Z")
+    second = _run()["cbom_json"]["serialNumber"]
+    assert first != second
 
 
 def test_progress_callback_is_invoked_and_reaches_100() -> None:
