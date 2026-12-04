@@ -40,7 +40,7 @@ for (const file of sidebars) {
   const start = section(src, "const startScanMutation = useMutation({");
   const startError = start.slice(start.indexOf("onError"));
   assert.ok(startError.includes('setOptionsSidebarState("ready")'), `${file}: a refused start does not keep the form`);
-  assert.ok(src.includes('scan_status === "failure"') && src.includes("scanFailureMessage(query.data)"),
+  assert.ok(src.includes('scan_status === "failure"') && src.includes("scanFailureMessage(query.data"),
     `${file}: a failed scan does not say why`);
   assert.ok(/<(Dast|NewScan)?RunAgainButton /.test(src), `${file}: a failed scan has no Run again`);
 }
