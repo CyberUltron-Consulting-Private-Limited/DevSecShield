@@ -6,6 +6,7 @@
 // scan_node/zs_scan_node/collectors/container_images.py. Registry credentials are anonymous or a vault reference
 // resolved on the node: ZeroShield never stores a registry password. Charged 1 credit per image per run.
 
+import { isSourceName, SOURCE_NAME_ERROR } from "./sourceName";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CirclePlay, Loader2, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
@@ -164,7 +165,7 @@ function ImagesForm({ teamId, nodes, isAdmin, onDone, onSaved }: {
     const refs = lines(images);
     const mb = Number(maxMb);
     const next: Record<string, string | null> = {
-      name: /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(name.trim()) ? null : "Use letters, digits, spaces, . _ - (64 at most)",
+      name: isSourceName(name.trim()) ? null : SOURCE_NAME_ERROR,
       images: refs.length === 0 ? "Enter at least one image" : refs.length > 50 ? "At most 50 images per source"
         : refs.find((r) => !IMAGE_RE.test(r)) ? `Not an image reference: ${refs.find((r) => !IMAGE_RE.test(r))}` : null,
       vault: cred === "vault" && !vaultPath.trim() ? "Enter the secret path (keys username and password, or token)" : null,

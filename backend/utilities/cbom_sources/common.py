@@ -19,6 +19,40 @@ console = Console()
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
 _NUL = "\x00"
+SOURCE_NAME_MAX = 64
+SOURCE_NAME_ERROR = ("use 1-64 letters (any script: Latin, Devanagari, Tamil ...), digits, spaces, dots, dashes or "
+                     "underscores, starting with a letter or digit")
+_NAME_PUNCT = frozenset(" ._-")
+_JOINERS = frozenset("\u200c\u200d")  # ZWNJ / ZWJ: Indic half forms and chillus need them after a letter or mark
+
+
+def source_name(value: str) -> str | None:
+    """A CBOM Sources source's name, NFC-composed, or None when it is not one (staging QA round 4 R3-08: a name in
+    an Indian script such as "भुगतान-கட்டண" was refused). The same safety as ``NAME_RE``, with letters of any script:
+    1-64 characters, the first a letter or a decimal digit, the others letters, their combining marks (vowel signs,
+    viramas), decimal digits, space, dot, dash or underscore, and a zero-width (non-)joiner only right after a letter
+    or a mark and never last. Nothing else: no control, format (bidirectional overrides), symbol, quote, slash or other punctuation,
+    so a name is safe in a log line, a CSV cell, a PDF and a header value as before."""
+    import unicodedata
+
+    if not isinstance(value, str):
+        return None
+    text = unicodedata.normalize("NFC", value)
+    if not 1 <= len(text) <= SOURCE_NAME_MAX:
+        return None
+    previous = ""
+    for i, ch in enumerate(text):
+        cat = unicodedata.category(ch)
+        if i == 0:
+            ok = cat[0] == "L" or cat == "Nd"
+        elif ch in _JOINERS:
+            ok = previous[:1] in ("L", "M")
+        else:
+            ok = cat[0] in ("L", "M") or cat == "Nd" or ch in _NAME_PUNCT
+        if not ok:
+            return None
+        previous = cat
+    return None if text[-1] in _JOINERS else text  # never ends in an invisible character
 
 
 # A coverage row that does not mark a scope as unread: the asset is listed and described, and only a fact added to it
