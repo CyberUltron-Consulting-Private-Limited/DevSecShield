@@ -17,6 +17,7 @@ if _REPO not in sys.path:
 
 from backend.utilities.compliance.certin_attest import bom_dict_from_scan_data  # noqa: E402
 from backend.utilities.dashboard.scan_metadata import get_scan_metadata  # noqa: E402
+from backend.utilities.compliance.sbom_compliance_model import engine_model  # noqa: E402
 
 
 def _scan(scan_data, *, repo_url=None):
@@ -119,6 +120,8 @@ def test_scan_metadata_surfaces_single_compliance_property() -> None:
             },
         },
         "results": [{"dependency": "urllib3==2.0.0"}],
+        # stored under today's compliance rules: surfaced as stored (a stale one is recomputed, Rule P)
+        "sbom_compliance_model": engine_model(),
     }
     meta = get_scan_metadata("sbom_sca", _scan(data))
     bom = meta.get("sbom_json")
