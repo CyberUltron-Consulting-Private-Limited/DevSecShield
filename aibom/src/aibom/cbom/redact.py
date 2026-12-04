@@ -8,10 +8,13 @@ returned, stored in the task backend, copied to Mongo or printed in a PDF:
 * PEM blocks (also partial ones) and long base64 runs;
 * well-known token formats (AWS keys, GitHub/Slack/Google tokens, JWTs, private-key headers);
 * high-entropy strings of 20+ characters;
-* every string/bytes literal of 6+ characters on a line that names a key/secret/password/token/IV/nonce/salt or
-  builds a cipher/key object - unless the literal is an algorithm or transformation name
-  ("AES/GCM/NoPadding", "sha256", "des-ede3-cbc"), which the fix needs and is not secret;
-* on rows that ARE secret material (hard-coded key, static IV) every literal in the window.
+* a literal assigned to a secret-named variable, keyword or dict key, or passed to a
+  cipher / key / MAC constructor, and a high-entropy literal on a line that names a
+  key, secret, token or cipher; never a dict key, a module name, an identifier, or an
+  algorithm, cipher-list or protocol name ("AES/GCM/NoPadding", "HIGH:!aNULL"), which
+  the fix needs and is not secret (staging QA round 4 q2 m-Q2-13, q4 N6);
+* on the line of a row that IS secret material (hard-coded key, static IV) every
+  literal, and those values wherever the file's windows repeat them.
 
 Bidirectional and zero-width characters are shown as visible escapes (Trojan Source). Windows are capped in
 lines and bytes; minified or generated files get no window.
@@ -46,7 +49,7 @@ _SECRETY = re.compile(
 # closing quote of "sha512" and leave b"…" unmasked).
 _LITERAL = re.compile(
     r"""(?P<prefix>(?:\b[bBrRuUfF]{1,2})?)(?P<q>["'`])"""
-    r"""(?P<body>(?:\\.|(?!(?P=q))[^\\]){1,4096}?)(?P=q)"""
+    r"""(?P<body>(?:\\.|(?!(?P=q))[^\\]){0,4096}?)(?P=q)"""
 )
 _TOKENS = [
     re.compile(r"\b(AKIA|ASIA|AGPA|AIDA|AROA)[0-9A-Z]{16}\b"),
@@ -96,26 +99,166 @@ def _is_algorithm_literal(body: str) -> bool:
     return bool(words) and all(w in _ALGO_VOCAB for w in words)
 
 
-def redact_line(line: str, strict: bool = False) -> tuple[str, int]:
-    """Masked line and the number of masks applied. ``strict`` masks every literal of 4+ characters."""
+# A literal is masked only when it looks like a secret (staging QA round 4 q2 m-Q2-13,
+# q4 N6: every literal on a line that said "token" or "cipher" was masked, so
+# "verify_signature", "jsonwebtoken", package.json keys, test names and an nginx cipher
+# list were unreadable, including the High JWT finding's own evidence): * the value
+# assigned to a secret-named variable, keyword or dict key (``password = "..."``,
+# ``{"api_key": "..."}``); * an argument of a cipher / key / MAC constructor
+# (``AES.new(b"...")``, ``new SecretKeySpec("...")``); * a high-entropy value or a known
+# token format, wherever it is; * on the occurrence line of a hard-coded key / IV / salt
+# row, every value, and that value anywhere in the file. Never: a dict key or subscript,
+# a module name, an algorithm or cipher / protocol list, an identifier.
+_SECRET_NAME = re.compile(
+    r"(secret|passw|pwd|passphrase|token|credential|api_?key|apikey|private_?key|priv_?key|access_?key|"
+    r"signing_?key|key_?bytes|key_?data|key_?material|(^|[_.\-])key($|[_.\-]|\d)|^k$|(^|_)iv($|_)|nonce|salt|seed|"
+    r"bearer|authorization|^auth$|cookie|session_?id|hmac_?key|mac_?key)", re.I)
+_NOT_SECRET_NAME = re.compile(
+    r"(type|_id|kid|keyid|name|path|file|url|uri|len|length|size|bits|alg|algorithm|algorithms|format|header|"
+    r"field|env|var|count|expir\w*|ttl|endpoint|prefix|label|mode|_set|_list|_store)$",
+    re.I,
+)
+_ASSIGNED_TO = re.compile(
+    r"""["'`]?(?P<name>[A-Za-z_$][\w$.\-]*)["'`]?\s*\]?\s*"""
+    r"""(?::=|=>|=|:)\s*(?:b|r|f|br|rb)?$"""
+)
+_KEY_CONSTRUCTOR = re.compile(
+    r"(aes\.new|des3?\.new|arc4\.new|chacha20(_poly1305)?\.new|salsa20\.new|blowfish\.new|hmac\.new|"
+    r"createcipheriv|createdecipheriv|createcipher|createdecipher|createhmac|createsecretkey|secretkeyspec|"
+    r"ivparameterspec|gcmparameterspec|pbekeyspec|fernet|\bmodes\.\w+|\balgorithms\.\w+|newcipher|"
+    r"aes\.newcipher|\.init)\s*\((?:[^()]|\([^()]*\))*$", re.I)
+_MODULE_ARG = re.compile(
+    r"(\brequire|\bimport|\bfrom|\bimport_module|\b__import__)\s*\(?\s*$"
+)
+_CIPHER_KEYWORDS = re.compile(
+    r"^[!+\-@]?(high|medium|low|default|all|complementofdefault|complementofall|[ae]?null|export\d*|strength|"
+    r"k?e?edh|k?e?ecdh|k?rsa|k?dhe?|ecdsa|psk|srp|dss|anull|enull|tlsv1(\.[0-3])?|sslv[23]|tls1_[0-3]|"
+    r"seclevel=\d)$", re.I)
+
+
+_DECLARED = re.compile(
+    r"\b(?:func|def|class|interface|struct|type|fn|function|enum|record)\s+$"
+)
+
+
+def _is_algorithm_list(body: str) -> bool:
+    """An OpenSSL cipher string or a protocol list
+    ("ECDHE-RSA-AES128-GCM-SHA256:!aNULL", "TLSv1.2 TLSv1.3"): a configuration value,
+    never a secret."""
+    parts = [p for p in re.split(r"[:,;\s]+", body.strip()) if p]
+    if len(parts) < 2 and not (parts and _CIPHER_KEYWORDS.match(parts[0])):
+        return False
+    return all(
+        _CIPHER_KEYWORDS.match(p) or _is_algorithm_literal(p.lstrip("!+-@"))
+        for p in parts
+    )
+
+
+def _word_like(tok: str) -> bool:
+    """An identifier made of words ("test_decode_with_algorithm_none",
+    "RemovedInPyjwt3Warning", "ed25519PrivateKeyToCurve25519"), not a random string:
+    at least two words of three letters or more, no fewer than the short pieces, and
+    digits in at most half of it."""
+    if not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$.\-]*", tok):
+        return False
+    words = [w for w in _TOKEN.findall(tok) if not w.isdigit()]
+    long = sum(1 for w in words if len(w) >= 3)
+    digits = sum(ch.isdigit() for ch in tok)
+    return long >= 2 and long >= len(words) - long and digits * 2 <= len(tok)
+
+
+def _looks_secret(body: str) -> bool:
+    """A value that looks like key material: a known token, a long base64 / hex run, or
+    a high-entropy string of letters and digits (never prose, a path, a URL or an
+    identifier)."""
+    if any(rx.search(body) for rx in _TOKENS) or _PEM_BEGIN.search(body):
+        return True
+    if len(body) < 16 or re.search(r"\s", body) or "://" in body or _word_like(body):
+        return False
+    if re.search(r"\.[A-Za-z]{2,5}$", body) and not _B64_RUN.fullmatch(body):
+        return False  # a file name ("jwk_ec_pub_P-256.json")
+    if re.fullmatch(r"[0-9a-fA-F]{16,}", body) or _B64_RUN.fullmatch(body):
+        return True
+    mixed = bool(re.search(r"\d", body) and re.search(r"[A-Za-z]", body))
+    path_like = "/" in body and not _B64_RUN.search(body)
+    return mixed and _entropy(body) >= 3.5 and not path_like
+
+
+def literal_bodies(line: str, *, min_len: int = 4) -> set[str]:
+    """The values on ``line`` that are not dict keys, module names or algorithm names:
+    what a hard-coded key / IV row's own line holds, masked wherever the file repeats
+    it."""
+    out: set[str] = set()
+    for m in _LITERAL.finditer(line):
+        body = m.group("body")
+        if len(body) >= min_len and not _keep_literal(line, m):
+            out.add(body)
+    return out
+
+
+def _keep_literal(line: str, m: re.Match) -> bool:
+    """A literal that is never masked: an algorithm name or list, a dict key, a
+    subscript, a module name."""
+    body = m.group("body")
+    if _is_algorithm_literal(body) or _is_algorithm_list(body):
+        return True
+    before, after = line[:m.start()], line[m.end():]
+    # {"verify_signature": ...}
+    if re.match(r"\s*:(?!:|=)", after) and not re.search(r"\?\s*$", before):
+        return True
+    # options["verify_signature"]
+    if before.rstrip().endswith("[") and re.match(r"\s*\]", after):
+        return True
+    return bool(_MODULE_ARG.search(before))
+
+
+def _secret_by_context(line: str, m: re.Match) -> bool:
+    before = line[:m.start()].rstrip()
+    if before.endswith(("==", "!=", "<=", ">=", "===")):
+        return False
+    assigned = _ASSIGNED_TO.search(line[:m.start()])
+    if assigned:
+        name = assigned.group("name").rsplit(".", 1)[-1]
+        if _SECRET_NAME.search(name) and not _NOT_SECRET_NAME.search(name):
+            return True
+    return bool(_KEY_CONSTRUCTOR.search(line[:m.start()]))
+
+
+def redact_line(
+    line: str, strict: bool = False, secrets: frozenset[str] | set[str] = frozenset()
+) -> tuple[str, int]:
+    """Masked line and the number of masks applied. ``strict`` (the occurrence line of a
+    hard-coded key / IV row) masks every value of 4+ characters; ``secrets`` are values
+    masked wherever they appear."""
     hits = 0
 
     def lit(m: re.Match) -> str:
         nonlocal hits
         body = m.group("body")
-        limit = 4 if strict else 6
-        # an algorithm name ("sha512") is never a secret
-        if len(body) < limit or _is_algorithm_literal(body):
+        if not body:
+            return m.group(0)
+        if body in secrets:
+            hide = True
+        elif len(body) < (4 if strict else 6) or _keep_literal(line_in, m):
+            hide = False
+        elif strict or _secret_by_context(line_in, m):
+            hide = True
+        else:
+            hide = bool(_SECRETY.search(line_in)) and _looks_secret(body)
+        if not hide:
             return m.group(0)
         hits += 1
         return f"{m.group('prefix')}{m.group('q')}{_mask(len(body))}{m.group('q')}"
 
-    out = line
-    if strict or _SECRETY.search(line):
-        out = _LITERAL.sub(lit, out)
-        if strict:  # hex byte arrays / numeric key tables
-            out, k = re.subn(r"(0x[0-9a-fA-F]{2}\s*,\s*){8,}0x[0-9a-fA-F]{2}", lambda m: _mask(len(m.group(0))), out)
-            hits += k
+    line_in = line
+    out = _LITERAL.sub(lit, line)
+    if strict:  # hex byte arrays / numeric key tables
+        out, k = re.subn(
+            r"(0x[0-9a-fA-F]{2}\s*,\s*){8,}0x[0-9a-fA-F]{2}",
+            lambda m: _mask(len(m.group(0))),
+            out,
+        )
+        hits += k
     for rx in _TOKENS:
         out, k = rx.subn(lambda m: _mask(len(m.group(0))), out)
         hits += k
@@ -123,7 +266,18 @@ def redact_line(line: str, strict: bool = False) -> tuple[str, int]:
     def ent(m: re.Match) -> str:
         nonlocal hits
         tok = m.group(0)
-        if "redacted" in tok or _is_algorithm_literal(tok) or not re.search(r"\d", tok):
+        if (
+            "redacted" in tok
+            or _is_algorithm_literal(tok)
+            or not re.search(r"\d", tok)
+            or _word_like(tok)
+        ):
+            return tok
+        if re.search(r"(https?|ftp)://\S*$", out[:m.start()]):  # part of a URL
+            return tok
+        if "/" in tok and not _B64_RUN.fullmatch(tok):  # a path ("org/v1/tag2")
+            return tok
+        if _DECLARED.search(out[:m.start()]):  # a name being declared
             return tok
         if _B64_RUN.fullmatch(tok) or _entropy(tok) >= 3.6:
             hits += 1
@@ -146,8 +300,12 @@ def _clip(line: str, needle_col: int | None) -> str:
 
 
 def code_window(text: str, line_no: int, *, strict: bool = False, needle: str | None = None,
-                window: int = WINDOW) -> dict | None:
-    """Redacted window around 1-based ``line_no``: ``{snippet, snippet_start, redactions}`` or None."""
+                window: int = WINDOW,
+                secrets: frozenset[str] | set[str] = frozenset()) -> dict | None:
+    """Redacted window around 1-based ``line_no``: ``{snippet, snippet_start,
+    redactions}`` or None. ``strict``: the occurrence line is a hard-coded key / IV, so
+    every value on it is masked, and those values wherever the window repeats them;
+    ``secrets``: values masked wherever they appear (the file's hard-coded keys)."""
     lines = text.split("\n")
     if len(lines) > 1 and lines[-1] == "":
         lines.pop()  # the final newline does not start another line
@@ -161,6 +319,8 @@ def code_window(text: str, line_no: int, *, strict: bool = False, needle: str | 
         col = pos if pos >= 0 else None
     out_lines, total = [], 0
     pem = False
+    if strict:
+        secrets = set(secrets) | literal_bodies(lines[line_no - 1])
     for n in range(lo, hi + 1):
         raw = lines[n - 1]
         if _PEM_BEGIN.search(raw):
@@ -175,7 +335,11 @@ def code_window(text: str, line_no: int, *, strict: bool = False, needle: str | 
                 pem = False
                 out_lines.append(_PEM_END.search(raw).group(0))
             continue
-        masked, k = redact_line(_clip(raw, col if n == line_no else None), strict=strict)
+        masked, k = redact_line(
+            _clip(raw, col if n == line_no else None),
+            strict=strict and n == line_no,
+            secrets=secrets,
+        )
         total += k
         out_lines.append(masked)
     snippet = "\n".join(out_lines)
@@ -228,15 +392,30 @@ def attach_snippets(rows: list[dict], root: Path) -> dict[str, int]:
     stats = {"snippets": 0, "skipped_generated": 0, "skipped_material": 0, "skipped_budget": 0, "redactions": 0}
     cache: dict[str, str | None] = {}
     used = 0
-    # A file holding a hard-coded salt / IV / nonce / key: every code window of that
-    # file is strictly redacted, so the literal does not reappear in the window of
-    # the KDF or cipher row it feeds.
-    strict_files = {
-        re.sub(r":\d+$", "", str(row.get("location") or ""))
+    # A file holding a hard-coded salt / IV / nonce / key: the values on those rows' own
+    # lines are masked in every code window of that file, so the literal does not
+    # reappear in the window of the KDF or cipher row it feeds (only those values: the
+    # rest of the file stays readable, staging QA round 4 q2 m-Q2-13)
+    strict_rows = [
+        row
         for row in rows
         if set(row.get("finding_codes") or []) & _STRICT_CODES
         or str(row.get("material_kind") or "").lower() in _STRICT_KINDS
-    }
+    ]
+    file_secrets: dict[str, set[str]] = {}
+    for row in strict_rows:
+        rel = re.sub(r":\d+$", "", str(row.get("location") or ""))
+        line = row.get("line")
+        if not rel or not line:
+            continue
+        if rel not in cache:
+            path = safe_file(root, rel)
+            cache[rel] = read_text(path) if path else None
+        text = cache[rel]
+        file_lines = text.split("\n") if text else []
+        if 1 <= int(line) <= len(file_lines):
+            found = literal_bodies(file_lines[int(line) - 1])
+            file_secrets.setdefault(rel, set()).update(found)
     for row in rows:
         line = row.get("line")
         rel = str(row.get("location") or "")
@@ -263,11 +442,10 @@ def attach_snippets(rows: list[dict], root: Path) -> dict[str, int]:
             row["snippet_note"] = "Generated or minified file: no code window."
             stats["skipped_generated"] += 1
             continue
-        strict = (
-            bool(codes & _STRICT_CODES) or kind in _STRICT_KINDS or rel in strict_files
-        )
+        strict = bool(codes & _STRICT_CODES) or kind in _STRICT_KINDS
         needle = re.split(r"[\s(@-]", str(row.get("title") or ""), maxsplit=1)[0] or None
-        win = code_window(text, int(line), strict=strict, needle=needle)
+        win = code_window(text, int(line), strict=strict, needle=needle,
+                          secrets=frozenset(file_secrets.get(rel, ())))
         if not win:
             continue
         size = len(win["snippet"].encode())
@@ -286,5 +464,6 @@ def attach_snippets(rows: list[dict], root: Path) -> dict[str, int]:
     return stats
 
 
-__all__ = ["attach_snippets", "code_window", "redact_line", "is_generated", "source_encoding",
+__all__ = ["attach_snippets", "code_window", "literal_bodies", "redact_line",
+           "is_generated", "source_encoding",
            "SCAN_BUDGET"]

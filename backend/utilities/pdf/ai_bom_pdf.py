@@ -5,6 +5,7 @@ Human-readable enterprise report from AI-BOM scan results.
 
 from __future__ import annotations
 
+from backend.utilities.pdf.percent import pct_text
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Union
 
@@ -619,7 +620,7 @@ def append_aibom_regulatory_checks(story: List[Any], payload: Any, styles: Dict[
             str(int(fw.get("pass") or 0) + int(fw.get("pass_with_evidence") or 0)),
             str(fw.get("fail") or 0),
             str(fw.get("not_bom_evidenceable") or 0),
-            "n/a" if cov is None else f"{round(float(cov) * 100)}%",
+            pct_text(cov),
         ])
     story.append(styled_data_table(["Framework", "Pass", "Fail", "Needs evidence", "Coverage"], summary,
                                    styles=styles, col_widths=[3.2 * inch, 0.8 * inch, 0.8 * inch, 1.1 * inch,
@@ -669,7 +670,7 @@ def append_rbi_pillar_rollup(story: List[Any], payload: Any, styles: Dict[str, A
             continue
         cov = data.get("coverage")
         rows.append([str(name).replace("_", " ").capitalize(), str(data.get("pass", 0)), str(data.get("fail", 0)),
-                     "n/a" if cov is None else f"{round(float(cov) * 100)}%"])
+                     pct_text(cov)])
     if not rows:
         return
     story.append(Spacer(1, 0.15 * inch))

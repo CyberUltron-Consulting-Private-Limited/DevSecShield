@@ -846,13 +846,16 @@ export default function CbomResults({
               <Download className="h-4 w-4 mr-2" />
               Signature
             </Button>
+            {/* a download like its neighbours, outlined with its icon (staging QA round 4 q2 m4-6: a bare ghost link
+                read as text, not a button); still secondary to the ES256 signature */}
             <Button
-              variant="ghost"
+              variant="outline"
               className="cursor-pointer text-zinc-600 dark:text-zinc-400"
               onClick={() => void handleDownloadSignature()}
               title="Secondary: the HMAC-SHA256 record the server keeps for the BOM (JSON)"
               data-testid="cbom-download-hmac"
             >
+              <Download className="h-4 w-4 mr-2" />
               HMAC record
             </Button>
             <Button

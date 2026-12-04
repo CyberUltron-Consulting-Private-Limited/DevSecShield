@@ -76,6 +76,10 @@ def explain(finding: dict[str, Any], namespace: str = "code", *, team: dict[str,
     codes = [c for c in raw or [] if isinstance(c, str)]
     codes = [c for c in codes if c != "QUANTUM_VULNERABLE"] + [c for c in codes if c == "QUANTUM_VULNERABLE"]
     evidence = " ".join(str(finding.get(k) or "") for k in ("title", "description", "finding", "algorithm_name"))
+    ids = finding.get("advisory_ids")
+    if isinstance(ids, list) and ids:
+        # a library pin: its advisories' own ids, never CVE ids their summaries mention (staging QA round 4 q2 m4-9)
+        evidence = " ".join([str(finding.get("title") or ""), *(str(i) for i in ids)])
     title = str(finding.get("title") or finding.get("algorithm_name") or "")
     names = code_evidence(finding)
     return crypto_kb.render(namespace, codes, context=_location_context(finding), evidence=evidence, title=title,

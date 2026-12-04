@@ -38,6 +38,9 @@ def _hash(c: dict[str, Any]) -> bool:
 
 
 def _licence(c: dict[str, Any]) -> bool:
+    """A declared licence (the one definition, staging QA round 4 q2 m4-2): a ``licenses`` entry whose id, name or
+    expression is not empty and not an "unknown" placeholder (NOASSERTION, NONE, LicenseRef-not-declared, …). The BOM's
+    ``dss:licence_coverage``, NTIA-9, CERT-In T5, the page's chip, note and table and the PDF all count this."""
     for item in c.get("licenses") or []:
         if not isinstance(item, dict):
             continue
@@ -92,6 +95,11 @@ _COMPONENT_ELEMENTS: list[tuple[str, str, str, bool, Callable[[dict[str, Any]], 
 ]
 
 
+# NTIA "The Minimum Elements For a Software Bill of Materials" (July 2021), section VI: recommended data fields
+_NTIA_RECOMMENDED = frozenset({"NTIA-8", "NTIA-9"})
+NTIA_RECOMMENDED_LABEL = "Recommended (not a minimum element)"
+
+
 def minimum_elements(bom: dict[str, Any] | None) -> dict[str, Any]:
     """Rows ``{element, ntia, cert_in, present, total, status}``; status is pass / partial / missing (a "when
     known" element that is partly present is ``partial``, never a failure)."""
@@ -107,6 +115,10 @@ def minimum_elements(bom: dict[str, Any] | None) -> dict[str, Any]:
 
     for element, ntia, cert_in, _required, test in _COMPONENT_ELEMENTS:
         add(element, ntia, cert_in, sum(1 for c in comps if test(c)), total)
+        if ntia in _NTIA_RECOMMENDED:
+            # NTIA lists it as a recommended data field, not a minimum element (the framework verdicts say so too,
+            # QA round 4 q2); CERT-In Table 5 lists it among its fields, so its status stays with the counts
+            rows[-1]["ntia_recommended"] = True
     reach = _reachable(bom)
     root = str(((bom.get("metadata") or {}).get("component") or {}).get("bom-ref") or "")
     deps = [d for d in bom.get("dependencies") or [] if isinstance(d, dict)]
@@ -135,4 +147,7 @@ def minimum_elements(bom: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-__all__ = ["flat_graph", "minimum_elements"]
+declared_licence = _licence
+has_hash = _hash
+
+__all__ = ["NTIA_RECOMMENDED_LABEL", "declared_licence", "flat_graph", "has_hash", "minimum_elements"]

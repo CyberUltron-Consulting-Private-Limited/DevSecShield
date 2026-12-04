@@ -14,7 +14,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from backend.utilities.compliance.sbom_identity import parse_pkg
-from backend.utilities.compliance.sbom_minimum_elements import flat_graph
+from backend.utilities.compliance.sbom_minimum_elements import declared_licence, flat_graph, has_hash
 from backend.utilities.compliance import sbom_advisory, sbom_registry
 from backend.utilities.compliance.spdx_license import licence_choice, sanitize_licenses
 
@@ -67,8 +67,26 @@ _SYFT_LOC = re.compile(r"^syft:location:\d+:path$")
 
 
 def _canonical_purl(purl: str) -> str:
+    """The package's identity: the purl without its qualifiers (``?arch=…``) and subpath (``#…``), for matching."""
     raw = (purl or "").strip()
-    return raw.split("?", 1)[0] if raw else ""
+    return raw.split("#", 1)[0].split("?", 1)[0] if raw else ""
+
+
+# qualifiers a tool adds for its own bookkeeping, not part of the package's identity (Syft's ``package-id``)
+_TOOL_QUALIFIERS = frozenset({"package-id"})
+
+
+def _served_purl(raw: str, canonical: str) -> str:
+    """The purl the served SBOM carries: the inventory's own, qualifiers (arch, distro, upstream, …) and subpath kept
+    (staging QA round 4 q2 B3), when it names the same package as ``canonical``; else ``canonical``. A tool's own
+    bookkeeping qualifier (Syft's ``package-id``) is not kept."""
+    raw = (raw or "").strip()
+    if not raw or not canonical or _canonical_purl(raw) != canonical:
+        return canonical
+    rest, hash_, subpath = raw.partition("#")
+    _, _, query = rest.partition("?")
+    kept = [q for q in query.split("&") if q and q.split("=", 1)[0].lower() not in _TOOL_QUALIFIERS]
+    return canonical + (f"?{'&'.join(kept)}" if kept else "") + (f"#{subpath}" if hash_ and subpath else "")
 
 
 def _identity_key(comp: dict[str, Any]) -> str:
@@ -328,6 +346,22 @@ def _hashes(comp: dict[str, Any], row: dict[str, Any] | None) -> list[dict[str, 
     return None
 
 
+_DICT_REPR_NAME = re.compile(r"""^\{\s*['"]name['"]\s*:\s*['"](?P<name>[^'"]*)['"]""")
+
+
+def _party_name(value: Any) -> str:
+    """The name of a CycloneDX organizational entity (``supplier`` / ``manufacturer`` are objects, ``publisher`` a
+    string). A string that is a Python dict's repr ("{'name': 'debian'}", what the worker stored for an uploaded
+    SBOM's supplier object before QA round 4 q2 B2) gives its name, never the repr."""
+    if isinstance(value, dict):
+        return str(value.get("name") or "").strip()
+    text = str(value or "").strip() if isinstance(value, str) else ""
+    if text.startswith("{"):
+        m = _DICT_REPR_NAME.match(text)
+        return m.group("name").strip() if m else ""
+    return text
+
+
 def _supplier(comp: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any] | None:
     """Who supplies the component (NTIA "supplier name"): its publisher, the owner of a GitHub Action, an npm scope or
     a Maven group. A registry (PyPI, npm, GitHub) distributes packages, it does not supply them: a package whose
@@ -341,17 +375,15 @@ def _supplier(comp: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any
         name = str(existing["name"]).strip()
         if name.lower() not in {"actions", "github"} and name.lower() not in _REGISTRY_NAMES:
             return copy.deepcopy(existing)
-    if isinstance(existing, str) and existing.strip() and existing.strip().lower() not in _REGISTRY_NAMES:
-        return {"name": existing.strip()}
-    pub = str(comp.get("publisher") or "").strip()
+    if isinstance(existing, str) and _party_name(existing) and _party_name(existing).lower() not in _REGISTRY_NAMES:
+        return {"name": _party_name(existing)}
+    pub = _party_name(comp.get("publisher"))
     if pub:
         return {"name": pub}
     if isinstance(row, dict):
-        s = row.get("supplier")
-        if isinstance(s, str) and s.strip():
-            return {"name": s.strip()}
-        if isinstance(s, dict) and s.get("name"):
-            return copy.deepcopy(s)
+        s = _party_name(row.get("supplier"))
+        if s and s.lower() not in _REGISTRY_NAMES:
+            return {"name": s}
     if not purl.startswith("pkg:"):
         return None
     body = purl[4:].split("@", 1)[0].split("?", 1)[0]
@@ -443,7 +475,9 @@ def _clean_component(
         out["version"] = str(comp["version"])
     purl = ident.purl or _canonical_purl(str(comp.get("purl") or ""))
     if purl:
-        out["purl"] = purl
+        # the purl keeps the inventory's qualifiers; the bom-ref stays the package identity, so the dependency graph,
+        # the de-duplication and every advisory / VEX link keep matching (B3)
+        out["purl"] = _served_purl(str(comp.get("purl") or ""), purl)
         out["bom-ref"] = purl
     elif comp.get("bom-ref"):
         out["bom-ref"] = str(comp["bom-ref"]).split("?", 1)[0]
@@ -901,6 +935,42 @@ def _matched_by_grype(meta: dict[str, Any]) -> bool:
     return any(isinstance(t, dict) and str(t.get("name") or "").lower() == "grype" for t in items or [])
 
 
+_GO_NOTE = re.compile(r"Go standard library advisories \(.*?\) are not matched: Grype reads module dependencies "
+                      r"only\.?\s*")
+_NO_LICENCE_SENTENCE = re.compile(r"\d+ of \d+ components have no licence and \d+ no hash")
+
+
+def _restamp_coverage(meta: dict[str, Any], components: list[dict[str, Any]]) -> None:
+    """The coverage the worker stamped, counted again on the served components (staging QA round 4 q2 m4-2: the BOM
+    said 260/992 licences while the file it serves carries 261): ``dss:licence_coverage``, ``dss:hash_coverage`` and
+    the note's "n of N components have no licence" read the served file, with the one "declared licence" definition
+    (``sbom_minimum_elements.declared_licence``). The Go standard library caveat stays only when the SBOM has Go
+    modules (m4-10). In place."""
+    total = len(components)
+    licensed = sum(1 for c in components if declared_licence(c))
+    hashed = sum(1 for c in components if has_hash(c))
+    has_go = any(str(c.get("purl") or "").lower().startswith("pkg:golang/") for c in components)
+    kept: list[dict[str, Any]] = []
+    for prop in meta.get("properties") or []:
+        name = str(prop.get("name") or "")
+        if name == "dss:licence_coverage":
+            prop = {"name": name, "value": f"{licensed}/{total}"}
+        elif name == "dss:hash_coverage":
+            prop = {"name": name, "value": f"{hashed}/{total}"}
+        elif name == "dss:coverage_note":
+            text = str(prop.get("value") or "")
+            if not has_go:
+                text = _GO_NOTE.sub("", text)
+            text = _NO_LICENCE_SENTENCE.sub(
+                f"{total - licensed} of {total} components have no licence and {total - hashed} no hash", text)
+            text = text.strip().lstrip(".").strip()
+            if not text:
+                continue
+            prop = {"name": name, "value": text}
+        kept.append(prop)
+    meta["properties"] = kept
+
+
 def sanitize_industry_sbom(
     bom: dict[str, Any] | None,
     *,
@@ -962,6 +1032,7 @@ def sanitize_industry_sbom(
         else:
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 list(pool.map(_apply_registry, need))
+    _restamp_coverage(meta, components)
     key_to_ref = {_identity_key(c): str(c.get("bom-ref") or "") for c in components}
     ref_map = {old: key_to_ref.get(_identity_key(c)) or str(c.get("bom-ref") or "")
                for old, c in renamed if old}
