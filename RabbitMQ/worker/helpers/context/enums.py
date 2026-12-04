@@ -309,6 +309,8 @@ class AIComponentType(str, Enum):
     DATASET = "dataset"
     PROMPT_ASSET = "prompt_asset"
     EMBEDDING_MODEL = "embedding_model"
+    # a hardcoded API key / token found by the secret scanner (QA stg3 Q3-08)
+    SECRET_CREDENTIAL = "secret_credential"
 
 class AIRiskCategory(str, Enum):
     UNTRUSTED_MODEL_DESERIALIZATION = "untrusted_model_deserialization"

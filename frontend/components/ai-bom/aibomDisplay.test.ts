@@ -57,16 +57,18 @@ assert.equal(isHealthcareBom(PLAIN_BOM), false);
 assert.equal(isHealthcareBom(undefined), false);
 
 // N5: every licence gets a short, readable axis label; the full id stays available for the tooltip
-assert.equal(licenceLabel("LicenseRef-proprietary"), "proprietary");
+// QA stg3 Q3-08: the words the PDF uses
+assert.equal(licenceLabel("LicenseRef-proprietary"), "Proprietary");
 assert.equal(licenceLabel("LicenseRef-llama-community"), "llama community");
 assert.equal(licenceLabel("Apache-2.0"), "Apache-2.0");
-assert.equal(licenceLabel("NOASSERTION"), "unknown (not resolved)");
+assert.equal(licenceLabel("NOASSERTION"), "Not asserted");
+assert.equal(licenceLabel("LicenseRef-not-declared"), "No licence declared");
 const long = licenceLabel("LicenseRef-Mistral-AI-Non-Production-License");
 assert.ok(long.length <= 24, long);
 assert.ok(long.endsWith("…"), long);
 // the findings table's badge uses a shorter label (its title keeps the full id)
 assert.ok(licenceLabel("LicenseRef-Mistral-AI-Non-Production-License", 16).length <= 16);
-assert.equal(licenceLabel("NOASSERTION", 16), "unknown");
+assert.equal(licenceLabel("NOASSERTION", 16), "Not asserted");
 
 // Q2-06: an API model typed external_provider is still counted as a model (component_kind)
 const names = inventoryModelNames([

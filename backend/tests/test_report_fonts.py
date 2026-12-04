@@ -40,7 +40,7 @@ from backend.utilities.pdf.report_options import (  # noqa: E402
     parse_report_options,
 )
 
-SCRIPTS = "can only use Latin, Greek, Cyrillic or Devanagari characters"
+SCRIPTS = "can only use Latin, Greek, Cyrillic, Indian-script, Chinese or Japanese characters"
 _REPO = _TESTS.parents[1]
 # A child interpreter imports ``backend`` from the repository root, whatever PYTHONPATH the run has (CI's is empty).
 _CHILD_ENV = {**os.environ, "PYTHONPATH": str(_REPO)}
@@ -79,8 +79,9 @@ def test_these_scripts_are_accepted(text):
 
 
 @pytest.mark.parametrize("text, message", [
-    ("東京銀行", SCRIPTS),  # CJK: no font for it
     ("بنك", SCRIPTS),
+    ("\u0984", SCRIPTS),  # an unassigned code point in the Bengali block: no glyph
+    ("한국은행", SCRIPTS),  # Hangul: Noto Sans SC has none
     ("Acme 🏦", SCRIPTS),
     ("Ϣ", SCRIPTS),  # a Coptic letter in the Greek block: no glyph
     ("a​b", "must be one line of plain text"),  # zero-width space is still refused
@@ -158,7 +159,8 @@ def test_script_runs_change_font_only_where_the_letters_change_script():
 def test_windows_1252_text_keeps_helvetica(tmp_path):
     assert not RF.needs_unicode_font("Société Générale – Zürich €")
     assert RF.needs_unicode_font(HINDI) and RF.needs_unicode_font("Łódź")
-    assert not RF.needs_unicode_font("東京")  # refused before it gets here; never drawn with a font that lacks it
+    assert RF.needs_unicode_font("東京")  # Noto Sans SC draws it (QA stg3 Q3-11)
+    assert not RF.needs_unicode_font("한국")  # refused before it gets here; never drawn with a font that lacks it
     raw = scan_pdf(tmp_path, "latin", prepared_for="Société Générale – Zürich", title="Q4 “final” review €")
     assert b"Noto" not in raw  # no TrueType font: the Windows-1252 cover is drawn as it always was
 
@@ -635,3 +637,30 @@ def test_registration_is_idempotent_and_installs_the_per_font_shaper_once():
         RF._ready = True
     assert paragraph_module.shapeFragWord is shaper and getattr(shaper, "_zs_by_font", False)
     assert is_cp1252("Zürich €") and not is_cp1252("Łódź")
+
+
+# ----------------------------------------------------------------------------- QA stg3 Q3-11
+#: one title per script the report fonts print: the nine Indian scripts and Chinese / Japanese
+EVERY_SCRIPT = {
+    "devanagari": "भारतीय बैंक", "bengali": "বাংলা ব্যাংক", "gurmukhi": "ਪੰਜਾਬ ਬੈਂਕ", "gujarati": "ગુજરાત બેંક",
+    "oriya": "ଓଡ଼ିଶା ବ୍ୟାଙ୍କ", "tamil": "தமிழ் வங்கி", "telugu": "తెలుగు బ్యాంకు", "kannada": "ಕನ್ನಡ ಬ್ಯಾಂಕ್",
+    "malayalam": "മലയാളം ബാങ്ക്", "cjk": "東京みずほ銀行",
+}
+
+
+@pytest.mark.parametrize("script", sorted(EVERY_SCRIPT))
+def test_every_script_the_pdf_prints_is_accepted(script):
+    text = EVERY_SCRIPT[script]
+    options = parse_report_options({"prepared_for": text, "title": text}, "scan", scan_type="ai_bom")
+    assert options.title == text
+    assert {s for s, _chunk in RF.script_runs(text) if s != RF.LATIN} == {script}
+
+
+@needs_poppler
+@pytest.mark.parametrize("script", sorted(EVERY_SCRIPT))
+def test_every_script_prints_on_the_cover(tmp_path, script):
+    text = EVERY_SCRIPT[script]
+    raw = scan_pdf(tmp_path, script, title=f"{text} AI BOM", prepared_for=f"Acme {text}")
+    out = pdftotext(raw, tmp_path)
+    assert f"{text} AI BOM" in out and f"Prepared for Acme {text}" in out, out[:400]
+    assert "�" not in out

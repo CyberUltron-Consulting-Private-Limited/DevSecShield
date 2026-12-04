@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 from aibom.emit._disclaimer import ADVISORY_DISCLAIMER, CBOM_DISCLAIMER
 from aibom.model.component import (
@@ -282,6 +282,64 @@ def models(r: ScanResult) -> list[ModelComponent]:
         for c in r.components
         if isinstance(c, ModelComponent) and not is_model_mention(c)
     ]
+
+
+def model_components(r: ScanResult) -> list[Any]:
+    """Every model component the BOM lists as ``machine-learning-model``: the models the
+    application uses and every weight file (QA stg3 Q3-05: the licence, model-card and
+    integrity checks read the one model in use while the BOM listed four unlicensed,
+    uncarded weight files). The checks' counts then match the BOM's "Models"."""
+    files = [c for c in r.components if getattr(c, "kind", None) == "model_file"]
+    return [*models(r), *files]
+
+
+_PARENTS: dict[tuple[int, int, int], dict[str, list[ModelComponent]]] = {}
+
+
+def _parent_models(r: ScanResult, comp: Any) -> list[ModelComponent]:
+    """The models in use that depend on a weight file (an edge from the model). One
+    index per result (the checks ask for every weight file: a scan per call was
+    quadratic on a large imported BOM; review 6184914027 of #549, M3)."""
+    key = (id(r), len(r.components), len(r.edges))
+    index = _PARENTS.get(key)
+    if index is None:
+        by_ref = {m.bom_ref: m for m in models(r)}
+        index = {}
+        for e in r.edges:
+            m = by_ref.get(e.src)
+            if m is not None and m not in index.setdefault(e.dst, []):
+                index[e.dst].append(m)
+        _PARENTS.clear()  # one result at a time: never grows
+        _PARENTS[key] = index
+    return list(index.get(getattr(comp, "bom_ref", None) or "", []))
+
+
+def model_licensed(r: ScanResult, comp: Any) -> bool:
+    """A model declares a licence; a weight file declares one or takes the licence of
+    the licensed model it belongs to."""
+    if has_license(comp):
+        return True
+    if getattr(comp, "kind", None) == "model_file":
+        return any(has_license(m) for m in _parent_models(r, comp))
+    return False
+
+
+def _card_described(m: Any) -> bool:
+    card = getattr(m, "model_card", None)
+    return bool(card and (card.model_architecture or card.task))
+
+
+def model_carded(r: ScanResult, comp: Any) -> bool:
+    """A model's card gives a technical description (architecture or task); a weight
+    file is described by the card of the model it belongs to."""
+    if getattr(comp, "kind", None) == "model_file":
+        return any(_card_described(m) for m in _parent_models(r, comp))
+    return _card_described(comp)
+
+
+def model_hashed(comp: Any) -> bool:
+    """A model component carries an integrity hash (a weight file always does)."""
+    return bool(getattr(comp, "hashes", None))
 
 
 UNIDENTIFIED_NOTE = (

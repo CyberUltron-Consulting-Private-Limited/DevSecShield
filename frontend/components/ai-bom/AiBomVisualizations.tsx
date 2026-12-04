@@ -79,11 +79,15 @@ import { pickBomGraph } from "@/components/bom/layout";
 import type { BomGraph } from "@/components/bom/types";
 import {
   applicabilityNote,
+  assetTypeLabel,
   bandChip,
   bandChipGrey,
   bindingCompliance,
+  componentNames,
   governanceSubtitle,
   headlineScoreText,
+  licenceLabel,
+  providerLabel,
   type AiBomApplicability,
 } from "@/components/ai-bom/aibomDisplay";
 
@@ -238,14 +242,15 @@ export function DependencyGraph({
 // ════════════════════════════════════════════════════════════════════════════
 // 3. Risk heatmap by component — the LOCKED 0-100 scale + band.
 // ════════════════════════════════════════════════════════════════════════════
-export function RiskHeatmap({ scores }: { scores?: Scores }) {
+export function RiskHeatmap({ scores, names }: { scores?: Scores; names?: Record<string, string> }) {
   const data = useMemo(() => {
     const byc = scores?.by_component ?? {};
+    // each component by its name, never its bom-ref (QA stg3 Q3-08)
     return Object.entries(byc)
-      .map(([id, v]) => ({ name: id, value: Number(v) }))
+      .map(([id, v]) => ({ name: names?.[id] ?? id, value: Number(v) }))
       .sort((a, b) => b.value - a.value)
       .slice(0, 12);
-  }, [scores]);
+  }, [scores, names]);
   if (data.length === 0) return null;
   const max = Math.max(1, ...data.map((d) => d.value));
   const tone = (v: number) =>
@@ -298,15 +303,18 @@ export function RiskHeatmap({ scores }: { scores?: Scores }) {
 function humanizeRisk(raw: unknown): string {
   const s = String(raw ?? "").trim();
   if (!s) return "Ungoverned / third-party AI surface";
-  return s.replace(/_/g, " ");
+  if (s === "model_theft_exposure") return "Model access exposure (leaked credential)";
+  const words = s.replace(/_/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 function transparencyLines(f: Json): string[] {
   const lines: string[] = [];
   const compliance = f.compliance_controls;
   if (compliance && typeof compliance === "object" && !Array.isArray(compliance)) {
+    // the control's name only, never its stored key ("ISO42001_3: ISO 42001 - …"; QA stg3 Q3-08)
     for (const [k, v] of Object.entries(compliance as Record<string, unknown>)) {
-      if (k && v != null && String(v).trim()) lines.push(`${k}: ${String(v)}`);
+      if (k && v != null && String(v).trim()) lines.push(String(v));
     }
   }
   const owasp = f.owasp_top_10_llm;
@@ -317,7 +325,7 @@ function transparencyLines(f: Json): string[] {
     }
   }
   const license = String(f.license_type ?? "").trim();
-  if (license) lines.push(`License: ${license}`);
+  if (license) lines.push(`License: ${licenceLabel(license, 48)}`);
   return lines;
 }
 
@@ -358,8 +366,8 @@ export function ShadowAI({
             {shadow.map((f, i) => {
               const key = String(f.id ?? i);
               const name = String(f.asset_name ?? f.title ?? "—");
-              const typeLine = `${String(f.asset_type ?? "")}${
-                f.provider ? ` · ${f.provider}` : ""
+              const typeLine = `${assetTypeLabel(f.asset_type)}${
+                f.provider ? ` · ${providerLabel(f.provider)}` : ""
               }`;
               const location = String(f.location ?? "").trim();
               const description = String(f.description ?? "").trim() || "—";
@@ -735,7 +743,7 @@ export function AiBomVisualizations({
         />
         <MultiSiteDrift aiBomJson={aiBomJson} />
         <ModelCardPanel aiBomJson={aiBomJson} findings={findings} />
-        <RiskHeatmap scores={scores} />
+        <RiskHeatmap scores={scores} names={componentNames(findings)} />
         <ShadowAI findings={findings} onOpenFinding={onOpenFinding} />
       </div>
     </section>
