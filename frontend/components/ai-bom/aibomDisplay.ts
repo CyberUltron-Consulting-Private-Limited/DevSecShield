@@ -229,6 +229,8 @@ export function licenceFill(id: string): string {
 const ASSET_TYPE_LABELS: Record<string, string> = {
   external_provider: "External provider",
   local_model_file: "Local model file",
+  // a model its author documented with a model card (QA stg4 q3 N4)
+  local_model: "Local model (model card)",
   local_model_server: "Local model server",
   self_hosted_model_server: "Self-hosted model server",
   self_hosted_model: "Self-hosted model",
@@ -249,12 +251,36 @@ export function assetTypeLabel(type: unknown): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** AI BOM risk categories in a reader's words (the PDF's report_branding.enum_label; QA stg4 q3 N5: the finding dialog
+ * printed "model theft exposure"). */
+const RISK_CATEGORY_LABELS: Record<string, string> = {
+  model_theft_exposure: "Model access exposure (leaked credential)",
+};
+export function riskCategoryLabel(raw: unknown): string {
+  const key = String(raw ?? "").trim();
+  if (!key) return "—";
+  const known = RISK_CATEGORY_LABELS[key.toLowerCase()];
+  if (known) return known;
+  const words = key.replace(/[_-]+/g, " ").trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** A Shadow AI row: an ungoverned or third-party AI surface (no model-card lineage, or an external provider). A model
+ * its author documented with a model card in the repository (``local_model``) is governed, never shadow AI (QA stg4 q3
+ * N4: a carded model was listed as "Local model file" under Shadow AI). */
+export function isShadowAi(f: Json): boolean {
+  const type = String(f?.asset_type ?? f?.component_type ?? "");
+  if (type === "local_model") return false;
+  return String(f?.risk_category ?? "").includes("missing_model_card_lineage") || type === "external_provider";
+}
+
 /** Provider ids in a reader's words (the PDF's backend aibom_provider.provider_label). */
 const PROVIDER_LABELS: Record<string, string> = {
   openai: "OpenAI", anthropic: "Anthropic", bedrock: "Amazon Bedrock", vertex: "Google Vertex AI", cohere: "Cohere",
   mistral: "Mistral AI", huggingface: "Hugging Face", azure: "Azure OpenAI", ollama: "Ollama (self-hosted)",
   google: "Google", groq: "Groq", together: "Together AI", openrouter: "OpenRouter", deepseek: "DeepSeek", xai: "xAI",
   alibaba: "Alibaba Cloud", pypi: "PyPI", credential: "Not applicable (credential)", local: "Local (in the repository)",
+  aws: "AWS",
 };
 export function providerLabel(provider: unknown): string {
   const key = String(provider ?? "").trim();

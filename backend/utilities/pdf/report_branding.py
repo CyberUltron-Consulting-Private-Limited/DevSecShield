@@ -534,6 +534,7 @@ _ENUM_LABELS = {
     "drbg": "Random bit generator (DRBG)", "block-cipher": "Block cipher", "stream-cipher": "Stream cipher",
     "ml_framework": "ML framework", "llm": "LLM", "external_provider": "External provider",
     "local_model_file": "Local model file", "huggingface_model": "Hugging Face model",
+    "local_model": "Local model (model card)",
     "secret_credential": "Secret / credential", "model_theft_exposure": "Model access exposure (leaked credential)",
 }
 _ACRONYMS = {"ml", "ai", "llm", "api", "sdk", "kdf", "mac", "aead", "rsa", "tls", "ssh", "pqc", "jwt", "mcp", "rag",
@@ -715,6 +716,27 @@ def relative_scan_path(path: Any) -> str:
         stripped = raw[m.end() :]
         return stripped or raw
     return raw
+
+
+def path_cell_markup(path: str, *, font: str = "Courier", size: float = 7.5, width: float = 2.25 * inch - 16) -> str:
+    """A file path as Paragraph markup that wraps at its ``/`` separators, never inside a name (QA stg4 q3 Q3-14:
+    ``third_party/other-vendor-model/p`` + ``ytorch_model.bin``). Segments are packed greedily into lines of at most
+    ``width`` points; a single name longer than a line is left to the Paragraph."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    text = str(path or "")
+    parts = [p + "/" for p in text.split("/")[:-1]] + [text.split("/")[-1]]
+    lines: list[str] = []
+    line = ""
+    for part in parts:
+        if line and stringWidth(line + part, font, size) > width:
+            lines.append(line)
+            line = part
+        else:
+            line += part
+    if line:
+        lines.append(line)
+    return "<br/>".join(escape_html(x) for x in lines)
 
 
 def finding_location(row: Any) -> str:

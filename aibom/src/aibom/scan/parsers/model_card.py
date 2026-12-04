@@ -152,13 +152,58 @@ def _application(raw: Any) -> MetadataComponent | None:
     )
 
 
-def parse_model_card(path: Path) -> ParsedModelCard | None:
-    """Parse a model card. Returns None if absent or missing a model name."""
+#: Hugging Face model-card metadata keys (the Hub's ``README.md`` front matter): a
+#: README whose front matter has one of them is a model card
+HF_CARD_KEYS = frozenset(
+    {
+        "library_name",
+        "pipeline_tag",
+        "base_model",
+        "model-index",
+        "model_name",
+        "license",
+        "license_name",
+        "name",
+    }
+)
+
+
+def card_name(fm: dict[str, Any], body: str) -> str | None:
+    """The model's name a card states: ``name:``, the Hub's ``model_name:`` or
+    ``model-index[0].name``, else the card's first ``# heading``."""
+    name = _opt_str(fm.get("name")) or _opt_str(fm.get("model_name"))
+    if name:
+        return name
+    index = fm.get("model-index")
+    if isinstance(index, list) and index and isinstance(index[0], dict):
+        name = _opt_str(index[0].get("name"))
+        if name:
+            return name
+    for line in body.splitlines():
+        if line.startswith("# "):
+            return _opt_str(line[2:].strip().strip("#").strip())
+        if line.strip():
+            break  # a heading counts only as the card's first line
+    return None
+
+
+def parse_model_card(
+    path: Path, fallback_name: str | None = None
+) -> ParsedModelCard | None:
+    """Parse a model card. Returns None if absent or not a card.
+
+    A card names its model with ``name:`` (or the Hub's ``model_name:`` /
+    ``model-index`` or its first heading). A Hugging Face card often has none of
+    them (``license: apache-2.0`` only): its model is named ``fallback_name``,
+    the folder (or repository) the card describes (QA staging round 4, q3 N3). A
+    file with no front matter at all states nothing and is not a card."""
     text = read_text(path)  # None: absent, a link or not a regular file
     if text is None:
         return None
-    fm, _body = split_frontmatter(text)
-    name = _opt_str(fm.get("name"))
+    fm, body = split_frontmatter(text)
+    name = card_name(fm, body) if fm else None
+    if not name and fm:
+        name = _opt_str(fallback_name)
     if not name:
         return None
 
@@ -202,4 +247,4 @@ def parse_model_card(path: Path) -> ParsedModelCard | None:
     )
 
 
-__all__ = ["ParsedModelCard", "parse_model_card"]
+__all__ = ["HF_CARD_KEYS", "ParsedModelCard", "card_name", "parse_model_card"]

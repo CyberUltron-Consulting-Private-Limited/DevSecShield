@@ -110,6 +110,7 @@ import {
   licenceFill,
   assetTypeLabel,
   providerLabel,
+  riskCategoryLabel,
   mttrText,
   unnamedModelHint,
   type AiBomApplicability,
@@ -573,7 +574,7 @@ export default function AiBomResults({
     ];
     return Object.entries(dashboard.risk_category_distribution)
       .map(([name, count], i) => ({
-        name: name.replace(/_/g, " "),
+        name: riskCategoryLabel(name),
         count,
         fill: COLORS[i % COLORS.length],
       }))
@@ -1155,13 +1156,15 @@ export default function AiBomResults({
                     {riskCategoryData.length === 0 ? (
                       <div className="flex items-center justify-center min-h-[280px] text-zinc-500 dark:text-zinc-400 text-sm">No risk category data available</div>
                     ) : (
-                      <ChartContainer config={barConfig} className="mx-auto aspect-auto h-[280px] w-full max-h-[280px]">
-                        <BarChart data={riskCategoryData} margin={{ top: 8, right: 8, bottom: 8, left: 0 }}>
-                          <CartesianGrid vertical={false} className="stroke-zinc-200 dark:stroke-zinc-800" />
-                          <XAxis dataKey="name" tickLine={false} axisLine={false} tickMargin={8} className="text-xs" />
-                          <YAxis tickLine={false} axisLine={false} className="text-xs" />
-                          <ChartTooltip content={<ChartTooltipContent />} />
-                          <Bar dataKey="count" radius={[4, 4, 0, 0]}>
+                      // horizontal bars with every category named, as the licence chart (QA stg4 q3 Q3-14: the vertical
+                      // chart dropped its middle label at 1366)
+                      <ChartContainer config={barConfig} className="mx-auto aspect-auto h-[280px] w-full max-h-[280px]" data-testid="aibom-risk-category-chart">
+                        <BarChart data={riskCategoryData} layout="vertical" margin={{ top: 0, right: 8, bottom: 0, left: 0 }}>
+                          <CartesianGrid horizontal={false} className="stroke-zinc-200 dark:stroke-zinc-800" />
+                          <XAxis type="number" tickLine={false} axisLine={false} allowDecimals={false} className="text-xs" />
+                          <YAxis dataKey="name" type="category" width={150} interval={0} tickLine={false} axisLine={false} className="text-xs" />
+                          <ChartTooltip content={<ChartTooltipContent labelFormatter={(v) => String(v)} />} />
+                          <Bar dataKey="count" radius={[0, 4, 4, 0]}>
                             {riskCategoryData.map((entry, index) => (
                               <Cell key={`cell-${index}`} fill={entry.fill} />
                             ))}
@@ -1578,7 +1581,9 @@ export default function AiBomResults({
                               <TableCell className="text-sm text-zinc-600 dark:text-zinc-400 whitespace-normal max-w-[110px]">
                                 {assetTypeLabel(finding.asset_type)}
                               </TableCell>
-                              <TableCell className="text-sm text-zinc-600 dark:text-zinc-400">
+                              {/* provider wraps, so the Status column fits a 1366 px page (QA stg4 q3 Q3-14: "Not
+                                  applicable (credential)" on one line pushed Status past the edge) */}
+                              <TableCell className="text-sm text-zinc-600 dark:text-zinc-400 whitespace-normal max-w-[110px]">
                                 {providerLabel(finding.provider)}
                               </TableCell>
                               <TableCell>
@@ -1592,13 +1597,13 @@ export default function AiBomResults({
                                 )}
                               </TableCell>
                               <TableCell className="text-sm text-zinc-600 dark:text-zinc-400 whitespace-normal max-w-[120px]">
-                                {finding.risk_category?.replace(/_/g, " ") ?? "—"}
+                                {riskCategoryLabel(finding.risk_category)}
                               </TableCell>
                               <TableCell className="hidden 2xl:table-cell text-sm text-zinc-600 dark:text-zinc-400 max-w-[140px] truncate" title={finding.location ?? ""}>
                                 {finding.location ?? "—"}
                               </TableCell>
                               <TableCell>
-                                <span className={`inline-flex items-center justify-center px-2.5 py-1 rounded-md text-xs font-medium capitalize ${getFindingStatusBadgeClass(finding.status ?? "not_started")}`}>
+                                <span className={`inline-flex items-center justify-center whitespace-nowrap px-2.5 py-1 rounded-md text-xs font-medium capitalize ${getFindingStatusBadgeClass(finding.status ?? "not_started")}`}>
                                   {statusLabel}
                                 </span>
                               </TableCell>
@@ -1696,11 +1701,11 @@ export default function AiBomResults({
                     <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
                       <div>
                         <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">Asset Type</div>
-                        <p className="text-sm text-zinc-700 dark:text-zinc-300">{selectedFinding.asset_type?.replace(/_/g, " ") ?? "—"}</p>
+                        <p className="text-sm text-zinc-700 dark:text-zinc-300">{assetTypeLabel(selectedFinding.asset_type)}</p>
                       </div>
                       <div>
                         <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">Provider</div>
-                        <p className="text-sm text-zinc-700 dark:text-zinc-300">{selectedFinding.provider ?? "—"}</p>
+                        <p className="text-sm text-zinc-700 dark:text-zinc-300">{providerLabel(selectedFinding.provider)}</p>
                       </div>
                       <div>
                         <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">Framework</div>
@@ -1713,12 +1718,12 @@ export default function AiBomResults({
                       <div>
                         <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">License</div>
                         {selectedFinding.license_type ? (
-                          <Badge variant="outline" className="border-zinc-300 text-zinc-600 dark:border-zinc-500/50 dark:text-zinc-400">{selectedFinding.license_type}</Badge>
+                          <Badge variant="outline" title={selectedFinding.license_type} className="border-zinc-300 text-zinc-600 dark:border-zinc-500/50 dark:text-zinc-400">{licenceLabel(selectedFinding.license_type, 48)}</Badge>
                         ) : <span className="text-sm text-zinc-600 dark:text-zinc-400">—</span>}
                       </div>
                       <div>
                         <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">Risk Category</div>
-                        <p className="text-sm text-zinc-700 dark:text-zinc-300">{selectedFinding.risk_category?.replace(/_/g, " ") ?? "—"}</p>
+                        <p className="text-sm text-zinc-700 dark:text-zinc-300">{riskCategoryLabel(selectedFinding.risk_category)}</p>
                       </div>
                       <div>
                         <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">Impact</div>

@@ -221,12 +221,16 @@ export function riskScopeText(item: MaybePosture): string | null {
   return `latest scan of ${n} ${n === 1 ? "target" : "targets"}`;
 }
 
+const SCOPE_NAMES_SHOWN = 12;
+
 /** The scans a team tile counted, by title, for its tooltip: "payments-api.zip, web-shop.zip, and 3 more". */
 export function riskScopeNames(item: MaybePosture): string | null {
   const scope = item?.risk_posture_scope;
-  const names = (scope?.names ?? []).filter((n) => typeof n === "string" && n.trim());
-  if (!names.length || riskScopeText(item) === null) return null;
-  const more = (isNum(scope?.targets) ? scope.targets : names.length) - names.length;
+  const all = (scope?.names ?? []).filter((n) => typeof n === "string" && n.trim());
+  if (!all.length || riskScopeText(item) === null) return null;
+  // the API lists one name per scan id; the tooltip prints the first SCOPE_NAMES_SHOWN
+  const names = all.slice(0, SCOPE_NAMES_SHOWN);
+  const more = (isNum(scope?.targets) ? scope.targets : all.length) - names.length;
   return `Counted: ${names.join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
 }
 
