@@ -96,9 +96,10 @@ def test_hash_licence_and_supplier_are_counted_from_the_document():
     report = run_sbom_compliance(ROWS, sbom_json=BOM)
     hashes = _req(report, "ntia_minimum_elements", "NTIA-8")
     # partial coverage is a counted gap, not "not BOM-evidenceable" (stg3 N-Q2-6)
-    assert hashes["verdict"] == "fail" and "1/2" in hashes["evidence"]
+    # NTIA: recommended fields, counted outside the score (review 6185634361 M5)
+    assert hashes["verdict"] == "na" and "1/2" in hashes["evidence"]
     licence = _req(report, "ntia_minimum_elements", "NTIA-9")
-    assert licence["verdict"] == "fail" and "1/2" in licence["evidence"]
+    assert licence["verdict"] == "na" and "1/2" in licence["evidence"]
     # "PyPI" (a registry) and a purl are no supplier (staging QA round 3, m-Q2-15)
     supplier = _req(report, "ntia_minimum_elements", "NTIA-1")
     assert supplier["verdict"] == "fail" and "0/2" in supplier["evidence"]

@@ -74,15 +74,15 @@ def test_ntia_passes_on_rich_inventory() -> None:
     assert by_id["NTIA-5"] == "pass"
     assert by_id["NTIA-6"] == "pass"
     assert by_id["NTIA-7"] == "pass"
-    assert by_id["NTIA-8"] == "fail"  # no hash: a counted gap (N-Q2-6)
-    assert by_id["NTIA-9"] == "pass"  # license_type present
+    assert by_id["NTIA-8"] == "na"  # recommended, not a minimum element (M5)
+    assert by_id["NTIA-9"] == "na"  # recommended, not a minimum element (M5)
     assert by_id["NTIA-10"] == "pass"  # vuln_scanner
 
 
-def test_ntia_missing_hash_is_a_counted_gap() -> None:
+def test_ntia_missing_hash_is_recommended_not_scored() -> None:
     report = run_sbom_compliance([_row(hash=None)], bom_properties=_RICH_BOM)
     by_id = {q["id"]: q["verdict"] for q in report["ntia_minimum_elements"]["requirements"]}
-    assert by_id["NTIA-8"] == "fail"
+    assert by_id["NTIA-8"] == "na"
 
 
 def test_ntia_hash_present_passes() -> None:
@@ -90,8 +90,8 @@ def test_ntia_hash_present_passes() -> None:
         [_row(hash="sha256:abc")],
         bom_properties=_RICH_BOM,
     )
-    by_id = {q["id"]: q["verdict"] for q in report["ntia_minimum_elements"]["requirements"]}
-    assert by_id["NTIA-8"] == "pass"
+    by_id = {q["id"]: q for q in report["ntia_minimum_elements"]["requirements"]}
+    assert by_id["NTIA-8"]["verdict"] == "na" and "1/1" in by_id["NTIA-8"]["evidence"]
 
 
 def test_nist_ssdf_manuals_are_nbe() -> None:

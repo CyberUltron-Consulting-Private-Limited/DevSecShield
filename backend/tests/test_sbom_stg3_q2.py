@@ -229,3 +229,50 @@ def test_cbom_page_view_carries_the_rbi_paragraph() -> None:
     sbom = bom_applicability.page_view("sbom_sca", {"cert_in_sbom": {}}, {"jurisdiction": "IN", "entity": "nbfc",
                                                                           "flags": []})
     assert "rbi_note" not in sbom
+
+
+# ------------------------------------------------------------------------------------------------------ review M3
+def test_rule_p_one_compliance_result_for_a_scan_stored_before_the_change(tmp_path) -> None:
+    """Review 6185634361 M3: a scan stored under the old rules (no compliance model, old verdicts) shows one result on
+    the page (API), in both PDF tables and in the pack's compliance.json."""
+    import copy
+
+    from backend.new_models import Scan
+    from backend.utilities.compliance import sbom_compliance_model
+    from backend.utilities.dashboard.scan_metadata import get_scan_metadata
+    from tests.test_sbom_d4_pdf import ROWS, SBOM
+
+    def counts(block: dict) -> tuple:
+        return tuple(int(block.get(k) or 0) for k in ("pass", "fail", "not_bom_evidenceable"))
+
+    # the old stored result: every NTIA element passed (what the earlier rules said), no model stamp
+    stale = sbom_compliance_model.recompute({"results": ROWS, "sbom_json": SBOM})
+    assert stale is not None
+    old = copy.deepcopy(stale)
+    for req in old["ntia_minimum_elements"]["requirements"]:
+        req["verdict"] = "pass"
+    old["ntia_minimum_elements"].update({"pass": 10, "fail": 0, "not_bom_evidenceable": 0, "na": 0})
+    data = {"results": ROWS, "sbom_json": SBOM, "sbom_compliance": old}
+
+    # API / page
+    scan = Scan(id=71, team_id=1, scan_type="sbom_sca", title="pyjwt", scan_status="success",
+                scan_data=copy.deepcopy(data), scan_metadata={})
+    api = get_scan_metadata(scan_type="sbom_sca", scan=scan)["sbom_compliance"]
+    assert counts(api["ntia_minimum_elements"]) != (10, 0, 0)
+    assert counts(api["ntia_minimum_elements"]) == counts(stale["ntia_minimum_elements"])
+
+    # pack: compliance.json is written from the refreshed data
+    pack_data = copy.deepcopy(data)
+    assert sbom_compliance_model.refresh(pack_data) is True
+    assert pack_data[sbom_compliance_model.MODEL_KEY] == sbom_compliance_model.engine_model()
+    for fw in ("ntia_minimum_elements", "cert_in_sbom"):
+        assert counts(pack_data["sbom_compliance"][fw]) == counts(api[fw]), fw
+    assert sbom_compliance_model.refresh(pack_data) is False  # current now: computed once
+
+    # PDF: the framework table and the mapping table print the API's numbers
+    out = tmp_path / "rulep.pdf"
+    generate_pdf({**copy.deepcopy(data), "duration_of_scan": 1.0}, str(out))
+    text = " ".join(" ".join(_pdf_pages(out)).split())
+    p, f, n = counts(api["ntia_minimum_elements"])
+    assert f"NTIA minimum elements {p} {f} {n}" in text, text[-3000:]
+    assert f"NTIA Minimum Elements {p} {f} {n}" in text

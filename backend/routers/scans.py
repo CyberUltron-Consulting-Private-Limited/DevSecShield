@@ -451,6 +451,13 @@ async def get_scan(
         if not SCAN_STATUS :
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scan status or scan data or messages not found")
         
+        # Rule P (review 6185634361 M3): an SBOM stored under older compliance rules is recomputed and saved once, so
+        # the page, its PDF and its evidence pack read one result
+        if type == "sbom_sca" and isinstance(SCAN_DATA, dict):
+            from backend.utilities.compliance import sbom_compliance_model
+
+            sbom_compliance_model.persist_if_stale(engine, scan_id, team_id, SCAN_DATA)
+
         # STEP [ 4 ] : =================== Get the dashboard data ======================
         if SCAN_DATA : 
             dashboard_data = generate_scan_dashboard(scan_type=type, scan_results=SCAN_DATA ,scan_id=scan_id) # ✅ done for mcp , sbom_sca , llm , sast , iac

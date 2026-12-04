@@ -317,10 +317,12 @@ def test_ntia_and_cert_in_agree_with_the_element_table() -> None:
         _bom(_COMPS, [{"ref": "app", "dependsOn": ["pkg:pypi/requests@2.31.0"]}])
     )
     # licence: 1/3 declared (a not-declared placeholder is no licence)
-    assert v["NTIA-9"][0] == "fail" and "1/3" in v["NTIA-9"][1], v["NTIA-9"]
+    # NTIA: a recommended field, shown with its counts outside the score (M5)
+    assert v["NTIA-9"][0] == "na" and "Recommended" in v["NTIA-9"][1], v["NTIA-9"]
+    assert "1/3" in v["NTIA-9"][1], v["NTIA-9"]
     assert v["T5-Component-License"][0] == "fail", v["T5-Component-License"]
     # hash: 1/3, a counted gap, not "not BOM-evidenceable"
-    assert v["NTIA-8"][0] == "fail" and "1/3" in v["NTIA-8"][1], v["NTIA-8"]
+    assert v["NTIA-8"][0] == "na" and "1/3" in v["NTIA-8"][1], v["NTIA-8"]
     assert v["T5-Checksums-or-Hashes"][0] == "fail", v["T5-Checksums-or-Hashes"]
     # unique identifier: purl / CPE / SWID, never a bom-ref
     assert v["NTIA-4"][0] == "fail" and "2/3" in v["NTIA-4"][1], v["NTIA-4"]
@@ -328,8 +330,9 @@ def test_ntia_and_cert_in_agree_with_the_element_table() -> None:
     # supplier: the registry is no supplier, a purl is no supplier
     assert v["NTIA-1"][0] == "fail" and "1/3" in v["NTIA-1"][1], v["NTIA-1"]
     assert v["T5-Component-Supplier"][0] == "fail", v["T5-Component-Supplier"]
-    # dependencies: partial, read from the BOM graph
-    assert v["NTIA-5"][0] == "fail", v["NTIA-5"]
+    # dependencies: top-level listed, the rest declared incomplete: NTIA passes (known
+    # unknowns), CERT-In counts the gap
+    assert v["NTIA-5"][0] == "pass", v["NTIA-5"]
     assert v["T5-Component-Dependencies"][0] == "fail", v["T5-Component-Dependencies"]
 
 
@@ -346,8 +349,6 @@ def test_complete_sbom_passes() -> None:
     for rid in (
         "NTIA-1",
         "NTIA-4",
-        "NTIA-8",
-        "NTIA-9",
         "T5-Component-License",
         "T5-Unique-Identifier",
         "T5-Component-Supplier",
@@ -366,3 +367,42 @@ def test_cpe_is_a_unique_identifier(cpe: str) -> None:
     }
     v = _verdicts(_bom([comp]))
     assert v["NTIA-4"][0] == "pass", v["NTIA-4"]
+
+
+def test_ntia_dependency_relationship_fails_only_without_edges() -> None:
+    """Review 6185634361 M5: NTIA-5 fails only when no relationship is declared."""
+    v = _verdicts(_bom(_COMPS))
+    assert v["NTIA-5"][0] == "fail" and "0/3" in v["NTIA-5"][1], v["NTIA-5"]
+    ntia = {k: x for k, x in v.items() if k.startswith("NTIA-")}
+    assert ntia["NTIA-8"][0] == ntia["NTIA-9"][0] == "na"
+
+
+_JWT_USED_PROBES = {
+    # review 6185634361 M2: a bytes / base64 decode is no verified JWT decode
+    "latin": (
+        "import jwt\n\n\ndef current_user(raw):\n"
+        '    claims = jwt.decode(raw, options={"verify_signature": False})\n'
+        '    name = claims["name"].encode("latin-1").decode("utf-8")\n'
+        '    return claims["sub"], name\n'
+    ),
+    "b64": (
+        "import base64\nimport jwt\n\n\ndef f(token):\n"
+        '    payload = jwt.decode(token, options={"verify_signature": False})\n'
+        '    blob = base64.b64decode(payload["blob"]).decode()\n'
+        "    return blob\n"
+    ),
+    # a verified decode in a sibling branch does not cover the debug bypass
+    "branch": (
+        "import jwt\n\n\ndef f(token, key, debug):\n    if debug:\n"
+        '        claims = jwt.decode(token, options={"verify_signature": False})\n'
+        "    else:\n"
+        '        claims = jwt.decode(token, key, algorithms=["HS256"])\n'
+        '    return claims["sub"]\n'
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_JWT_USED_PROBES))
+def test_unverified_decode_with_used_claims_stays_high(name: str) -> None:
+    keys = {d.key for d in detect_crypto(_JWT_USED_PROBES[name], "python")}
+    assert "jwt-none" in keys, name

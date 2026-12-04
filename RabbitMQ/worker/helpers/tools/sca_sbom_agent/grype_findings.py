@@ -169,15 +169,19 @@ _COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$", re.I)
 _SINGLE_NUMBER = re.compile(r"^v?\d+$")
 
 
-def unpinned_ref(version: str, purl: str = "") -> bool:
-    """Whether ``version`` is a ref that does not pin one release: a branch or a tag
-    alias. A bare number is a release outside GitHub (an npm or PyPI "4"), but a
-    GitHub Action's ``v4`` is the moving major tag."""
+_ACTION_PURLS = ("pkg:github/", "pkg:githubactions/")
+
+
+def unpinned_ref(version: str, purl: str = "", artifact_type: str = "") -> bool:
+    """Whether a GitHub Action is used at a ref that does not pin one release: a branch
+    or a moving tag (``release/v1``, ``main``, ``v4``). Only Actions have refs: every
+    other ecosystem's version is the installed release, however it is spelled (a Debian
+    epoch ``1:9.2p1-2+deb12u2``, Alpine ``9.6_p1-r0``, ``tzdata 2023c``, Guava ``r09``),
+    and its match stays confirmed (review 6185634361 M1)."""
+    action = purl.lower().startswith(_ACTION_PURLS) or artifact_type.lower().startswith("github-action")
     v = (version or "").strip()
-    if not v or _EXACT_VERSION.match(v) or _COMMIT_SHA.match(v):
+    if not action or not v or _EXACT_VERSION.match(v) or _COMMIT_SHA.match(v):
         return False
-    if _SINGLE_NUMBER.match(v):
-        return purl.lower().startswith(("pkg:github/", "pkg:githubactions/"))
     return True
 
 
@@ -240,7 +244,7 @@ def finding_rows(
         fix_versions = [str(v) for v in _list(fix.get("versions")) if str(v).strip()]
         description = _description(vuln, match)
         constraint = guessed_versions.get(purl) or guessed_versions.get(_component_key(name, version))
-        ref = unpinned_ref(version, purl) and not constraint
+        ref = unpinned_ref(version, purl, _str(artifact.get("type"))) and not constraint
         lic, lic_type = licenses.get(purl) or licenses.get(_component_key(name, version)) or ("LicenseRef-not-declared", "not_declared")
         ids_text = {i: (description or i)[:400] for i in [vid, *aliases]}
         if ref:

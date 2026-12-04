@@ -118,8 +118,8 @@ R_NTIA_UID = _ntia("NTIA-4", "Other unique identifiers")
 R_NTIA_DEPS = _ntia("NTIA-5", "Dependency relationship")
 R_NTIA_AUTHOR = _ntia("NTIA-6", "Author of SBOM data")
 R_NTIA_TS = _ntia("NTIA-7", "Timestamp")
-R_NTIA_HASH = _ntia("NTIA-8", "Component hash / checksum")
-R_NTIA_LICENSE = _ntia("NTIA-9", "Component license")
+R_NTIA_HASH = _ntia("NTIA-8", "Component hash / checksum (recommended)")
+R_NTIA_LICENSE = _ntia("NTIA-9", "Component license (recommended)")
 R_NTIA_VULN = _ntia("NTIA-10", "Vulnerability assessment linkage")
 
 
@@ -181,25 +181,28 @@ def _ntia_deps(r: ScanResult, req: Requirement) -> CheckResult:
             _bom_prop(r, "sbom:dependency_graph") != "complete"
             and _bom_prop(r, "sbom:dependency_graph_source") == "declared"
         ):
-            # review 6028132826 M1: the tools declared edges for only part of the
-            # inventory and none are made up, so the element is PARTIAL — reported
-            # as not BOM-evidenceable (attestable), never as a pass or a fail
-            # staging QA round 3, N-Q2-6: a partial graph is a gap the BOM shows
-            # (CycloneDX compositions: incomplete), reported with its counts
-            if _bom_prop(r, "sbom:dependency_graph_flat") == "true":
-                # QA round 3, N20: every component reachable, but only one level deep
+            # NTIA, "The Minimum Elements For a Software Bill of Materials" (July
+            # 2021), section IV, Practices and Processes: Depth ("at a minimum, all
+            # top-level dependencies must be listed") and Known Unknowns (an
+            # incomplete graph is acceptable when the SBOM says where it is
+            # incomplete). The SBOM says so (CycloneDX compositions: incomplete), so
+            # the element is met when the subject lists its top-level dependencies,
+            # and fails only when no relationship is declared at all (review
+            # 6185634361 M5). CERT-In T5 dependencies keep fail-with-counts.
+            reached = len(comps) - len(missing)
+            if reached == 0:
                 return FAIL(
-                    f"partial (flat): all {len(comps)} component(s) are listed as "
-                    "direct dependencies of the subject and none has relationships of "
-                    "its own (no lock file resolved them)",
-                    [c.bom_ref for c in comps],
+                    f"no dependency relationship declared: 0/{len(comps)} component(s) "
+                    "reachable from the subject",
+                    missing,
                 )
-            return FAIL(
-                f"partial: {len(comps) - len(missing)}/{len(comps)} component(s) "
-                "reachable from the subject through dependency edges the inventory "
-                "tools declared; the others' relationships are unknown (CycloneDX "
-                "compositions: incomplete)",
-                missing,
+            flat = _bom_prop(r, "sbom:dependency_graph_flat") == "true"
+            return PASS(
+                f"top-level dependencies listed ({reached}/{len(comps)} component(s) "
+                "reachable from the subject); the rest declared incomplete (CycloneDX "
+                "compositions, NTIA known unknowns)"
+                + (" — flat: no transitive relationships resolved" if flat else ""),
+                [c.bom_ref for c in comps],
             )
         if missing:
             return FAIL(
@@ -240,12 +243,26 @@ def _ntia_timestamp(r: ScanResult, req: Requirement) -> CheckResult:
     return FAIL("SBOM timestamp (sbom:timestamp) missing")
 
 
+def _recommended(what: str, comps: list[FrameworkComponent], ok: list) -> CheckResult:
+    """A recommended data field, not a minimum element (NTIA, "The Minimum Elements For
+    a Software Bill of Materials", July 2021, section VI, Recommended Data Fields: hash
+    of the component, license information). Shown with its counts, outside the
+    minimum elements' pass / fail and coverage (review 6185634361 M5); CERT-In T5
+    lists both among its elements and keeps fail-with-counts."""
+    missing = [c.bom_ref for c in comps if c not in ok]
+    return NA(
+        f"Recommended (not a minimum element): {len(ok)}/{len(comps)} component(s) "
+        f"carry {what}",
+        missing,
+    )
+
+
 @register_check(R_NTIA_HASH)
 def _ntia_hash(r: ScanResult, req: Requirement) -> CheckResult:
     comps = _sbom_components(r)
     if not comps:
         return NA("no dependencies")
-    return partial_or_pass("a hash", comps, [c for c in comps if _prop(c, "sbom:hash")])
+    return _recommended("a hash", comps, [c for c in comps if _prop(c, "sbom:hash")])
 
 
 @register_check(R_NTIA_LICENSE)
@@ -253,9 +270,8 @@ def _ntia_license(r: ScanResult, req: Requirement) -> CheckResult:
     comps = _sbom_components(r)
     if not comps:
         return NA("no dependencies")
-    return partial_or_pass(
-        "a declared licence", comps, [c for c in comps if has_license(c)]
-    )
+    ok = [c for c in comps if has_license(c)]
+    return _recommended("a declared licence", comps, ok)
 
 
 @register_check(R_NTIA_VULN)

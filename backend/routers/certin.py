@@ -729,6 +729,11 @@ def _build_evidence_pack(engine, team_id: int, scan_type: str, scan_id: int) -> 
         _save_scan_data(engine, scan_id, team_id, scan_type, data)
     except ImportError:
         pass
+    if scan_type == "sbom_sca":  # one compliance result for compliance.json, report.pdf and the page (Rule P, M3)
+        from backend.utilities.compliance import sbom_compliance_model
+
+        if sbom_compliance_model.refresh(data, bom):
+            _save_scan_data(engine, scan_id, team_id, scan_type, data)
     if scan_type == "sbom_sca":  # report.pdf lists the frameworks that bind the team, as GET /export (#505); not stored
         from backend.utilities.compliance import bom_applicability
 

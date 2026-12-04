@@ -3016,12 +3016,47 @@ def _jwt_lane(line: str, line_no: int) -> list[Detection]:
 
 # A PyJWT decode with ``verify_signature: False`` whose result is only read for its
 # header (``unverified["header"]``, the ``kid`` lookup of a JWKS client), or that is
-# followed in the same function by a decode that does verify, is a header peek, not a
+# followed in the same block by a PyJWT decode of the same token with a key or
+# ``algorithms=`` (review 6185634361 M2), is a header peek, not a
 # use of an unsigned token (staging QA round 3, N-Q2-3: pyjwt jwks_client.py:311).
 # It is listed as a mention, never as a JWT-none asset; alg=none stays one.
 _PY_ASSIGN = re.compile(r"^\s*([A-Za-z_]\w*)\s*(?::[^=]+)?=(?!=)")
 _PY_DEF = re.compile(r"^(\s*)(?:async\s+)?def\s")
-_JWT_DECODE_CALL = re.compile(r"\b(?:decode|decode_complete|decode_token)\s*\(")
+# the token argument of a JWT decode call (``jwt.decode(token, ...)``)
+_JWT_TOKEN_ARG = re.compile(
+    r"\b(?:decode|decode_complete|decode_token)\s*\(\s*([A-Za-z_][\w.]*)\s*[,)]"
+)
+# a PyJWT library receiver: the module, its submodules, or an instance named after them;
+# never ``bytes.decode(`` or ``b64decode(x).decode()`` (review 6185634361 M2)
+_JWT_RECEIVER = r"(?:jwt|api_jwt|api_jws|jws|pyjwt|_jwt|_jws|PyJWT\(\)|PyJWS\(\))"
+# a key passed as the second positional argument (``jwt.decode(token, key, ...)``)
+_JWT_KEYED = re.compile(r"\s*,\s*(?!options\s*=)[A-Za-z_\"']")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _verified_decode_follows(token: str, line: str, body: list[str]) -> bool:
+    """A verified PyJWT decode of the same token in the same block as the unverified
+    one, before that block ends: it runs on every path the unverified decode runs on.
+    One in a sibling branch (``if debug: ... else: jwt.decode(token, key, ...)``) does
+    not count."""
+    call = re.compile(
+        rf"\b{_JWT_RECEIVER}\s*\.\s*(?:decode|decode_complete)\s*\("
+        rf"\s*{re.escape(token)}\b"
+    )
+    level = _indent(line)
+    for ln in body:
+        if not ln.strip():
+            continue
+        if _indent(ln) < level:
+            return False  # the block ended (an else / elif / except, or a dedent)
+        if _indent(ln) == level and call.search(ln) and not _JWT_NO_VERIFY.search(ln):
+            args = ln[call.search(ln).end():]
+            if _JWT_KEYED.match(args) or re.search(r"\balgorithms\s*=", args):
+                return True
+    return False
 
 
 def _header_reads_only(var: str, body: list[str]) -> bool:
@@ -3058,8 +3093,9 @@ def _drop_jwt_header_peeks(
                 break
             body.append(ln)
         assigned = _PY_ASSIGN.match(line)
-        verified_after = any(
-            _JWT_DECODE_CALL.search(ln) and not _JWT_NO_VERIFY.search(ln) for ln in body
+        token = _JWT_TOKEN_ARG.search(line)
+        verified_after = bool(token) and _verified_decode_follows(
+            token.group(1), line, body
         )
         if verified_after or (assigned and _header_reads_only(assigned.group(1), body)):
             evidence(det.line_no, line.strip(), "jwt-header-peek")

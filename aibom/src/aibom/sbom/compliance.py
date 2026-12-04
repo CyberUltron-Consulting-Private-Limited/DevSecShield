@@ -664,6 +664,14 @@ register_manual(
 )
 
 
+# The rules the SBOM framework verdicts are computed with. Bump it whenever a check's
+# verdict for the same SBOM changes: a scan stored under an older model is recomputed
+# on read (backend/utilities/compliance/sbom_compliance_model.py, Rule P; review
+# 6185634361 M3). stg3-q2: partial coverage counted with its numbers, registries are
+# no suppliers, NTIA recommended fields outside the score.
+SBOM_COMPLIANCE_MODEL = "2026-12-stg3-q2"
+
+
 def run_sbom_compliance(
     findings: list[dict[str, Any]],
     evidence: dict[str, dict[str, Any]] | None = None,
@@ -696,6 +704,7 @@ from aibom.compliance.sebi_cscrf import sbom as _sebi_cscrf_sbom  # noqa: E402,F
 from aibom.sbom import frameworks_supply as _sbom_supply  # noqa: E402,F401
 
 __all__ = [
+    "SBOM_COMPLIANCE_MODEL",
     "SBOM_FRAMEWORKS",
     "bom_to_scan_result",
     "findings_to_scan_result",

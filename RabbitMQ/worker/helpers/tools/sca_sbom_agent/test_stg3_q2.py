@@ -51,6 +51,11 @@ def test_unpinned_ref_is_unverified(name: str, version: str, purl: str) -> None:
         ("actions/checkout", "v4.1.7", "pkg:github/actions/checkout@v4.1.7"),
         ("lodash", "4.17.4", "pkg:npm/lodash@4.17.4"),
         ("six", "1", "pkg:pypi/six@1"),
+        # review 6185634361 M1: an OS or other package's version is its release, however it is spelled
+        ("openssh-server", "1:9.2p1-2+deb12u2", "pkg:deb/debian/openssh-server@1:9.2p1-2%2Bdeb12u2?epoch=1"),
+        ("openssh", "9.6_p1-r0", "pkg:apk/alpine/openssh@9.6_p1-r0?arch=x86_64"),
+        ("tzdata", "2023c", "pkg:deb/debian/tzdata@2023c"),
+        ("guava", "r09", "pkg:maven/com.google.guava/guava@r09"),
     ],
 )
 def test_fixed_versions_stay_confirmed(name: str, version: str, purl: str) -> None:
@@ -59,6 +64,7 @@ def test_fixed_versions_stay_confirmed(name: str, version: str, purl: str) -> No
     (row,) = finding_rows({"matches": [_match(name, version, purl)]})
     assert "version_guessed_from" not in row, row
     assert "unverified" not in row["title"]
+    assert row["impact"] == "Critical"  # CVE-2024-6387 on a pinned distro package stays a confirmed Critical
 
 
 _PYJWT_PYPROJECT = """
@@ -155,3 +161,31 @@ def test_code_cbom_subject_carries_commit_and_purl(tmp_path: Path) -> None:
     assert comp["name"] == "FiloSottile/age" and comp["version"] == sha
     assert comp["purl"] == f"pkg:github/FiloSottile/age@{sha}"
     assert "secret" not in str(comp)
+
+
+def test_one_row_per_pyproject_package(tmp_path: Path) -> None:
+    """Review 6185634361 m1: one component per package, its constraints merged, a pin preferred."""
+    from helpers.tools.sca_sbom_agent.pyproject_deps import pyproject_document
+
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "x"\ndependencies = ["cryptography>=3.4", "Requests==2.31.0"]\n'
+        '[project.optional-dependencies]\ndev = ["cryptography>=41.0.0", "requests"]\n')
+    doc, constraints = pyproject_document(tmp_path)
+    comps = {c["name"]: c for c in doc["components"]}
+    assert sorted(comps) == ["cryptography", "requests"] and len(doc["components"]) == 2
+    assert comps["cryptography"]["version"] == "41.0.0" and "scope" not in comps["cryptography"]
+    assert constraints["pkg:pypi/cryptography@41.0.0"] == ">=3.4,>=41.0.0"
+    assert comps["requests"]["version"] == "2.31.0" and "pkg:pypi/requests@2.31.0" not in constraints
+
+
+def test_pyproject_under_tests_or_fixtures_is_skipped(tmp_path: Path) -> None:
+    """Review 6185634361 m4: a fixture project's pins are not the subject's dependencies."""
+    from helpers.tools.sca_sbom_agent.pyproject_deps import pyproject_document
+
+    for sub in ("tests/fixtures/app", "examples/demo", "docs"):
+        (tmp_path / sub).mkdir(parents=True)
+        (tmp_path / sub / "pyproject.toml").write_text('[tool.poetry.dependencies]\ndjango = "1.11.0"\n')
+    assert pyproject_document(tmp_path) == (None, {})
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\ndependencies = ["flask==3.0.0"]\n')
+    doc, _ = pyproject_document(tmp_path)
+    assert [c["name"] for c in doc["components"]] == ["flask"]

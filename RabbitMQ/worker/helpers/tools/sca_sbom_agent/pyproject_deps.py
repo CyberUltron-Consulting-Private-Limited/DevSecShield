@@ -22,7 +22,11 @@ from typing import Any
 
 from helpers.tools.sca_sbom_agent.pip_lock import normalize
 
-_SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", ".mypy_cache", "site-packages"})
+_SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", ".mypy_cache", "site-packages",
+                        # a project under a test, fixture, example or docs folder is no dependency of the subject
+                        # (review 6185634361 m4)
+                        "test", "tests", "testing", "fixture", "fixtures", "testdata", "example", "examples",
+                        "docs", "doc"})
 _MAX_BYTES = 1024 * 1024
 _MAX_FILES = 32
 _REQ = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?:\(([^)]*)\)|([^;@]*))?\s*(?:@[^;]*)?(?:;.*)?$")
@@ -122,13 +126,29 @@ def find_pyprojects(directory: Path | str) -> list[Path]:
     return found
 
 
+def _release_key(version: str) -> tuple:
+    parts = re.findall(r"\d+", version or "")
+    return tuple(int(x) for x in parts[:6])
+
+
+def _better(new: dict[str, Any], old: dict[str, Any]) -> bool:
+    """Which of two specs of one package gives its version: an exact pin over a range, a version over none, between
+    two ranges the higher lower bound (an install satisfies both), then a required spec over an optional one. The
+    package is required when any spec is (review 6185634361 m1)."""
+    def rank(x: dict[str, Any]) -> tuple:
+        return (x["pinned"], x["version"] is not None, _release_key(x["version"] or ""), not x["optional"])
+    return rank(new) > rank(old)
+
+
 def pyproject_document(directory: Path | str) -> tuple[dict[str, Any] | None, dict[str, str]]:
-    """``(CycloneDX-shaped source document or None, {purl: constraint} of the guessed versions)``."""
+    """``(CycloneDX-shaped source document or None, {purl: constraint} of the guessed versions)``.
+
+    One component per package (normalised name): its specs in every table and file are merged, the winning one
+    (``_better``) gives the version and every constraint is kept, so ``cryptography>=3.4`` and ``>=41.0.0`` are one
+    row at 41.0.0 (range ``>=3.4,>=41.0.0``), never two; a package pinned anywhere is that pin."""
     root_dir = Path(directory)
     root_ref = "urn:dss:pyproject-root"
-    comps: dict[str, dict[str, Any]] = {}
-    constraints: dict[str, str] = {}
-    direct: list[str] = []
+    best: dict[str, dict[str, Any]] = {}
     for path in find_pyprojects(root_dir):
         rel = "/" + path.relative_to(root_dir).as_posix()
         try:
@@ -138,34 +158,40 @@ def pyproject_document(directory: Path | str) -> tuple[dict[str, Any] | None, di
         for req in requirements(text):
             name = normalize(req["name"])
             version, constraint = version_of(req["spec"])
-            purl = f"pkg:pypi/{name}@{version}" if version else f"pkg:pypi/{name}"
-            comp = comps.get(purl)
-            if comp is None:
-                props = [{"name": "dss:version_source", "value": "pyproject"}]
-                comp = {"type": "library", "bom-ref": purl, "name": name, "purl": purl, "properties": props,
-                        "evidence": {"occurrences": []}}
-                if version:
-                    comp["version"] = version
-                if req["optional"]:
-                    comp["scope"] = "optional"
-                comps[purl] = comp
-            elif not req["optional"]:
-                comp.pop("scope", None)  # required somewhere: not optional
-            if version and constraint:
-                constraints[purl] = constraint
-            occ = comp["evidence"]["occurrences"]
-            if all(o["location"] != rel for o in occ):
-                occ.append({"location": rel})
-            if purl not in direct:
-                direct.append(purl)
-    if not comps:
+            spec = {"version": version, "pinned": bool(version and not constraint), "optional": req["optional"],
+                    "constraints": [constraint] if constraint else [], "locations": [rel]}
+            cur = best.get(name)
+            if cur is None:
+                best[name] = spec
+                continue
+            merged = dict(spec) if _better(spec, cur) else dict(cur)
+            merged["optional"] = cur["optional"] and spec["optional"]  # required anywhere: required
+            merged["constraints"] = list(dict.fromkeys([*cur["constraints"], *spec["constraints"]]))
+            merged["locations"] = list(dict.fromkeys([*cur["locations"], *spec["locations"]]))
+            best[name] = merged
+    if not best:
         return None, {}
+    comps: list[dict[str, Any]] = []
+    constraints: dict[str, str] = {}
+    for name, spec in best.items():
+        version = spec["version"]
+        purl = f"pkg:pypi/{name}@{version}" if version else f"pkg:pypi/{name}"
+        comp: dict[str, Any] = {"type": "library", "bom-ref": purl, "name": name, "purl": purl,
+                                "properties": [{"name": "dss:version_source", "value": "pyproject"}],
+                                "evidence": {"occurrences": [{"location": loc} for loc in spec["locations"]]}}
+        if version:
+            comp["version"] = version
+        if spec["optional"]:
+            comp["scope"] = "optional"
+        if version and not spec["pinned"] and spec["constraints"]:
+            constraints[purl] = ",".join(spec["constraints"])
+        comps.append(comp)
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",
         "metadata": {"component": {"type": "application", "name": "pyproject", "bom-ref": root_ref}},
-        "components": list(comps.values()),
-        "dependencies": [{"ref": root_ref, "dependsOn": direct}],
+        "components": comps,
+        "dependencies": [{"ref": root_ref, "dependsOn": [c["purl"] for c in comps]}],
     }, constraints
 
 

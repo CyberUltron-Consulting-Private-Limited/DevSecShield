@@ -344,23 +344,28 @@ def _meta_prop(bom: Dict[str, Any], name: str) -> str:
 
 
 def _framework_results(raw: Dict[str, Any], bom: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Framework results computed from the downloaded SBOM's fields (aibom.sbom.compliance), with the scan's
-    attestations; the stored result when the engine is not importable."""
+    """The scan's one compliance result (``sbom_compliance_model.current``): stored when it follows today's rules,
+    else computed from the downloaded SBOM's fields with the scan's attestations (Rule P, review 6185634361 M3)."""
+    from backend.utilities.compliance import sbom_compliance_model
+
     stored = raw.get("sbom_compliance") if isinstance(raw.get("sbom_compliance"), dict) else {}
     if bom is None:
         return stored
-    try:
-        from backend.utilities.cbom_sources.run_parity import engine
-        from backend.utilities.compliance.certin_attest import evidence_map_from_attestations
+    return sbom_compliance_model.current(raw, bom) or stored
 
-        engine()  # puts the aibom engine on the path (image: /opt/aibom/src; checkout: aibom/src)
-        from aibom.sbom.compliance import run_sbom_compliance
 
-        rows = raw.get("results") if isinstance(raw.get("results"), list) else []
-        evidence = evidence_map_from_attestations(raw.get("attestations") or {})
-        return run_sbom_compliance(rows, evidence=evidence, sbom_json=bom)
-    except Exception:
-        return stored
+def _with_current_compliance(payload: Any) -> Any:
+    """The payload with its one compliance result, so the framework table and the "Regulatory and standards
+    mapping" table below it read the same verdicts (Rule P, review 6185634361 M3)."""
+    from backend.utilities.compliance import sbom_compliance_model
+
+    if not isinstance(payload, dict) or not isinstance(payload.get("sbom_json"), dict):
+        return payload
+    result = _framework_results(payload, _downloaded_bom(payload))
+    if not result:
+        return payload
+    return {**payload, "sbom_compliance": result,
+            sbom_compliance_model.MODEL_KEY: sbom_compliance_model.engine_model()}
 
 
 def _append_sbom_elements_section(story: List[Any], raw: Dict[str, Any], styles: Dict[str, Any]) -> None:
@@ -724,6 +729,7 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
 
     if ctx.has("compliance"):
         appendix_payload = raw if raw else (scan_results if isinstance(scan_results, dict) else {})
+        appendix_payload = _with_current_compliance(appendix_payload)
         _append_sbom_elements_section(story, appendix_payload, styles)
         append_bom_compliance_sections(story, appendix_payload, styles)
 
