@@ -668,8 +668,9 @@ register_manual(
 # verdict for the same SBOM changes: a scan stored under an older model is recomputed
 # on read (backend/utilities/compliance/sbom_compliance_model.py, Rule P; review
 # 6185634361 M3). stg3-q2: partial coverage counted with its numbers, registries are
-# no suppliers, NTIA recommended fields outside the score.
-SBOM_COMPLIANCE_MODEL = "2026-12-stg3-q2"
+# no suppliers, NTIA recommended fields outside the score. stg4-q2: NTIA-10
+# (vulnerability linkage, not a minimum element) outside the score too.
+SBOM_COMPLIANCE_MODEL = "2026-12-stg4-q2"
 
 
 def run_sbom_compliance(

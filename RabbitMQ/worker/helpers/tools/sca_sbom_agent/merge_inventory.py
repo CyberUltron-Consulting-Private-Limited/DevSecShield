@@ -213,6 +213,14 @@ def drop_own_modules(components: list[dict[str, Any]], own: set[str]) -> list[di
             if str(c.get("purl") or "").split("?", 1)[0].split("@", 1)[0] not in own]
 
 
+def party_name(value: Any) -> str:
+    """The name of a CycloneDX party: ``supplier`` / ``manufacturer`` are objects (``{"name": ...}``), ``publisher``
+    a string. Never the ``str()`` of an object (staging QA round 4 q2 B2: "{'name': 'debian'}")."""
+    if isinstance(value, dict):
+        return str(value.get("name") or "").strip()
+    return value.strip() if isinstance(value, str) else ""
+
+
 def inventory_to_finding_rows(
     components: list[dict[str, Any]],
     *,
@@ -239,7 +247,7 @@ def inventory_to_finding_rows(
         lic_raw = _license_str(c)
         license_spdx, license_type = resolve_emit_license(name, lic_raw)
         h = _hash_str(c)
-        supplier = str(c.get("publisher") or c.get("supplier") or "").strip()
+        supplier = party_name(c.get("publisher")) or party_name(c.get("supplier"))
         row: dict[str, Any] = {
             "dependency": dep,
             "title": f"Inventory: {name}",

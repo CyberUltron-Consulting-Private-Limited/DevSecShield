@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from backend.utilities.pdf.percent import pct_text
 from typing import Any
 
 from reportlab.lib import colors
@@ -69,7 +70,7 @@ def append_certin_compliance_pdf_section(
     rows = [["Framework", "Pass", "Fail", "NBE", "Coverage"]]
     for key, fw in frameworks:
         cov = fw.get("coverage")
-        cov_s = "n/a" if cov is None else f"{round(float(cov) * 100)}%"
+        cov_s = pct_text(cov)
         rows.append(
             [
                 _escape(_label(key)),
