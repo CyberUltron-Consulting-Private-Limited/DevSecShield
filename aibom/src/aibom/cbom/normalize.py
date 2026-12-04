@@ -180,8 +180,23 @@ def _finding(comp: AIComponent, result: ScanResult) -> dict[str, Any]:
         "location": props.get("crypto:source") or props.get("discovery:source") or "",
         **_occurrence_fields(props),
         **_business_fields(props),
+        **_advisory_fields(props),
         "risk_score": _risk_score_for(comp, result),
     }
+
+
+def _advisory_fields(props: dict[str, Any]) -> dict[str, Any]:
+    """A vulnerable library pin's advisory ids and the release that fixes all of them
+    (absent -> nothing added): the row's CVE list and fix come from these, never from
+    CVE ids an advisory's text mentions (staging QA round 4 q2 m4-9)."""
+    raw = str(props.get("crypto:advisory") or "")
+    ids = [a.strip() for a in raw.split(",") if a.strip()]
+    if not ids:
+        return {}
+    out: dict[str, Any] = {"advisory_ids": ids}
+    if props.get("crypto:fixedVersion"):
+        out["fixed_version"] = props["crypto:fixedVersion"]
+    return out
 
 
 _BUSINESS_ROW = (("crypto:businessSystem", "application"), ("crypto:businessOwner", "owner"),

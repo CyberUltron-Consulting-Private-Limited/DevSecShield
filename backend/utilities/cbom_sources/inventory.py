@@ -1329,6 +1329,8 @@ def _document(session: Session, run: CbomCollectionRun, now: _dt.datetime
             "timestamp": iso_z(now),
             # the build that wrote this file; the run's own judge is zs:engine_version (CB-03)
             "tools": {"components": [{"type": "application", "name": "ZeroShield CBOM Sources", "version": build_version()}]},
+            # what the BOM describes: the run (staging QA round 3 / 4 q2 m-Q2-12: no metadata.component)
+            "component": {"type": "application", "bom-ref": f"urn:zs:run:{run.id}", "name": f"Sources run #{run.id}"},
             "properties": [
                 {"name": "zs:run_id", "value": str(run.id)},
                 {"name": "zs:team_id", "value": str(run.team_id)},  # with zs:run_id, what binds a signed file (D11)

@@ -3105,6 +3105,90 @@ def _drop_jwt_header_peeks(
     return keep
 
 
+# jsonwebtoken's ``jwt.decode(token)`` never verifies the signature (its documentation:
+# "use it only for untrusted input ... use jwt.verify"); a result whose claims are then
+# used is an unsigned token trusted (staging QA round 4 q2 m4-8). A decode only read for
+# its header (the ``kid`` of a key lookup) or followed by ``jwt.verify`` of the same
+# token is a peek, as in Python.
+_JS_JWT_IMPORT = re.compile(
+    r"(?:\b(?:const|let|var)\s+(\w+)\s*=\s*require\s*\(\s*['\"]jsonwebtoken['\"]\s*\)"
+    r"|\bimport\s+(?:\*\s+as\s+)?(\w+)\s+from\s+['\"]jsonwebtoken['\"])")
+_JS_WINDOW = 40
+
+
+def _js_block_after(lines: list[str], i: int) -> list[str]:
+    """The lines after ``lines[i]`` up to the end of its block (a ``}`` indented less
+    than it)."""
+    level = len(lines[i]) - len(lines[i].lstrip())
+    out: list[str] = []
+    for ln in lines[i + 1:i + 1 + _JS_WINDOW]:
+        if ln.strip().startswith("}") and len(ln) - len(ln.lstrip()) < level:
+            break
+        out.append(ln)
+    return out
+
+
+def _js_unverified_decodes(lines: list[str], already: set[int]) -> list[Detection]:
+    receivers = {
+        m.group(1) or m.group(2) for ln in lines for m in _JS_JWT_IMPORT.finditer(ln)
+    }
+    if not receivers:
+        return []
+    names = "|".join(re.escape(r) for r in sorted(receivers))
+    call = rf"\b(?:{names})\s*\.\s*decode\s*\(\s*([\w.]+)\s*(?:,\s*\{{[^}}]*\}})?\s*\)"
+    # the whole decoded token assigned (a property read off it is the ``direct`` case
+    # below)
+    assign = re.compile(
+        rf"\b(?:const|let|var)\s+(\w+)\s*=\s*(?:await\s+)?{call}(?!\s*[.\[])"
+    )
+    direct = re.compile(
+        rf"{call}\s*(?:\.\s*(?!header\b)\w+"
+        rf"|\[\s*['\"](?!header['\"])\w+['\"]\s*\])"
+    )
+    found: list[Detection] = []
+    for i, line in enumerate(lines):
+        line_no = i + 1
+        if line_no in already or line.lstrip().startswith(("//", "*")):
+            continue
+        hit = direct.search(line)
+        claims_used = hit is not None
+        token = hit.group(1) if hit else None
+        m = assign.search(line) if not hit else None
+        window = _js_block_after(lines, i)
+        if m:
+            var, token = m.group(1), m.group(2)
+            use = re.compile(
+                rf"(?<![\w.$]){re.escape(var)}\b(?!\s*=[^=])"
+                rf"(\s*(?:\.\s*\w+|\[[^\]]*\]))?"
+            )
+            for ln in window:
+                if re.search(rf"\b(?:const|let|var)\s+{re.escape(var)}\b", ln):
+                    break
+                for u in use.finditer(ln):
+                    acc = (u.group(1) or "").replace(" ", "")
+                    if acc in (".header", "['header']", '["header"]'):
+                        continue
+                    claims_used = True
+                    break
+                if claims_used:
+                    break
+        if not claims_used or token is None:
+            continue
+        verify = re.compile(rf"\b(?:{names})\s*\.\s*verify\s*\(\s*{re.escape(token)}\b")
+        if any(verify.search(ln) for ln in _js_block_after(lines, i)):
+            continue  # verified in the same block after the peek
+        found.append(
+            Detection(
+                key="jwt-none",
+                line_no=line_no,
+                variant=None,
+                library="JWT",
+                receiver_bound=True,
+            )
+        )
+    return found
+
+
 # Go: ``block, err := aes.NewCipher(key)`` then ``cipher.NewGCM(block)`` — the mode lives on another statement,
 # bound through the block variable to the NEAREST preceding constructor of that name in the same function.
 _GO_BLOCK_DECL = re.compile(
@@ -3644,6 +3728,9 @@ def detect_crypto(
         _bind_js_keygen_options(work_lines, out)
     if jwt_file and lang == _PY:
         out = _drop_jwt_header_peeks(work_lines, out, _evidence)
+    if jwt_file and lang == _JS:
+        flagged = {d.line_no for d in out if d.key == "jwt-none"}
+        out = out + _js_unverified_decodes(work_lines, flagged)
     return out
 
 
