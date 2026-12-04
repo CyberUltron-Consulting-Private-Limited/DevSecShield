@@ -800,7 +800,7 @@ def verify_pack(path: str, keys: Optional[Dict[str, Dict[str, Any]]] = None, *,
             checks.append({"check": f"detached {name}",
                            **verify_detached_digest(hashed[name[:-4]], sig, keys, None, data)})
     out: Dict[str, Any] = {"valid": all(c.get("valid") for c in checks), "checks": checks,
-                           "trusted_keys": not (own or keys_from_pack)}
+                           "trusted_keys": not (own or keys_from_pack), "subject": subject_of(manifest)}
     if own or keys_from_pack:
         out["keys"] = {kid: "sha256:" + thumbprint(jwk) for kid, jwk in keys.items()}
         out["note"] = UNTRUSTED_WARNING
@@ -877,10 +877,14 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         from_pack = True
     if args.cmd == "bom":
         with open(args.file, "rb") as fh:
-            result = verify_bom(fh.read(), keys or {})
+            data = fh.read()
+        result = verify_bom(data, keys or {})
+        result["subject"] = _subject_of_bytes(data)
     elif args.cmd == "detached":
         with open(args.file, "rb") as fh, open(args.signature, "rb") as sg:
-            result = verify_detached(fh.read(), sg.read(), keys or {})
+            data = fh.read()
+            result = verify_detached(data, sg.read(), keys or {})
+        result["subject"] = _subject_of_bytes(data)
     else:
         result = verify_pack(args.path, keys, keys_from_pack=from_pack)
     if args.cmd != "pack":
@@ -902,9 +906,35 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         print("!" * 100, file=sys.stderr)
         print("NOT VERIFIED (UNTRUSTED KEY): the signatures match keys that came with the pack", file=sys.stderr)
         return EXIT_UNTRUSTED
-    print("VERIFIED" + (" (with keys from the pack, accepted by --trust-pack-keys)" if from_pack else ""),
-          file=sys.stderr)
+    print("VERIFIED" + (" (with keys from the pack, accepted by --trust-pack-keys)" if from_pack else "")
+          + subject_line(result.get("subject")), file=sys.stderr)
     return EXIT_OK
+
+
+def _subject_of_bytes(data: bytes) -> Dict[str, Any]:
+    try:
+        return subject_of(loads(data))
+    except (InputError, ValueError):
+        return {}
+
+
+def subject_line(subject: Any) -> str:
+    """": cbom scan 65, team 1, serial urn:uuid:…" — what the verified file says it belongs to. One deployment key
+    signs every team's files, so VERIFIED alone does not say whose scan this is (staging QA round 3, m-Q2-9)."""
+    if not isinstance(subject, dict) or not subject or subject.get("ambiguous"):
+        return ": the file names no single scan, run or team" if isinstance(subject, dict) and subject else ""
+    parts = []
+    kind = subject.get("kind") or subject.get("scan_type")
+    if subject.get("scan_id") is not None:
+        parts.append(f"{kind + ' ' if kind else ''}scan {subject['scan_id']}")
+    if subject.get("run_id") is not None:
+        parts.append(f"{'' if parts or not kind else kind + ' '}run {subject['run_id']}")
+    if subject.get("team_id") is not None:
+        parts.append(f"team {subject['team_id']}")
+    for key, label in (("serial", "serial"), ("bom_serial", "BOM serial")):
+        if subject.get(key):
+            parts.append(f"{label} {subject[key]}")
+    return (": " + ", ".join(parts)) if parts else ""
 
 
 if __name__ == "__main__":

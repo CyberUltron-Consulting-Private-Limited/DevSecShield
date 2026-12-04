@@ -239,6 +239,18 @@ async function main() {
       const page = readFileSync(path.join(process.cwd(), "components", file), "utf8");
       assert.ok(!/toast\.success\("(CycloneDX[^"]*|VEX|AI BOM[^"]*) downloaded"\)/.test(page), `${file}: a bare download toast`);
     }
+
+    // staging QA round 3, m-Q2-11: "Signature" saves the detached ES256 signature (DER, from X-ZS-Signature) next to
+    // the BOM's name, never the HMAC record; a deployment without a key gets a refusal, not a file
+    const { base64Bytes, downloadDetachedBomSignature, DownloadRefused } = await import("./bomDownload");
+    const before = saved.length;
+    const sig = await downloadDetachedBomSignature(7, "sbom_sca", 12);
+    assert.equal(sig.filename, "sbom_sca-cyclonedx-12.cdx.json.sig");
+    assert.equal(saved[before].name, "sbom_sca-cyclonedx-12.cdx.json.sig");
+    const der = Buffer.from(await (saved[before].blob as Blob).arrayBuffer());
+    assert.deepEqual(new Uint8Array(der), base64Bytes("MEUCIQDsig=="));
+    await assert.rejects(downloadDetachedBomSignature(7, "ai_bom", 13), DownloadRefused);
+    assert.equal(saved.length, before + 1, "nothing saved for an unsigned BOM");
   } finally {
     server.close();
   }

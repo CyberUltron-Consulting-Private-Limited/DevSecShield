@@ -41,7 +41,10 @@ _TRAILING_ECO = re.compile(
     r"gem|ruby|cargo|rust|nuget|composer|php|github)\)\s*$",
     re.I,
 )
-_SLASH_VER = re.compile(r"^([^/\s]+)\s*/\s*[^/\s]+")
+# "46.0.2/46.0.3" (two candidate versions): the first. A ref such as a GitHub Action's
+# branch "release/v1" is one version, never cut at its slash (staging QA round 3,
+# N-Q2-4: the BOM said "release" while its purl said "release%2Fv1").
+_SLASH_VER = re.compile(r"^(v?\d[^/\s]*)\s*/\s*v?\d[^/\s]*$")
 
 
 @dataclass(frozen=True)

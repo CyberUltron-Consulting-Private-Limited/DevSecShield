@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from aibom.sbom.compliance import run_sbom_compliance
+from aibom.sbom.compliance import SBOM_COMPLIANCE_MODEL, run_sbom_compliance
 
 
 def enrich_sbom_scan(
@@ -30,6 +30,9 @@ def enrich_sbom_scan(
         "sbom_compliance": run_sbom_compliance(
             results, bom_properties=props, sbom_json=sbom_json
         ),
+        # the rules these verdicts follow: a scan stored under older rules is
+        # recomputed on read (Rule P, review 6185634361 M3)
+        "sbom_compliance_model": SBOM_COMPLIANCE_MODEL,
     }
     if sbom_json is not None:
         from aibom.sbom.cyclonedx_export import overlay_sbom_document, stamp_component_compliance

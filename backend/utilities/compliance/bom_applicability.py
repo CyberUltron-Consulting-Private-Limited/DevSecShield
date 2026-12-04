@@ -84,12 +84,38 @@ def page_view(scan_type: str, compliance: Any, team: Mapping[str, Any] | None, *
         if not isinstance(report, Mapping):
             continue
         (binding if binds(scan_type, str(key), team) else dropped).append(str(key))
-    return {
+    out = {
         "regulatory_profile": dict(team) if team is not None else None,
         "basis": profile_sentence(team, declared=declared),
         "binding": binding,
         "not_applicable": [{"framework": key, "label": LABELS.get(key, key)} for key in dropped],
     }
+    if scan_type == "cbom" and any(k.startswith("rbi_") for k in binding):
+        # the CBOM PDF's RBI paragraph, on the page too (staging QA round 3, m-Q2-20): which RBI instrument binds the
+        # team's entity type, and that the RBI row is the engine's FREE-AI mapping, not an assessment against it
+        from backend.utilities.pdf.cbom_deliverable_text import rbi_mapping_note
+
+        out["rbi_note"] = rbi_mapping_note((team or regulated_entity.DEFAULT_PROFILE).get("entity"))
+    return out
+
+
+def pack_document(scan_type: str, compliance: Mapping[str, Any], team: Mapping[str, Any] | None, *,
+                  declared: bool = True) -> dict[str, Any]:
+    """The evidence pack's ``compliance.json`` of a CBOM or SBOM scan: every framework the engine checked, each with
+    ``applicable`` (whether it binds the team's profile), and an ``applicability`` block that names the profile and
+    lists the others as not applicable (staging QA round 3, m-Q2-10). Nothing is dropped: the pack is the record."""
+    view = page_view(scan_type, compliance, team, declared=declared) or {"binding": [], "not_applicable": []}
+    binding = set(view["binding"])
+    doc: dict[str, Any] = {}
+    for key, report in compliance.items():
+        doc[key] = {**report, "applicable": key in binding} if isinstance(report, Mapping) else report
+    doc["applicability"] = {
+        "regulatory_profile": view.get("regulatory_profile"),
+        "basis": view.get("basis"),
+        "applicable": view["binding"],
+        "not_applicable": [{**item, "status": "not applicable"} for item in view["not_applicable"]],
+    }
+    return doc
 
 
 def _settings_risk_model(session: Any, team_id: int) -> Mapping[str, Any] | None:

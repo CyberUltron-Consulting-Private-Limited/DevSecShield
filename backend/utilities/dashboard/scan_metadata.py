@@ -188,16 +188,18 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan, regulatory_profile: dic
         bom_signature = None
         vex_json = None
         if scan.scan_data and isinstance(scan.scan_data, dict):
-            if "sbom_compliance" in scan.scan_data:
-                sbom_compliance = scan.scan_data["sbom_compliance"]
             attestations = scan.scan_data.get("attestations")
             bom_signature = scan.scan_data.get("bom_signature")
             vex_json = _current_vex("sbom_sca", scan.scan_data.get("vex_json"))
+            from backend.utilities.compliance import sbom_compliance_model
             from backend.utilities.compliance.certin_attest import bom_dict_from_scan_data, subject_name_for
 
             sbom_json = bom_dict_from_scan_data(
                 "sbom_sca", scan.scan_data, subject_name=subject_name_for(_meta)
             )
+            # one result per scan (Rule P): the stored verdicts when they follow today's rules, else recomputed from
+            # this served SBOM, as the PDF and the evidence pack read them (review 6185634361 M3)
+            sbom_compliance = sbom_compliance_model.current(scan.scan_data, sbom_json)
         if sbom_compliance:
             from backend.utilities.dashboard.rbi_posture import build_rbi_csf_rollup
             from backend.utilities.dashboard.certin_posture import build_certin_posture

@@ -729,6 +729,11 @@ def _build_evidence_pack(engine, team_id: int, scan_type: str, scan_id: int) -> 
         _save_scan_data(engine, scan_id, team_id, scan_type, data)
     except ImportError:
         pass
+    if scan_type == "sbom_sca":  # one compliance result for compliance.json, report.pdf and the page (Rule P, M3)
+        from backend.utilities.compliance import sbom_compliance_model
+
+        if sbom_compliance_model.refresh(data, bom):
+            _save_scan_data(engine, scan_id, team_id, scan_type, data)
     if scan_type == "sbom_sca":  # report.pdf lists the frameworks that bind the team, as GET /export (#505); not stored
         from backend.utilities.compliance import bom_applicability
 
@@ -749,7 +754,7 @@ def _build_evidence_pack(engine, team_id: int, scan_type: str, scan_id: int) -> 
     tmp.close()
     try:
         files = _pack_members(scan_type, scan_id, team_id, data, bom, ctx, subject_name=subject, team=team,
-                              team_profile=profile)
+                              team_profile=profile, oscal=_scan_oscal_bytes(scan, profile) if scan_type == "cbom" else None)
         with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for name, body in files:
                 zf.writestr(name, body)
@@ -762,9 +767,26 @@ def _build_evidence_pack(engine, team_id: int, scan_type: str, scan_id: int) -> 
     return tmp_path, ctx
 
 
+def _scan_oscal_bytes(scan: Any, team_profile: dict | None) -> bytes | None:
+    """The code scan's OSCAL 1.2.3 assessment results as ``GET .../cbom/{scan_id}/oscal`` serves them (schema-validated),
+    for its evidence pack, as a Sources run's pack carries its own (staging QA round 3, m-Q2-11). None when it cannot
+    be written: the pack still builds, without it."""
+    from backend.utilities.integrations import oscal as OSCAL
+
+    try:
+        doc = OSCAL.scan_document(scan, team=team_profile)
+        if OSCAL.validate(doc):
+            return None
+        return json.dumps(doc, indent=1, ensure_ascii=False).encode("utf-8")
+    except Exception as e:  # never fail the pack over the OSCAL copy
+        console.print(f"evidence-pack OSCAL skipped: {e.__class__.__name__}", style="yellow")
+        return None
+
+
 def _pack_members(scan_type: str, scan_id: int, team_id: int, data: dict, bom: dict | None,
                   ctx: ReportContext, *, subject_name: str | None = None,
-                  team: dict | None = None, team_profile: dict | None = None) -> list[tuple[str, bytes]]:
+                  team: dict | None = None, team_profile: dict | None = None,
+                  oscal: bytes | None = None) -> list[tuple[str, bytes]]:
     """The pack's files in zip order. D11 / C G-X-3: the JSON BOM carries its embedded JSF signature; with a signing
     key the pack also holds the public key, the offline verifier, the detached signature of each BOM file and a
     signed ``manifest.json`` (SHA-256 and size of every file) and ``SHA256SUMS`` (``bom_signing.pack_files``)."""
@@ -783,6 +805,8 @@ def _pack_members(scan_type: str, scan_id: int, team_id: int, data: dict, bom: d
             body = ARTIFACTS.stored_artifact(data, artifact)
             if body is not None:
                 files.append((member, body))
+    if oscal is not None:  # a code scan's OSCAL assessment results, listed in the signed manifest (m-Q2-11)
+        files.append(("oscal-assessment-results.json", oscal))
     if isinstance(data.get("vex_json"), dict):  # D7: signed inside (JSF) and detached, like the BOM
         files.append(("vex.json", _signed_bom_bytes(_served_vex(scan_type, scan_id, team_id, data["vex_json"], bom),
                                                      indent=2)))
@@ -794,6 +818,12 @@ def _pack_members(scan_type: str, scan_id: int, team_id: int, data: dict, bom: d
         compliance = data[ckey]
         if scan_type == "ai_bom":  # the frameworks that bind the team's regulatory profile (QA round 2, Q2-08)
             compliance = AIBOM_APPLICABILITY.pack_document(compliance, team)
+        elif scan_type in ("cbom", "sbom_sca"):  # each framework says whether it binds the team (stg3 m-Q2-10)
+            from backend.utilities.compliance import bom_applicability
+
+            profile = team_profile if scan_type == "cbom" and team_profile is not None else team
+            compliance = bom_applicability.pack_document(scan_type, compliance, profile,
+                                                         declared=team is not None)
         files.append(("compliance.json", json.dumps(compliance, indent=2).encode("utf-8")))
     if isinstance(data.get("attestations"), dict):
         files.append(("attestations.json", json.dumps(data["attestations"], indent=2).encode("utf-8")))

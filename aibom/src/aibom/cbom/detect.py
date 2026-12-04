@@ -45,6 +45,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from aibom.cbom.hybrid_groups import named_group
 from aibom.cbom.powershell import POWERSHELL_LITERALS
 from aibom.cbom.rules import (
     LITERAL_ALGO_ALIASES,
@@ -745,6 +746,21 @@ _BARE_IMPORT_PATH = re.compile(r'^\s*(?:[A-Za-z_.]\w*\s+)?"[^"]*/[^"]*"\s*$')
 _PACKAGE_DECL = re.compile(r"^\s*package\s+[\w.:]+\s*;?\s*$")
 
 
+# A Go package that implements a curve (``package x448``, ``package curve448``): its
+# exported ``ScalarMult`` / ``ScalarBaseMult`` definitions are that curve's function.
+_GO_PACKAGE = re.compile(r"^\s*package\s+(\w+)\s*$")
+_GO_IMPL_PACKAGES = {"x448": "x448", "curve448": "x448"}
+_GO_IMPL_FUNC = re.compile(r"^func\s+(?:ScalarMult|ScalarBaseMult)\s*\(")
+
+
+def _go_impl_key(lines: list[str]) -> str | None:
+    for ln in lines:
+        m = _GO_PACKAGE.match(ln)
+        if m:
+            return _GO_IMPL_PACKAGES.get(m.group(1).lower())
+    return None
+
+
 def _blank(match: re.Match[str]) -> str:
     return re.sub(r"[^\n]", " ", match.group(0))
 
@@ -957,7 +973,10 @@ def _apply_rule(
 # mistaken for a set. ``hybrid`` reuses the ML-KEM extractor (the parameter is the
 # ML-KEM component's set). Only a member of ``PQC_PARAM_SETS[key]`` is accepted.
 _PQC_PARAM_RE: dict[str, re.Pattern[str]] = {
-    "kyber": re.compile(r"(?:Kyber|ML-?KEM)[-_]?(\d{3,4})", _F),
+    # also the sized identifiers of Go's standard-library KEM package
+    # (``<pkg>.EncapsulationKey768``, ``<pkg>.CiphertextSize1024``): the set ends the
+    # exported name (staging QA round 3, N-Q2-1)
+    "kyber": re.compile(r"(?:Kyber|ML-?KEM)(?:[-_]?|\.[A-Za-z]*?)(\d{3,4})\b", _F),
     "dilithium": re.compile(r"(?:Dilithium|ML-?DSA)[-_]?(\d{2,3})", _F),
     "sphincs+": re.compile(r"(?:SPHINCS\+?|SLH-?DSA)[-_]?(\d{3})", _F),
     "falcon": re.compile(r"FALCON[-_]?(\d{3,4})", _F),
@@ -1134,12 +1153,24 @@ def blank_labels(line: str, lang: str) -> str:
 # argument of a hashing call (passlib ``CryptContext(schemes=["bcrypt"])``). A settings
 # value (``kdf: "scrypt"``,
 # ``put("kdf", "scrypt")``) or a label is not a use of the algorithm.
-_API_WORD_KEYS = frozenset({"scrypt", "argon2", "bcrypt"})
+_API_WORD_KEYS = frozenset({"scrypt", "argon2", "bcrypt", "x448"})
 _API_AFTER = re.compile(r"^\s*(?:\(|\.|::)")
 _API_BEFORE = re.compile(r"(?:\.|::|\bnew\s+)$")
 _HASHING_CALLEE = re.compile(
     r"crypt|hash|kdf|derive|password|getInstance|CryptContext", re.I
 )
+# X448 is also a plain identifier: fiat-crypto's generated field arithmetic names its
+# temporaries x1..x600 (``var x448 uint64``), so the bare word is no use of the curve
+# (staging QA round 3, N-Q2-2). It counts in an API context (``x448.ScalarMult(``,
+# ``X448PrivateKey``, ``NamedParameterSpec.X448``) or as the string argument of a
+# key-generation / key-agreement call (``getInstance("X448")``,
+# ``generateKeyPairSync('x448')``).
+_KEY_AGREEMENT_CALLEE = re.compile(
+    r"getInstance|generateKey|KeyPair|KeyAgreement|NamedParameterSpec|ecdh|diffie"
+    r"|derive|exchange|keygen|curve",
+    re.I,
+)
+_API_WORD_CALLEE = {"x448": _KEY_AGREEMENT_CALLEE}
 
 
 def _blank_strings(line: str) -> str:
@@ -1148,11 +1179,13 @@ def _blank_strings(line: str) -> str:
     )
 
 
-def _api_word_hit(pat: re.Pattern[str], line: str) -> bool:
+def _api_word_hit(
+    pat: re.Pattern[str], line: str, callee_re: re.Pattern[str] = _HASHING_CALLEE
+) -> bool:
     """Whether ``pat`` (one of the ``_API_WORD_KEYS`` patterns) names the algorithm in
     an API context on ``line``."""
     if len(line) > _MAX_STRING_SCAN:
-        return any(_api_word_hit(pat, w) for w in _windows(line))
+        return any(_api_word_hit(pat, w, callee_re) for w in _windows(line))
     code = _blank_strings(line)
     for m in pat.finditer(code):
         if _API_AFTER.match(code[m.end():]) or _API_BEFORE.search(code[:m.start()]):
@@ -1162,7 +1195,7 @@ def _api_word_hit(pat: re.Pattern[str], line: str) -> bool:
         if not pat.fullmatch(body):
             continue
         callee = re.search(r"([A-Za-z_][\w.]*)\s*\((?:[^()]*)$", line[:lit.start()])
-        if callee and _HASHING_CALLEE.search(callee.group(1)):
+        if callee and callee_re.search(callee.group(1)):
             return True
     return False
 
@@ -2981,6 +3014,97 @@ def _jwt_lane(line: str, line_no: int) -> list[Detection]:
     return [Detection(key=k, line_no=line_no, variant=v, library="JWT", receiver_bound=True) for k, v in found]
 
 
+# A PyJWT decode with ``verify_signature: False`` whose result is only read for its
+# header (``unverified["header"]``, the ``kid`` lookup of a JWKS client), or that is
+# followed in the same block by a PyJWT decode of the same token with a key or
+# ``algorithms=`` (review 6185634361 M2), is a header peek, not a
+# use of an unsigned token (staging QA round 3, N-Q2-3: pyjwt jwks_client.py:311).
+# It is listed as a mention, never as a JWT-none asset; alg=none stays one.
+_PY_ASSIGN = re.compile(r"^\s*([A-Za-z_]\w*)\s*(?::[^=]+)?=(?!=)")
+_PY_DEF = re.compile(r"^(\s*)(?:async\s+)?def\s")
+# the token argument of a JWT decode call (``jwt.decode(token, ...)``)
+_JWT_TOKEN_ARG = re.compile(
+    r"\b(?:decode|decode_complete|decode_token)\s*\(\s*([A-Za-z_][\w.]*)\s*[,)]"
+)
+# a PyJWT library receiver: the module, its submodules, or an instance named after them;
+# never ``bytes.decode(`` or ``b64decode(x).decode()`` (review 6185634361 M2)
+_JWT_RECEIVER = r"(?:jwt|api_jwt|api_jws|jws|pyjwt|_jwt|_jws|PyJWT\(\)|PyJWS\(\))"
+# a key passed as the second positional argument (``jwt.decode(token, key, ...)``)
+_JWT_KEYED = re.compile(r"\s*,\s*(?!options\s*=)[A-Za-z_\"']")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _verified_decode_follows(token: str, line: str, body: list[str]) -> bool:
+    """A verified PyJWT decode of the same token in the same block as the unverified
+    one, before that block ends: it runs on every path the unverified decode runs on.
+    One in a sibling branch (``if debug: ... else: jwt.decode(token, key, ...)``) does
+    not count."""
+    call = re.compile(
+        rf"\b{_JWT_RECEIVER}\s*\.\s*(?:decode|decode_complete)\s*\("
+        rf"\s*{re.escape(token)}\b"
+    )
+    level = _indent(line)
+    for ln in body:
+        if not ln.strip():
+            continue
+        if _indent(ln) < level:
+            return False  # the block ended (an else / elif / except, or a dedent)
+        hit = call.search(ln) if _indent(ln) == level else None
+        if hit is not None and not _JWT_NO_VERIFY.search(ln):
+            args = ln[hit.end():]
+            if _JWT_KEYED.match(args) or re.search(r"\balgorithms\s*=", args):
+                return True
+    return False
+
+
+def _header_reads_only(var: str, body: list[str]) -> bool:
+    use = re.compile(rf"(?<![\w.]){re.escape(var)}\b(.{{0,16}})")
+    uses = [m for ln in body for m in use.finditer(ln)]
+    header = re.compile(
+        r"^\s*(?:\[\s*[\"']header[\"']\s*\]|\.get\(\s*[\"']header[\"'])"
+    )
+    return bool(uses) and all(header.match(m.group(1)) for m in uses)
+
+
+def _drop_jwt_header_peeks(
+    lines: list[str], dets: list[Detection], evidence: Callable[[int, str, str], None]
+) -> list[Detection]:
+    keep: list[Detection] = []
+    for det in dets:
+        line = lines[det.line_no - 1] if 0 < det.line_no <= len(lines) else ""
+        if det.key != "jwt-none" or not _JWT_NO_VERIFY.search(line):
+            keep.append(det)
+            continue
+        start = det.line_no - 1
+        def_indent = None
+        for j in range(start, -1, -1):
+            m = _PY_DEF.match(lines[j])
+            if m:
+                def_indent = len(m.group(1))
+                break
+        if def_indent is None:
+            keep.append(det)
+            continue
+        body: list[str] = []
+        for ln in lines[start + 1:]:
+            if ln.strip() and len(ln) - len(ln.lstrip()) <= def_indent:
+                break
+            body.append(ln)
+        assigned = _PY_ASSIGN.match(line)
+        token = _JWT_TOKEN_ARG.search(line)
+        verified_after = token is not None and _verified_decode_follows(
+            token.group(1), line, body
+        )
+        if verified_after or (assigned and _header_reads_only(assigned.group(1), body)):
+            evidence(det.line_no, line.strip(), "jwt-header-peek")
+            continue
+        keep.append(det)
+    return keep
+
+
 # Go: ``block, err := aes.NewCipher(key)`` then ``cipher.NewGCM(block)`` — the mode lives on another statement,
 # bound through the block variable to the NEAREST preceding constructor of that name in the same function.
 _GO_BLOCK_DECL = re.compile(
@@ -3361,6 +3485,7 @@ def detect_crypto(
             config_evidence.append({"line": line_no, "algorithm": named[0],
                                     "binding": binding, "value": text.strip()[:80]})
 
+    go_impl_key = _go_impl_key(work_lines) if lang == _GO else None
     out: list[Detection] = []
     for line_no, work in enumerate(work_lines, start=1):
         line = work.strip()
@@ -3465,9 +3590,16 @@ def detect_crypto(
         for key, pat in (*LITERAL_PATTERNS, *LITERAL_BY_LANG.get(lang, ())):
             if not pat.search(lit_line):
                 continue
-            if key in _API_WORD_KEYS and not _api_word_hit(pat, lit_line):
-                # a label or a settings value names the KDF; nothing calls it here
+            if key in _API_WORD_KEYS and not _api_word_hit(
+                pat, lit_line, _API_WORD_CALLEE.get(key, _HASHING_CALLEE)
+            ):
+                # a label, a settings value or a variable names it; nothing calls it
                 continue
+            variant = None
+            if key == "hybrid":
+                # the registered group name (algid), never "the curve" or "the KEM"
+                hit = pat.search(lit_line)
+                variant = named_group(hit.group(0)) if hit else None
             lit = Detection(
                 key=key,
                 line_no=line_no,
@@ -3476,12 +3608,17 @@ def detect_crypto(
                 curve=curve,
                 padding=_lang_padding(lit_line, lang, key),
                 parameter=extract_pqc_parameter(line, key),
+                variant=variant,
             )
             if key in per_line:
                 _merge(per_line[key], lit)
             else:
                 per_line[key] = lit
 
+        if go_impl_key and _GO_IMPL_FUNC.match(line) and go_impl_key not in per_line:
+            # the package that implements the curve: its exported scalar
+            # multiplication is the X448 function itself (yawning/x448's x448.go)
+            per_line[go_impl_key] = Detection(key=go_impl_key, line_no=line_no)
         _merge_sized_into_coarse(per_line)
         _mark_inner(per_line, line)
         if settings and config is not None:
@@ -3505,6 +3642,8 @@ def detect_crypto(
         _bind_dotnet_settings(work_lines, out)
     elif lang == _JS:
         _bind_js_keygen_options(work_lines, out)
+    if jwt_file and lang == _PY:
+        out = _drop_jwt_header_peeks(work_lines, out, _evidence)
     return out
 
 

@@ -14,9 +14,19 @@ from typing import Any, Callable
 _UNKNOWN_LICENCE = {"", "noassertion", "none", "unknown", "not_declared", "licenseref-not-declared"}
 
 
+# Package registries distribute components; they are not a component's supplier (staging QA round 3, m-Q2-15). The
+# same rule as the engine's NTIA-1 / CERT-In supplier check (aibom.sbom.compliance.REGISTRY_NAMES), so the element
+# table and the framework verdicts count the same components.
+_REGISTRIES = frozenset({"pypi", "pypi.org", "npm", "npmjs", "maven", "maven central", "nuget", "crates.io", "go",
+                         "rubygems", "hex", "packagist", "debian", "alpine", "rpm", "github"})
+
+
 def _supplier(c: dict[str, Any]) -> bool:
     sup = c.get("supplier")
-    return bool((isinstance(sup, dict) and str(sup.get("name") or "").strip()) or str(c.get("publisher") or "").strip())
+    name = (str(sup.get("name") or "").strip() if isinstance(sup, dict) else "") or str(c.get("publisher") or "").strip()
+    if name.lower() == "github":  # GitHub supplies its own Actions only
+        return str(c.get("purl") or "").partition("pkg:github/")[2].split("/", 1)[0].lower() in {"actions", "github"}
+    return bool(name) and name.lower() not in _REGISTRIES
 
 
 def _unique_id(c: dict[str, Any]) -> bool:
