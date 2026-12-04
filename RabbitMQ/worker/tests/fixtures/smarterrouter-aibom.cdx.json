@@ -1,0 +1,1005 @@
+{
+ "bomFormat": "CycloneDX",
+ "components": [
+  {
+   "bom-ref": "modelref-gpt-4o",
+   "licenses": [
+    {
+     "license": {
+      "name": "LicenseRef-proprietary"
+     }
+    }
+   ],
+   "modelCard": {
+    "considerations": {
+     "technicalLimitations": [
+      "provider-hosted: the weights, training data and evaluation results are not in this repository; the provider's model documentation states its limitations"
+     ],
+     "useCases": [
+      "chat/completion through OpenAI API, called from router/config.py"
+     ]
+    },
+    "modelParameters": {
+     "architectureFamily": "transformer",
+     "modelArchitecture": "GPT (proprietary)",
+     "task": "chat/completion"
+    }
+   },
+   "name": "gpt-4o",
+   "properties": [
+    {
+     "name": "discovery:source",
+     "value": "router/config.py"
+    },
+    {
+     "name": "model:provider",
+     "value": "openai"
+    },
+    {
+     "name": "model:reference_type",
+     "value": "usage"
+    }
+   ],
+   "publisher": "OpenAI",
+   "type": "machine-learning-model"
+  },
+  {
+   "bom-ref": "lib-pandas",
+   "licenses": [
+    {
+     "license": {
+      "id": "BSD-3-Clause"
+     }
+    }
+   ],
+   "name": "pandas",
+   "properties": [
+    {
+     "name": "aibom:version_constraint",
+     "value": ">=2.2.0"
+    }
+   ],
+   "purl": "pkg:pypi/pandas",
+   "type": "library"
+  },
+  {
+   "bom-ref": "modelfile-output/sparse_profile/layer_0/weights_down.bin",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "01488e69012e060a7c3fe211aeff05ab1bfc7c24156b5dc13915881d6fe02e8a"
+    }
+   ],
+   "name": "weights_down.bin",
+   "properties": [
+    {
+     "name": "discovery:source",
+     "value": "output/sparse_profile/layer_0/weights_down.bin"
+    },
+    {
+     "name": "model:weight_file",
+     "value": "true"
+    }
+   ],
+   "type": "machine-learning-model"
+  },
+  {
+   "bom-ref": "modelfile-output/sparse_profile/layer_0/weights_gate.bin",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "2dee43e44df46098b086d72b486c010c170a4c8f5f549ae6d1ae038450ae6fbd"
+    }
+   ],
+   "name": "weights_gate.bin",
+   "properties": [
+    {
+     "name": "discovery:source",
+     "value": "output/sparse_profile/layer_0/weights_gate.bin"
+    },
+    {
+     "name": "model:weight_file",
+     "value": "true"
+    }
+   ],
+   "type": "machine-learning-model"
+  },
+  {
+   "bom-ref": "modelfile-output/sparse_profile/layer_0/weights_up.bin",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "7cc1113b35fac1659f422d3cba9d380602edf19713026a096957bec13bbab7c4"
+    }
+   ],
+   "name": "weights_up.bin",
+   "properties": [
+    {
+     "name": "discovery:source",
+     "value": "output/sparse_profile/layer_0/weights_up.bin"
+    },
+    {
+     "name": "model:weight_file",
+     "value": "true"
+    }
+   ],
+   "type": "machine-learning-model"
+  },
+  {
+   "bom-ref": "modelfile-output/sparse_profile/layer_1/weights_down.bin",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "faf842973b2fe9720b7aa406feb325eff9edc15d9e18a6a1c99672871aa49bc0"
+    }
+   ],
+   "name": "weights_down.bin",
+   "properties": [
+    {
+     "name": "discovery:source",
+     "value": "output/sparse_profile/layer_1/weights_down.bin"
+    },
+    {
+     "name": "model:weight_file",
+     "value": "true"
+    }
+   ],
+   "type": "machine-learning-model"
+  },
+  {
+   "bom-ref": "modelfile-output/sparse_profile/layer_1/weights_gate.bin",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "daacf5f21f5876a736a31393059e0e8b0d87db953d10d95a2b0af216983701b1"
+    }
+   ],
+   "name": "weights_gate.bin",
+   "properties": [
+    {
+     "name": "discovery:source",
+     "value": "output/sparse_profile/layer_1/weights_gate.bin"
+    },
+    {
+     "name": "model:weight_file",
+     "value": "true"
+    }
+   ],
+   "type": "machine-learning-model"
+  },
+  {
+   "bom-ref": "modelfile-output/sparse_profile/layer_1/weights_up.bin",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "e45766389a7692ebf731acdf90ed82dd53b35c8c0cbc7d192f49ce0ed76eb80f"
+    }
+   ],
+   "name": "weights_up.bin",
+   "properties": [
+    {
+     "name": "discovery:source",
+     "value": "output/sparse_profile/layer_1/weights_up.bin"
+    },
+    {
+     "name": "model:weight_file",
+     "value": "true"
+    }
+   ],
+   "type": "machine-learning-model"
+  },
+  {
+   "bom-ref": "modelfile-test_model.gguf",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "361564dc9d3a6cc30ea7cce7717aa0c9ea8c8159142a0d362a481c48c72d2372"
+    }
+   ],
+   "name": "test_model.gguf",
+   "properties": [
+    {
+     "name": "discovery:source",
+     "value": "test_model.gguf"
+    },
+    {
+     "name": "model:weight_file",
+     "value": "true"
+    }
+   ],
+   "type": "machine-learning-model"
+  }
+ ],
+ "dependencies": [
+  {
+   "dependsOn": [
+    "cloud_service-api-openai-com"
+   ],
+   "ref": "modelref-gpt-4o"
+  }
+ ],
+ "metadata": {
+  "component": {
+   "name": "SmarterRouter",
+   "type": "application"
+  },
+  "properties": [
+   {
+    "name": "aibom:dependencies_excluded_dev_tools",
+    "value": "7"
+   },
+   {
+    "name": "aibom:dependencies_excluded_non_ai",
+    "value": "9"
+   },
+   {
+    "name": "aibom:licence_coverage",
+    "value": "1/1"
+   },
+   {
+    "name": "aibom:model_mentions_catalog",
+    "value": "70"
+   },
+   {
+    "name": "aibom:model_mentions_test",
+    "value": "33"
+   },
+   {
+    "name": "aibom:services_excluded_test_example",
+    "value": "5"
+   },
+   {
+    "name": "regulatory:disclaimer",
+    "value": "Regulatory mappings are advisory only; an AI BOM creates visibility, not assurance, and does not by itself satisfy EU AI Act, NIST AI RMF or other AI governance obligations. A qualified regulatory reviewer must sign off."
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"CHANGELOG.md\", \"name\": \"claude-3\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"claude-3-5-haiku\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"claude-3-5-sonnet\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"CHANGELOG.md\", \"name\": \"claude-3-opus\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"CHANGELOG.md\", \"name\": \"claude-3-sonnet\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"CodeLlama-34B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/modality.py\", \"name\": \"command-r\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"CHANGELOG.md\", \"name\": \"command-r-plus\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"CHANGELOG.md\", \"name\": \"gemini-1.5-pro\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"gemini-2.0-flash\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"gemini-2.5-flash\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"gemini-2.5-pro\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"gemma-2-27b\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"gemma-2-2b\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"gemma-2-9b\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"gemma-2b\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"gemma-7b\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"gemma2\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"artificial_analysis_models.example.yaml\", \"name\": \"gemma3\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/modality.py\", \"name\": \"gemma4\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"CHANGELOG.md\", \"name\": \"gpt-4\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"gpt-4-turbo\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/modality.py\", \"name\": \"gpt-4-vision\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"gpt-4o-mini\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"DEEPDIVE.md\", \"name\": \"gpt-4o-vision\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Llama-2-13B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Llama-2-13B-Chat\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Llama-2-70B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Llama-2-7B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Llama-2-7B-Chat\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Llama-3-70B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Llama-3-8B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"Llama-3.1-70B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"Llama-3.1-70B-Instruct\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"Llama-3.1-8B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"artificial_analysis_models.example.yaml\", \"name\": \"llama-3.2-1b\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"llama2\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"llama2-chat\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"docs/DOCKER.md\", \"name\": \"llama3\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"docs/backends.md\", \"name\": \"llama3-70b\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"llama3.1\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"CHANGELOG.md\", \"name\": \"llama3.2\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"artificial_analysis_models.example.yaml\", \"name\": \"llama32\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"DEEPDIVE.md\", \"name\": \"llama3:8b-instruct\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Mistral-7B-v0.1\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Mistral-7B-v0.2\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"CHANGELOG.md\", \"name\": \"mistral-large\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"Mistral-Large-Instruct-2407\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/router.py\", \"name\": \"Mistral-Nemo\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/router.py\", \"name\": \"Mistral-small\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Mixtral-8x22B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"mixtral-8x7b-instruct\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"Mixtral-8x7B-Instruct-v0.1\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Mixtral-8x7B-v0.1\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"o1-mini\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"data/artificial_analysis_models.example.yaml\", \"name\": \"o3-mini\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"CHANGELOG.md\", \"name\": \"phi3:1b\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"docs/api.md\", \"name\": \"phi3:mini\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"qwen2\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Qwen2-0.5B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Qwen2-1.5B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Qwen2-72B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Qwen2-7B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"CHANGELOG.md\", \"name\": \"qwen2.5\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Qwen2.5-0.5B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Qwen2.5-1.5B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Qwen2.5-72B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"router/providers/huggingface.py\", \"name\": \"Qwen2.5-7B\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"CHANGELOG.md\", \"name\": \"Qwen2.5-Coder\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"artificial_analysis_models.example.yaml\", \"name\": \"Qwen3\", \"reference_type\": \"catalog\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_ollama_backend.py\", \"name\": \"custom-llama3\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_model_filter.py\", \"name\": \"Gemma-3b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_model_filter.py\", \"name\": \"gemma2:7b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_model_filter.py\", \"name\": \"gemma3:7b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_model_metadata.py\", \"name\": \"gemma4:26b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_model_metadata.py\", \"name\": \"gemma4:31b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_model_metadata.py\", \"name\": \"gemma4:e2b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_model_metadata.py\", \"name\": \"gemma4:e4b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_providers.py\", \"name\": \"Llama-3\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_provider_fixtures.py\", \"name\": \"llama2:70b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_model_filter.py\", \"name\": \"llama3.1:70b-instruct\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_profiler.py\", \"name\": \"llama3.1:8b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_integration_extended.py\", \"name\": \"llama3.2:1b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_providers.py\", \"name\": \"llama38b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_edge_cases.py\", \"name\": \"llama3:8b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_model_metadata.py\", \"name\": \"llama3:8b-fp16\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_model_filter.py\", \"name\": \"llama3:8b-q4\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_model_metadata.py\", \"name\": \"llama3:8b-q4_k_m\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_model_filter.py\", \"name\": \"llama3:8b-q8\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_model_metadata.py\", \"name\": \"llama3:8b-q8_0\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_model_filter.py\", \"name\": \"llama4\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_model_metadata.py\", \"name\": \"llava:7b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_provider_fixtures.py\", \"name\": \"mistral-7b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_providers.py\", \"name\": \"mistral:7b-instruct\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/integration/test_ollama_real.py\", \"name\": \"ollama:latest\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_edge_cases.py\", \"name\": \"phi3:3.8b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_integration_extended.py\", \"name\": \"qwen2.5-coder:14b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_edge_cases.py\", \"name\": \"qwen2.5-coder:14b-instruct\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_schemas.py\", \"name\": \"qwen3.5:4b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_profiler.py\", \"name\": \"qwen:14b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_profiler.py\", \"name\": \"qwen:30b\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_modality.py\", \"name\": \"text-embedding-3-small\", \"reference_type\": \"test\"}"
+   },
+   {
+    "name": "aibom:modelMention",
+    "value": "{\"location\": \"tests/test_openai_backend.py\", \"name\": \"text-embedding-ada-002\", \"reference_type\": \"test\"}"
+   }
+  ],
+  "timestamp": "2026-12-03T09:57:00Z",
+  "tools": {
+   "components": [
+    {
+     "externalReferences": [
+      {
+       "type": "website",
+       "url": "https://zeroshield.ai"
+      }
+     ],
+     "name": "DevSecShield AI BOM",
+     "publisher": "Zero Shield",
+     "type": "application",
+     "version": "0.1.0"
+    }
+   ]
+  }
+ },
+ "serialNumber": "urn:uuid:e8b98bc9-e678-558d-9854-799bbba1ea3b",
+ "services": [
+  {
+   "authenticated": true,
+   "bom-ref": "cloud_service-api-anthropic-com",
+   "data": [
+    {
+     "classification": "not-assessed",
+     "description": "Prompts and input context are sent to the service; model output is returned.",
+     "flow": "bi-directional"
+    }
+   ],
+   "endpoints": [
+    "https://api.anthropic.com/v1"
+   ],
+   "name": "Anthropic API",
+   "properties": [
+    {
+     "name": "aibom:service_kind",
+     "value": "cloud_service"
+    },
+    {
+     "name": "discovery:host",
+     "value": "api.anthropic.com"
+    },
+    {
+     "name": "discovery:source",
+     "value": "router/backends/external.py"
+    },
+    {
+     "name": "service:authenticated",
+     "value": "true"
+    },
+    {
+     "name": "service:endpoint",
+     "value": "https://api.anthropic.com/v1"
+    },
+    {
+     "name": "service:trust_zone",
+     "value": "external"
+    }
+   ],
+   "provider": {
+    "name": "Anthropic"
+   },
+   "trustZone": "external",
+   "x-trust-boundary": true
+  },
+  {
+   "authenticated": true,
+   "bom-ref": "cloud_service-api-cohere-ai",
+   "data": [
+    {
+     "classification": "not-assessed",
+     "description": "Prompts and input context are sent to the service; model output is returned.",
+     "flow": "bi-directional"
+    }
+   ],
+   "endpoints": [
+    "https://api.cohere.ai/v1"
+   ],
+   "name": "Cohere API",
+   "properties": [
+    {
+     "name": "aibom:service_kind",
+     "value": "cloud_service"
+    },
+    {
+     "name": "discovery:host",
+     "value": "api.cohere.ai"
+    },
+    {
+     "name": "discovery:source",
+     "value": "router/backends/external.py"
+    },
+    {
+     "name": "service:authenticated",
+     "value": "true"
+    },
+    {
+     "name": "service:endpoint",
+     "value": "https://api.cohere.ai/v1"
+    },
+    {
+     "name": "service:trust_zone",
+     "value": "external"
+    }
+   ],
+   "provider": {
+    "name": "Cohere"
+   },
+   "trustZone": "external",
+   "x-trust-boundary": true
+  },
+  {
+   "authenticated": true,
+   "bom-ref": "cloud_service-api-mistral-ai",
+   "data": [
+    {
+     "classification": "not-assessed",
+     "description": "Prompts and input context are sent to the service; model output is returned.",
+     "flow": "bi-directional"
+    }
+   ],
+   "endpoints": [
+    "https://api.mistral.ai/v1"
+   ],
+   "name": "Mistral API",
+   "properties": [
+    {
+     "name": "aibom:service_kind",
+     "value": "cloud_service"
+    },
+    {
+     "name": "discovery:host",
+     "value": "api.mistral.ai"
+    },
+    {
+     "name": "discovery:source",
+     "value": "router/backends/external.py"
+    },
+    {
+     "name": "service:authenticated",
+     "value": "true"
+    },
+    {
+     "name": "service:endpoint",
+     "value": "https://api.mistral.ai/v1"
+    },
+    {
+     "name": "service:trust_zone",
+     "value": "external"
+    }
+   ],
+   "provider": {
+    "name": "Mistral"
+   },
+   "trustZone": "external",
+   "x-trust-boundary": true
+  },
+  {
+   "authenticated": true,
+   "bom-ref": "cloud_service-api-openai-com",
+   "data": [
+    {
+     "classification": "not-assessed",
+     "description": "Prompts and input context are sent to the service; model output is returned.",
+     "flow": "bi-directional"
+    }
+   ],
+   "endpoints": [
+    "https://api.openai.com/v1"
+   ],
+   "name": "OpenAI API",
+   "properties": [
+    {
+     "name": "aibom:service_kind",
+     "value": "cloud_service"
+    },
+    {
+     "name": "discovery:host",
+     "value": "api.openai.com"
+    },
+    {
+     "name": "discovery:source",
+     "value": "router/backends/__init__.py"
+    },
+    {
+     "name": "service:authenticated",
+     "value": "true"
+    },
+    {
+     "name": "service:endpoint",
+     "value": "https://api.openai.com/v1"
+    },
+    {
+     "name": "service:trust_zone",
+     "value": "external"
+    }
+   ],
+   "provider": {
+    "name": "OpenAI"
+   },
+   "trustZone": "external",
+   "x-trust-boundary": true
+  },
+  {
+   "authenticated": true,
+   "bom-ref": "cloud_service-generativelanguage-googleapis-com",
+   "data": [
+    {
+     "classification": "not-assessed",
+     "description": "Prompts and input context are sent to the service; model output is returned.",
+     "flow": "bi-directional"
+    }
+   ],
+   "endpoints": [
+    "https://generativelanguage.googleapis.com/v1"
+   ],
+   "name": "Google Gemini API",
+   "properties": [
+    {
+     "name": "aibom:service_kind",
+     "value": "cloud_service"
+    },
+    {
+     "name": "discovery:host",
+     "value": "generativelanguage.googleapis.com"
+    },
+    {
+     "name": "discovery:source",
+     "value": "router/backends/external.py"
+    },
+    {
+     "name": "service:authenticated",
+     "value": "true"
+    },
+    {
+     "name": "service:endpoint",
+     "value": "https://generativelanguage.googleapis.com/v1"
+    },
+    {
+     "name": "service:trust_zone",
+     "value": "external"
+    }
+   ],
+   "provider": {
+    "name": "Google"
+   },
+   "trustZone": "external",
+   "x-trust-boundary": true
+  },
+  {
+   "bom-ref": "endpoint-huggingface-co",
+   "data": [
+    {
+     "classification": "not-assessed",
+     "description": "Prompts and input context are sent to the service; model output is returned.",
+     "flow": "bi-directional"
+    }
+   ],
+   "endpoints": [
+    "https://huggingface.co"
+   ],
+   "name": "Hugging Face Hub",
+   "properties": [
+    {
+     "name": "aibom:service_kind",
+     "value": "endpoint"
+    },
+    {
+     "name": "discovery:host",
+     "value": "huggingface.co"
+    },
+    {
+     "name": "discovery:source",
+     "value": "router/providers/lmsys.py"
+    },
+    {
+     "name": "service:endpoint",
+     "value": "https://huggingface.co"
+    },
+    {
+     "name": "service:trust_zone",
+     "value": "external"
+    }
+   ],
+   "provider": {
+    "name": "Hugging Face"
+   },
+   "trustZone": "external",
+   "x-trust-boundary": true
+  },
+  {
+   "authenticated": false,
+   "bom-ref": "endpoint-localhost-11434",
+   "data": [
+    {
+     "classification": "not-assessed",
+     "description": "Prompts and input context are sent to the service; model output is returned.",
+     "flow": "bi-directional"
+    }
+   ],
+   "endpoints": [
+    "http://localhost:11434"
+   ],
+   "name": "Ollama (local)",
+   "properties": [
+    {
+     "name": "aibom:service_kind",
+     "value": "endpoint"
+    },
+    {
+     "name": "discovery:host",
+     "value": "localhost:11434"
+    },
+    {
+     "name": "discovery:source",
+     "value": "docker-compose.external.yml"
+    },
+    {
+     "name": "service:authenticated",
+     "value": "false"
+    },
+    {
+     "name": "service:endpoint",
+     "value": "http://localhost:11434"
+    },
+    {
+     "name": "service:trust_zone",
+     "value": "local"
+    }
+   ],
+   "trustZone": "local",
+   "x-trust-boundary": false
+  }
+ ],
+ "specVersion": "1.6",
+ "version": 1
+}

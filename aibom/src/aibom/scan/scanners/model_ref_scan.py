@@ -570,6 +570,11 @@ _OLLAMA_CLASSES = frozenset({"Ollama", "ChatOllama", "OllamaLLM", "OllamaEmbeddi
 _CODE_EVIDENCE = frozenset({".py", ".pyi", *_JS_SOURCE})
 
 
+def _quoted(text: str, name: str) -> bool:
+    """``name`` appears as a string literal in ``text`` (an API id the code passes)."""
+    return f'"{name}"' in text or f"'{name}'" in text
+
+
 @register
 class ModelRefScanner(Scanner):
     name = "model-ref"
@@ -759,12 +764,26 @@ class ModelRefScanner(Scanner):
                                  "loose": low in loose_tags and not (
                                      entry and entry.get("ollama")
                                      and not entry.get("loose")),
-                                 "lookup": looked.get(low) if kind == "usage" else None}
+                                 "lookup": looked.get(low) if kind == "usage" else None,
+                                 "quoted": _quoted(text, name)
+                                 or bool(entry and entry.get("quoted"))}
                     if entry is not None and entry.get("lookup") and seen[skey][
                         "lookup"
                     ] is None and kind == entry["type"] == "usage":
                         # usage named literally elsewhere: no candidate any more
                         seen[skey]["lookup"] = (False, entry["lookup"][1])
+                elif (
+                    entry["name"] != name
+                    and entry["name"].lower() == low
+                    and not entry.get("quoted")
+                    and _quoted(text, name)
+                ):
+                    # the API id the code passes ("gpt-4o"), never a docstring's
+                    # spelling of it ("OpenAI Vision (GPT-4o)"; QA stg3 Q3-09)
+                    entry["name"] = name
+                    entry["quoted"] = True
+                    if hub_of.get(name) and not entry.get("hub"):
+                        entry["hub"] = hub_of[name]
                 elif hub_of.get(name) and not entry.get("hub"):
                     entry["hub"] = hub_of[name]
                 elif kind == entry["type"] == "usage":

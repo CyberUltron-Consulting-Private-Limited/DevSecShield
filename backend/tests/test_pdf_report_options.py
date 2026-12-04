@@ -85,7 +85,7 @@ def test_a_default_context_renders_the_same_as_no_context(tmp_path):
     ({"hide_evidence": "yes"}, "hide_evidence"),
     ({"prepared_for": "x" * 121}, "prepared_for"),
     ({"title": "y" * 141}, "title"),
-    ({"prepared_for": "株式会社"}, "prepared_for"),
+    ({"prepared_for": "주식회사"}, "prepared_for"),  # Hangul: no report font draws it (CJK is drawn: QA stg3 Q3-11)
     ({"prepared_for": "line\nbreak"}, "prepared_for"),
     ({"title": "a‮b"}, "title"),
     ({"sections": "bogus"}, "sections"),

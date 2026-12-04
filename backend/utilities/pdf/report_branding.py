@@ -534,6 +534,7 @@ _ENUM_LABELS = {
     "drbg": "Random bit generator (DRBG)", "block-cipher": "Block cipher", "stream-cipher": "Stream cipher",
     "ml_framework": "ML framework", "llm": "LLM", "external_provider": "External provider",
     "local_model_file": "Local model file", "huggingface_model": "Hugging Face model",
+    "secret_credential": "Secret / credential", "model_theft_exposure": "Model access exposure (leaked credential)",
 }
 _ACRONYMS = {"ml", "ai", "llm", "api", "sdk", "kdf", "mac", "aead", "rsa", "tls", "ssh", "pqc", "jwt", "mcp", "rag",
              "gpu", "url", "id"}
@@ -594,7 +595,9 @@ def mapping_rows(val: Any, *, label: str, limit: int = 6) -> List[List[str]]:
         # a stored enum key (CRYPTOGRAPHIC_FAILURES, ISO27001_A10_CRYPTOGRAPHY) next to its own readable label
         # ("A02:2021 - Cryptographic Failures") is not printed (staging QA Q2-10: raw enums in the PDF)
         enum_key = bool(re.fullmatch(r"[A-Z0-9]+(?:_[A-Z0-9]+)+", str(k or ""))) and bool(v)
-        text = f"{k}: {v}" if k and not enum_key else v
+        # "LLM02: LLM02:2025 - …": a key its value already starts with is not printed twice (QA stg3 Q3-08)
+        repeated = bool(k) and str(v).startswith(str(k))
+        text = f"{k}: {v}" if k and not enum_key and not repeated else v
         rows.append([label, text])
     leftover = len(entries) - limit
     if leftover > 0:

@@ -54,6 +54,8 @@ from backend.utilities.team import (
 from backend.utilities.integrations.jira import create_issue_in_project as create_issue_in_jira
 from backend.utilities.dashboard.scan import generate_scan_dashboard
 from backend.utilities.dashboard.aibom_license import resolve_aibom_license
+from backend.utilities.dashboard.bom_risk_score import aibom_finding_risk_score
+from backend.utilities.dashboard.aibom_secret import remask
 from backend.utilities.dashboard.aibom_provider import resolve_aibom_provider
 from backend.utilities.dashboard.sbom_license import (
     resolve_sbom_license_fields,
@@ -499,6 +501,11 @@ async def get_scan(
                         r = dict(row)
                         r["source"] = resolve_aibom_provider(r)
                         r["license"] = resolve_aibom_license(r)
+                        # ONE per-finding risk score: the findings list's and the top risks' (QA stg3 Q3-14: the raw
+                        # row said 4.8 next to the finding's 5.4)
+                        r["risk_score"] = aibom_finding_risk_score(r)
+                        if isinstance(r.get("description"), str):
+                            r["description"] = remask(r["description"])  # at most 4 characters of a key (Q3-07)
                         remapped.append(r)
                     scan_result = remapped
                 elif type == "sbom_sca":

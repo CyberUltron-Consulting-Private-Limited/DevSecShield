@@ -142,19 +142,19 @@ const TEXT = {
   // ────────────────────────────────────────────────────────────── Cover and privacy
   // src: backend/utilities/pdf/report_options.py:63,68-106,220-236, frontend/utils/reportOptions.ts:195-206, backend/utilities/pdf/report_http.py:94-173 — 120 characters, one line, cp1252 or TEXT_RANGES (Noto fonts); sent as a POST body
   "export.prepared_for": {
-    what: "The client named on the cover as Prepared for. Up to 120 characters on one line, in Latin (accents included), Greek, Cyrillic or Devanagari (Hindi, Marathi) script; other scripts are refused. Sent in the request body, never in a URL, and never remembered in this browser.",
+    what: "The client named on the cover as Prepared for. Up to 120 characters on one line, in Latin (accents included), Greek, Cyrillic, an Indian script (Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam), Chinese or Japanese; other scripts are refused. Sent in the request body, never in a URL, and never remembered in this browser.",
     why: "A named report is ready to send; the name is not stored so it cannot leak into another client's report.",
     example: "Acme Bank Ltd.",
   },
   // src: backend/utilities/pdf/report_options.py:57-62, backend/utilities/pdf/report_options.py:220-236 — deliverables take prepared_for (masthead right column)
   "export.prepared_for.deliverable": {
-    what: "The client named in each deliverable's masthead, under the team logo. Up to 120 characters on one line, in Latin, Greek, Cyrillic or Devanagari script. Kept only until you leave or reload this page.",
+    what: "The client named in each deliverable's masthead, under the team logo. Up to 120 characters on one line, in Latin, Greek, Cyrillic, an Indian script, Chinese or Japanese. Kept only until you leave or reload this page.",
     why: "The deliverables go to one client in a batch; the name is not stored so a later batch does not inherit it.",
     example: "Acme Bank Ltd.",
   },
   // src: backend/utilities/pdf/report_options.py:64, backend/utilities/pdf/report_options.py:220-236 — 140 characters, the same scripts as prepared_for
   "export.title": {
-    what: "Replaces the report's usual title on the cover. Up to 140 characters on one line, in Latin, Greek, Cyrillic or Devanagari script. Empty keeps the usual title. Never remembered.",
+    what: "Replaces the report's usual title on the cover. Up to 140 characters on one line, in Latin, Greek, Cyrillic, an Indian script, Chinese or Japanese. Empty keeps the usual title. Never remembered.",
     why: "A title that names the engagement makes the PDF easy to file.",
     example: "Q4 2026 application security review.",
   },
