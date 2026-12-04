@@ -82,7 +82,9 @@ export function tileFigures(i: TileInputs): Record<DetailSection, TileFigure> {
   const collection: TileFigure = (() => {
     const line = jobsLine(i.run?.jobs);
     if (!line) return none("No jobs in this run");
-    return { value: p ? `${line} · ${plural(p.assets, "asset")}` : line, note: null, loading: false };
+    // staging QA round 3 R3-02: the run's asset rows, the header's and the list row's count (posture's distinct count
+    // differs when a certificate was read at several places)
+    return { value: p ? `${line} · ${plural(p.asset_rows ?? p.assets, "asset")}` : line, note: null, loading: false };
   })();
 
   const quantum: TileFigure = (() => {

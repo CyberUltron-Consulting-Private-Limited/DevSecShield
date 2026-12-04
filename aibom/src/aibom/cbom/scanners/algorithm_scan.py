@@ -36,6 +36,7 @@ from aibom.cbom.detect import (
     strip_noncode,
 )
 from aibom.cbom.files import FileWalk, file_walk
+from aibom.cbom.hybrid_groups import named_group
 from aibom.cbom.library_versions import resolve_library_versions
 from aibom.cbom.project import ProjectIndex, project_index
 from aibom.cbom.purpose import hash_purpose
@@ -107,6 +108,8 @@ def _display_name(
     record, stays the bare algorithm's.
     """
     if key == "hybrid":
+        if variant:  # the registered group name (algid): X25519 + the KEM's set
+            return variant
         return f"Hybrid ML-KEM-{parameter}" if parameter else "Hybrid ML-KEM"
     if parameter and key in PQC_FIPS_NAME:
         return f"{PQC_FIPS_NAME[key]}-{parameter}"
@@ -497,6 +500,14 @@ def _detect_assets(
             # mode seen elsewhere on the line must not turn HMAC or SHA-256 into "HMAC-CBC" / "SHA-256-CBC".
             mode = det.mode if info.get("primitive") == "block-cipher" else None
             name = _display_name(refined, det.key_size, mode, det.parameter, det.variant)
+            if info.get("primitive") == "kem" and det.curve and det.parameter:
+                # a sized KEM named with a classical curve on one line
+                # ("<KEM>-768 + X25519") is the hybrid group, graded at the KEM's
+                # category; never the pure KEM, never the curve (stg3 N-Q2-1)
+                group = named_group(classical=det.curve, post_quantum=name)
+                if group:
+                    refined, name = "hybrid", group
+                    info = algo_info(refined) or {}
             ident = (name, rel)
             library = det.library if det.receiver_bound else None
             if ident not in seen:
@@ -870,6 +881,11 @@ class CryptoAlgorithmScanner(Scanner):
                 props["crypto:parameterSet"] = asset.parameter
             if asset.key == "hybrid":
                 props["crypto:hybrid"] = "true"
+                # the group's registered name need not be spelled on its lines
+                if asset.lines:
+                    lines = sorted(set(asset.lines))
+                    props["crypto:line"] = str(lines[0])
+                    props["crypto:occurrences"] = ",".join(str(n) for n in lines[:25])
             if asset.library:
                 # call-site provenance: the API call that fixed the algorithm (the AST lane writes "ast")
                 props["crypto:detectedBy"] = asset.library

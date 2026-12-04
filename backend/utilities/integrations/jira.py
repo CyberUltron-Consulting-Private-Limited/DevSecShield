@@ -116,8 +116,10 @@ def list_projects(jira_url: str, jira_token: str, jira_email: str = "support@zer
             url,
             headers=headers,
             auth=auth,
-            timeout=REQUEST_TIMEOUT  # SECURITY: Request timeout
+            timeout=REQUEST_TIMEOUT,  # SECURITY: Request timeout
+            allow_redirects=False,  # SECURITY: never follow a redirect (review M2)
         )
+        _no_redirect(response)
         response.raise_for_status()
         return response.json()
     except Timeout:
@@ -155,10 +157,21 @@ def _jira_messages(response) -> str:
     return "; ".join(parts)[:300]
 
 
+def _no_redirect(response):
+    """PR #548 review M2 (SSRF): a Jira call never follows a redirect (``allow_redirects=False`` on every request); a
+    3xx answer is a final failure that names the problem, so neither a retry nor ``requests`` itself ever sends the
+    request (and its body) to the redirect target, which ``validate_jira_url`` never checked."""
+    if response is not None and 300 <= response.status_code < 400:
+        raise JiraError("redirect", f"Jira answered HTTP {response.status_code} (a redirect): redirects are not "
+                                    "followed; enter the Jira site address itself, e.g. https://bank.atlassian.net")
+    return response
+
+
 def _http_error(response) -> JiraError:
     code = response.status_code
     detail = _jira_messages(response)
-    kind = "http_5xx" if code >= 500 else "http_4xx"
+    # 429: Jira throttled the request; whether it was applied is not known, so it is retried like a 5xx (review m2)
+    kind = "http_5xx" if code >= 500 else ("throttled" if code == 429 else "http_4xx")
     return JiraError(kind, f"Jira answered HTTP {code}" + (f": {detail}" if detail else ""))
 
 
@@ -217,7 +230,8 @@ def create_issue_in_project(
             data=payload,
             headers=headers,
             auth=auth,
-            timeout=REQUEST_TIMEOUT  # SECURITY: Request timeout
+            timeout=REQUEST_TIMEOUT,  # SECURITY: Request timeout
+            allow_redirects=False,  # SECURITY: never follow a redirect (review M2)
         )
     except ConnectTimeout:
         console.print("[ERROR] Jira connection timed out", style="bold red")
@@ -229,6 +243,7 @@ def create_issue_in_project(
         console.print(f"[ERROR] Jira request failed: {type(e).__name__}", style="bold red")
         raise JiraError("unreachable", "Jira could not be reached. Please try again.")
 
+    _no_redirect(response)
     if response.status_code not in (200, 201):
         raise _http_error(response)
     try:
@@ -264,13 +279,14 @@ def find_issue_by_label(
     for path in ("/rest/api/3/search/jql", "/rest/api/3/search"):
         try:
             response = requests.request("POST", f"{jira_url.rstrip('/')}{path}", data=body, headers=headers,
-                                        auth=auth, timeout=REQUEST_TIMEOUT)
+                                        auth=auth, timeout=REQUEST_TIMEOUT, allow_redirects=False)
         except ConnectTimeout:
             raise JiraError("unreachable", "Jira could not be reached. Please try again.")
         except Timeout:
             raise JiraError("timeout", "Jira request timed out. Please try again.")
         except RequestException:
             raise JiraError("unreachable", "Jira could not be reached. Please try again.")
+        _no_redirect(response)
         if response.status_code not in (404, 405, 410):
             break
     if response is None or response.status_code != 200:
@@ -300,7 +316,9 @@ def list_issue_transitions(
             headers=headers,
             auth=auth,
             timeout=REQUEST_TIMEOUT,
+            allow_redirects=False,  # SECURITY: never follow a redirect (review M2)
         )
+        _no_redirect(response)
         response.raise_for_status()
         return response.json().get("transitions") or []
     except Timeout:
@@ -330,7 +348,9 @@ def transition_issue(
             headers=headers,
             auth=auth,
             timeout=REQUEST_TIMEOUT,
+            allow_redirects=False,  # SECURITY: never follow a redirect (review M2)
         )
+        _no_redirect(response)
         if response.status_code not in (200, 204):
             raise Exception(f"Failed to transition Jira issue {issue_key}: {response.text}")
     except Timeout:

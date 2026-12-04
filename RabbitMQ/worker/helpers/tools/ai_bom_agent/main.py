@@ -119,15 +119,43 @@ class AIBOMAgent(BaseAgent):
             console.print(f"Error in binary scanning (non-fatal): {e}", style="bold yellow")
             return []
 
-    def analyze_ai_bom_file(self) -> None:
-        """Analyze a pre-existing AI-BOM JSON file using LLM map-reduce."""
+    def run_file_import(self, document_id: str | None = None) -> dict:
+        """The "Analyze AI BOM file" scan (QA stg3 Q3-02): the engine imports the uploaded CycloneDX AI BOM, so the
+        results, counts and the CycloneDX / SPDX / SARIF documents are the file's; the LLM review only adds grounded
+        advisories (``file_import.import_ai_bom_file``). The uploaded file is removed afterwards."""
+        from helpers.tools.ai_bom_agent.file_import import import_ai_bom_file
+
         try:
-            console.print("Analyzing AI-BOM file ...", style="bold yellow")
             if not self.ai_bom_json_file:
                 raise ValueError("AI-BOM file not found")
+            if self.state_update_writer:
+                self.state_update_writer.write_progress_percentage(10)
+            out = import_ai_bom_file(
+                str(self.ai_bom_json_file), llm_review=self._llm_review, document_id=document_id
+            )
+            if self.state_update_writer:
+                self.state_update_writer.write_progress_percentage(100)
+            return out
+        finally:
+            self.clean_up()
 
-            with open(self.ai_bom_json_file, "r", errors="ignore") as f:
-                aibom_json = json.load(f)
+    def _llm_review(self, aibom_json: dict) -> list:
+        """The LLM map-reduce over the uploaded BOM: advisory findings, grounded by the caller."""
+        self.cyclonedx_aibom = aibom_json
+        self.analyze_ai_bom_document(aibom_json)
+        return list(self.vulnerabilities or [])
+
+    def analyze_ai_bom_file(self) -> None:
+        """Analyze a pre-existing AI-BOM JSON file using LLM map-reduce."""
+        if not self.ai_bom_json_file:
+            raise ValueError("AI-BOM file not found")
+        with open(self.ai_bom_json_file, "r", errors="ignore") as f:
+            self.analyze_ai_bom_document(json.load(f))
+
+    def analyze_ai_bom_document(self, aibom_json: dict) -> None:
+        """LLM map-reduce over an AI-BOM JSON document (its findings are advisory and must be grounded)."""
+        try:
+            console.print("Analyzing AI-BOM file ...", style="bold yellow")
 
             # Store the raw AI-BOM for later
             self.cyclonedx_aibom = aibom_json

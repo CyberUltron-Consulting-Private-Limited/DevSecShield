@@ -167,3 +167,10 @@ test("the Compliance controls chart leaves out the frameworks that do not bind t
   const chart = fs.readFileSync(path.resolve(__dirname, "../cbom/results/CbomDashboardCharts.tsx"), "utf8");
   assert.match(chart, /data-testid="cbom-controls-applicability"/);
 });
+
+test("the CBOM page carries the PDF's RBI paragraph under the matrix (stg3 m-Q2-20)", () => {
+  const rbi = "The RBI row is the code-scan engine's RBI FREE-AI protection mapping (Recommendation 19).";
+  assert.equal(applicabilityNote({ ...BANK_CBOM, rbi_note: rbi }),
+    "Frameworks shown for this team's regulatory profile (Commercial bank in India, not SEBI-regulated). Not applicable to it: SEBI CSCRF, EU DORA. " + rbi);
+  assert.equal(applicabilityNote({ ...BANK_CBOM, not_applicable: [], rbi_note: rbi }), rbi);
+});

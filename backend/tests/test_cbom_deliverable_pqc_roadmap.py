@@ -147,14 +147,16 @@ TIMELINE_ROWS = [
         "2025 to 2035",
         f"{authored_text.CNSA_2_0_TIMETABLE}. Verify against the NSA advisory before submission.",
         "ADVISORY",
-        "NSA CNSA 2.0 advisory (Sept 2022)",  # review 6151264901 m2: the per-category years are the 2022 advisory's
+        # review 6151264901 m2: the per-category years are the 2022 advisory's; stg3 R3-04: the link is its May 2025
+        # re-issue, and the label says so
+        "NSA CNSA 2.0 advisory (May 2025 re-issue of Sept 2022)",
         URL_CNSA,
     ),
     (
         "2027 to 2031",
         authored_text.CNSA_2_0_FAQ_DATES,  # review 6151264901 m2: the FAQ's acquisition and mandate dates
         "ADVISORY",
-        "NSA CNSA 2.0 FAQ (Dec 2024)",
+        "NSA CNSA 2.0 FAQ (v2.1 Dec 2024; first issued Sept 2022)",
         authored_text.URL_CNSA_2_0_FAQ,
     ),
 ]

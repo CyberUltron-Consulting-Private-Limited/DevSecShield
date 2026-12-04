@@ -251,3 +251,78 @@ def test_the_in_flight_window_outlasts_the_slowest_jira_retry():
     from backend.utilities.integrations.jira import REQUEST_TIMEOUT
 
     assert IN_FLIGHT_S >= 180 and IN_FLIGHT_S > 3 * sum(REQUEST_TIMEOUT)
+
+
+# ------------------------------------------------------------------------------------- staging QA stg3 Q4-11 (S2)
+def test_q4_11_a_replayed_failed_click_is_answered_from_its_record_and_sends_nothing(api, world, lab):
+    """The same click_id twice: the second answer is the first click's outcome (repeated), never a second attempt."""
+    _jira(api, lab, project="NOPE")
+    click = _click()
+    first = _ticket(api, "jira", click)
+    assert first["ok"] is False and first["status"] == "failed" and first["repeated"] is False
+    sent = len(lab.records)
+    again = _ticket(api, "jira", click)
+    assert again["repeated"] is True and again["status"] == "failed" and again["at"] == first["at"]
+    assert len(lab.records) == sent  # nothing was sent for the replay
+    engine, _ = world
+    with Session(engine) as s:
+        assert len(s.exec(select(IntegrationTestTicket).where(IntegrationTestTicket.click_id == click)).all()) == 1
+
+
+def test_q4_11_a_save_without_expected_version_bumps_and_delete_clears_the_project(api, world, lab):
+    before = _jira(api, lab)["jira"]["row_version"]
+    other = {"url": lab.url("jira"), "email": "other@example.com", "api_token": lab.jira_token, "project_key": "SEC"}
+    r = api("PUT", "/1/integrations/jira", json=other)  # no expected_version: the connection changed
+    assert r.status_code == 200, r.text
+    after = r.json()["jira"]["row_version"]
+    assert after == before + 1
+    stale = api("PUT", "/1/integrations/jira", json={**other, "expected_version": before})
+    assert stale.status_code == 409  # the form read before that save is stale
+    assert api("DELETE", "/1/integrations/jira").status_code == 200
+    got = api("GET", "/1/integrations/jira").json()["jira"]
+    assert got["configured"] is False and got["project_key"] is None and got["row_version"] > after
+
+
+@pytest.mark.parametrize("url", ["https://127.0.0.1", "https://169.254.169.254", "https://10.20.30.40",
+                                 "https://[::1]", "https://localhost"])
+def test_q4_11_a_private_loopback_or_link_local_jira_url_is_refused_at_save(api, world, url, monkeypatch):
+    monkeypatch.delenv(outbound.ENV_ALLOWED_PRIVATE, raising=False)
+    r = api("PUT", "/1/integrations/jira", json={"url": url, "email": "qa@example.com", "api_token": "t0ken-x",
+                                                 "project_key": "SEC"})
+    assert r.status_code == 400, r.text
+    assert r.json()["detail"].startswith("url:")
+    engine, _ = world
+    with Session(engine) as s:
+        assert not ((s.get(Team, 1).integration_settings or {}).get("jira") or {}).get("url")
+
+
+def test_q4_11_a_private_jira_url_stored_before_the_guard_is_refused_at_send(api, world, monkeypatch):
+    """A URL saved before the save-time guard (staging kept https://10.232.0.45) is refused when a ticket is sent:
+    nothing is requested."""
+    import requests
+
+    from backend.utilities.db.encryption import prepare_secret_for_storage
+
+    monkeypatch.delenv(outbound.ENV_ALLOWED_PRIVATE, raising=False)
+    calls = []
+    monkeypatch.setattr(requests, "request", lambda *a, **k: calls.append(a) or None)
+    engine, _ = world
+    with Session(engine) as s:
+        team = s.get(Team, 1)
+        team.integration_settings = {**(team.integration_settings or {}), "jira": {
+            "url": "https://10.232.0.45", "email": "qa@example.com",
+            "api_token": prepare_secret_for_storage("t0ken-x", None)}}
+        s.add(team)
+        s.commit()
+    from backend.utilities.cbom_sources.settings import get_or_create_settings
+
+    with Session(engine) as s:
+        settings = get_or_create_settings(s, 1)
+        settings.jira_project_key = "SEC"
+        s.add(settings)
+        s.commit()
+    out = _ticket(api, "jira", _click())
+    assert out["ok"] is False and out["status"] == "failed" and "private address" in out["message"]
+    test = api("POST", "/1/integrations/jira/test").json()
+    assert test["ok"] is False and "private address" in test["message"]
+    assert calls == []

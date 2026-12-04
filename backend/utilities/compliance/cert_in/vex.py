@@ -414,7 +414,13 @@ def _sbom_bom_vulnerabilities(
             f"{scanner}). Exploitability has not been assessed; triage it to "
             "exploitable, resolved, or not_affected with a justification."
         )
-        if "dss:version_guessed_from" in props:
+        if str(props.get("dss:version_guessed_from") or "").startswith("ref "):
+            detail += (
+                " The version is a branch or tag ref, not a fixed release (staging "
+                "QA round 3, N-Q2-4): pin it to a commit SHA or a fixed version and "
+                "rescan."
+            )
+        elif "dss:version_guessed_from" in props:
             detail += (
                 " The version was read from a version range in the manifest (its "
                 "lower bound): pin and rescan."

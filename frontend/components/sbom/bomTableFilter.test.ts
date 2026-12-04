@@ -63,6 +63,6 @@ test("licence and hash coverage are counted like the PDF's minimum-elements tabl
       { name: "" },
     ],
   };
-  assert.deepEqual(bomCoverage(offline), { total: 3, licensed: 1, hashed: 1, registry: "off: no registry lookup" });
-  assert.deepEqual(bomCoverage(null), { total: 0, licensed: 0, hashed: 0, registry: "" });
+  assert.deepEqual(bomCoverage(offline), { total: 3, licensed: 1, hashed: 1, registry: "off: no registry lookup", graph: "" });
+  assert.deepEqual(bomCoverage(null), { total: 0, licensed: 0, hashed: 0, registry: "", graph: "" });
 });

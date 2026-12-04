@@ -20,6 +20,7 @@ promoted properties. It does NOT compute scores.
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +41,7 @@ from aibom.model.result import (
 from aibom.scan.parsers.config_json import parse_config
 from aibom.scan.parsers.dataset_card import parse_dataset_card
 from aibom.scan.parsers.model_card import ParsedModelCard, parse_model_card
-from aibom.scan.parsers.model_file import find_model_files, sha256_hash
+from aibom.scan.parsers.model_file import find_model_files, model_file_ref, sha256_hash
 from aibom.scan.registry import ScanContext, Scanner, register
 from aibom.scan.safe_files import is_regular_file
 
@@ -73,8 +74,53 @@ def _find_dataset_cards(root: Path) -> list[Path]:
     ]
 
 
+#: sub-folders a model repository keeps its own weight variants in (Hugging Face
+#: ``onnx/model_quantized.onnx``, ``openvino/…``): weights there belong to the card
+_VARIANT_DIRS = frozenset(
+    {"onnx", "openvino", "quantized", "fp16", "int8", "int4", "gguf", "ggml", "weights"}
+)
+_OWN_MARKERS = ("readme.md", "model_card.md", "config.json")
+
+
+def own_weight_files(root: Path, card_path: Path) -> list[Path]:
+    """The weight files a model card describes (review 6184914027 of #549, M2): those in
+    the card's own folder or its weight-variant sub-folders, and any other file the card
+    or the folder's ``config.json`` names. A vendored weight elsewhere
+    (``third_party/other-vendor-model/pytorch_model.bin``) is another maker's model:
+    it never takes this card's licence or card."""
+    home = card_path.parent
+    named = ""
+    for text_file in (card_path, home / "config.json"):
+        if is_regular_file(text_file):
+            with contextlib.suppress(OSError):
+                named += text_file.read_text(encoding="utf-8", errors="replace")
+    return [wf for wf in find_model_files(root) if _owned(wf, root, home, named)]
+
+
+def _owned(wf: Path, root: Path, home: Path, named: str) -> bool:
+    try:
+        rel = wf.relative_to(home)
+    except ValueError:
+        rel = None
+    in_variant_dir = (
+        rel is not None
+        and len(rel.parts) > 1
+        and rel.parts[0].lower() in _VARIANT_DIRS
+        and not any(
+            is_regular_file(home.joinpath(*rel.parts[:i]) / m)
+            for i in range(1, len(rel.parts))
+            for m in _OWN_MARKERS
+        )
+    )
+    return (
+        (rel is not None and len(rel.parts) == 1)
+        or in_variant_dir
+        or wf.relative_to(root).as_posix() in named
+    )
+
+
 def _build_model(
-    card: ParsedModelCard, config_params: dict, weights_root: Path
+    card: ParsedModelCard, config_params: dict, weights: list[Path]
 ) -> ModelComponent:
     model_card = ModelCard(
         approach_type=config_params.get("approach_type"),
@@ -97,7 +143,7 @@ def _build_model(
         uses_sensitive_personal_information=card.uses_sensitive_personal_information,
         human_oversight=card.human_oversight,
     )
-    hashes = [sha256_hash(p) for p in find_model_files(weights_root)] or None
+    hashes = [sha256_hash(p) for p in weights] or None
     return ModelComponent(
         bom_ref=card.bom_ref,
         name=card.name,
@@ -229,17 +275,19 @@ class ModelRepoScanner(Scanner):
             return
 
         config_params = parse_config(root / "config.json")
-        model = _build_model(card, config_params, root)
+        weights = own_weight_files(root, card_path)
+        model = _build_model(card, config_params, weights)
         ctx.add_component(model)
         ctx.subject = card.application or MetadataComponent(
             name=card.name, version=card.version
         )
         ctx.properties = _bom_properties(card)
 
-        # Link the model to each weight FILE (emitted as its own component by the
-        # model-file scanner, which runs first) via a depends_on edge.
-        for wf in find_model_files(root):
-            ref = f"modelfile-{wf.name.lower()}"
+        # Link the model to each of ITS weight files (emitted as its own component by
+        # the model-file scanner, which runs first) via a depends_on edge; a vendored
+        # weight elsewhere in the repository is not this model's (review 6184914027 M2)
+        for wf in weights:
+            ref = model_file_ref(root, wf)
             if ctx.has_ref(ref):
                 ctx.add_edge(model.bom_ref, REL_DEPENDS_ON, ref)
 

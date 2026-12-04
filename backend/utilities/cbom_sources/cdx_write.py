@@ -6,7 +6,8 @@ platform knows (``Links``). D11 / audit A-14: "linked to applications and owners
 * a certificate ``dependsOn`` its signature algorithm and subject public key (``signatureAlgorithmRef`` /
   ``subjectPublicKeyRef``), a key or other related material ``dependsOn`` its algorithm (``algorithmRef``), a protocol
   ``dependsOn`` the algorithms its cipher suites reference and its ``cryptoRefArray``: the uses relation of
-  CycloneDX 1.6;
+  CycloneDX 1.6; a protocol also ``provides`` the algorithms of the cipher suites it offers (CycloneDX 1.6
+  ``dependencies[].provides``: the endpoint implements them; staging QA stg3 Q4-02);
 * every application a component names (``zs:application``, the C5 metadata of the source that collected it, or of
   every source that observes an estate asset) becomes one ``application`` component (``zs-application-<hash>``,
   ``zs:component_role`` = ``application``, one ``zs:owner`` per owner its assets' sources name) that ``dependsOn`` those
@@ -40,6 +41,15 @@ def _uses(crypto: Any) -> list[str]:
     return out
 
 
+def _provides(crypto: Any) -> list[str]:
+    """The algorithms a protocol implements: those of the cipher suites it offers (``cipherSuites[].algorithms``)."""
+    proto = crypto.get("protocolProperties") if isinstance(crypto, dict) else None
+    out: list[str] = []
+    for suite in (proto or {}).get("cipherSuites") or []:
+        out += [a for a in (suite.get("algorithms") or []) if isinstance(a, str)] if isinstance(suite, dict) else []
+    return out
+
+
 def application_ref(name: str) -> str:
     return "zs-application-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:16]
 
@@ -50,6 +60,7 @@ class Links:
     def __init__(self) -> None:
         self.refs: set[str] = set()
         self.uses: dict[str, list[str]] = {}
+        self.provides: dict[str, list[str]] = {}
         self.apps: dict[str, dict[str, Any]] = {}
 
     def observe(self, components: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
@@ -60,6 +71,9 @@ class Links:
                 uses = _uses(comp.get("cryptoProperties"))
                 if uses:
                     self.uses[ref] = uses
+                provides = _provides(comp.get("cryptoProperties"))
+                if provides:
+                    self.provides[ref] = provides
                 props = [p for p in comp.get("properties") or [] if isinstance(p, dict)]
                 owners = [str(p.get("value")) for p in props if p.get("name") == "zs:owner" and p.get("value")]
                 for p in props:
@@ -82,8 +96,10 @@ class Links:
         out = []
         for ref, uses in self.uses.items():
             targets = sorted({t for t in uses if t in self.refs and t != ref})
-            if targets:
-                out.append({"ref": ref, "dependsOn": targets})
+            provided = sorted({t for t in self.provides.get(ref, ()) if t in self.refs and t != ref})
+            if targets or provided:
+                out.append({"ref": ref, **({"dependsOn": targets} if targets else {}),
+                            **({"provides": provided} if provided else {})})
         for app in self.apps.values():
             out.append({"ref": app["ref"], "dependsOn": sorted(set(app["refs"]))})
         return sorted(out, key=lambda d: d["ref"])

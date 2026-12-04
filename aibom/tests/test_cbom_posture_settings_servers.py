@@ -310,6 +310,30 @@ def test_strong_nginx_cipher_is_not_a_weak_suite(tmp_path) -> None:
     assert "weak_suites" not in fact.get("net", {})
 
 
+def test_mixed_nginx_cipher_list_names_only_the_weak_suites(tmp_path) -> None:
+    """Q4-01: a strong ECDHE-GCM suite in a declared list is never called weak."""
+    from aibom.cbom.normalize import normalize_crypto
+    from aibom.cbom.pipeline import scan_crypto
+
+    (tmp_path / "nginx.conf").write_text(
+        "server {\n"
+        "  listen 443 ssl;\n"
+        "  ssl_ciphers RC4-SHA:DES-CBC3-SHA:ECDHE-RSA-AES128-GCM-SHA256;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    run = normalize_crypto(scan_crypto(tmp_path), duration_of_scan=0.0)
+    fact = next(
+        row for row in run["cbom_posture"]["facts"] if row["kind"] == "tls_endpoint"
+    )
+    weak = {row["suite"]: row["reasons"] for row in fact["net"]["weak_suites"]}
+    assert set(weak) == {"TLS_RSA_WITH_RC4_128_SHA", "TLS_RSA_WITH_3DES_EDE_CBC_SHA"}
+    assert "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" not in weak
+    assert any("RC4" in reason for reason in weak["TLS_RSA_WITH_RC4_128_SHA"])
+    assert any("SWEET32" in reason for reason in weak["TLS_RSA_WITH_3DES_EDE_CBC_SHA"])
+    assert all(reasons != ["weak cipher suite"] for reasons in weak.values())
+
+
 def test_weak_apache_cipher_is_a_protocol_finding(tmp_path) -> None:
     from aibom.cbom.pipeline import scan_crypto
 
@@ -2066,3 +2090,26 @@ def test_dh_reader_rejects_short_and_garbage() -> None:
     assert prime_bits(b"") is None
     assert prime_bits(b"\xff") is None
     assert prime_bits(b"\x02\x01\x02") is None
+
+
+def test_colon_joined_spring_cipher_list_is_split_per_suite(tmp_path) -> None:
+    """PR #548 review m5: a colon-joined list was one token (the strong suite
+    printed inside the weak row). Each suite is its own row; only RC4 is weak."""
+    from aibom.cbom.normalize import normalize_crypto
+    from aibom.cbom.pipeline import scan_crypto
+
+    (tmp_path / "application.properties").write_text(
+        "server.port=8443\n"
+        "server.ssl.enabled=true\n"
+        "server.ssl.ciphers=TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"
+        ":TLS_RSA_WITH_RC4_128_SHA\n",
+        encoding="utf-8",
+    )
+    run = normalize_crypto(scan_crypto(tmp_path), duration_of_scan=0.0)
+    rows = [
+        row
+        for fact in run["cbom_posture"]["facts"]
+        for row in (fact.get("net") or {}).get("weak_suites") or []
+    ]
+    assert rows, run["cbom_posture"]["facts"]
+    assert {row["suite"] for row in rows} == {"TLS_RSA_WITH_RC4_128_SHA"}

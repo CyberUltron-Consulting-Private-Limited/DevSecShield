@@ -11,6 +11,7 @@ import { Download, Search } from "lucide-react";
 import { DEFAULT_BOM_VIEW, emptyBomMessage, filterBomRows, isVulnerableRow, type BomView } from "./bomTableFilter";
 import {
   bomCoverage,
+  graphStateText,
   inventoryRowsFromCycloneDx,
   overallComplianceFromBom,
   type SbomComplianceStatus,
@@ -111,6 +112,15 @@ export default function SbomBillOfMaterialsTable({
             >
               Hashes {coverage.hashed}/{coverage.total}
             </Badge>
+            {graphStateText(coverage.graph) ? (
+              <Badge
+                variant="outline"
+                data-testid="sbom-graph-state"
+                title="How much of the dependency graph the inventory tools declared (CycloneDX compositions)"
+              >
+                {graphStateText(coverage.graph)}
+              </Badge>
+            ) : null}
             {onDownload ? (
               <Button
                 type="button"

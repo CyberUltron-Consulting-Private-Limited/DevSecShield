@@ -101,7 +101,12 @@ def test_run_cbom_has_oids_dependencies_and_owners(api, world):
     meta = {p["name"]: p["value"] for p in doc["metadata"]["properties"]}
     assert meta["zs:asset_count"] == str(len(assets))
     x = api("GET", f"/1/cbom/sources/runs/{run['id']}/cbom?format=xml").content
-    assert xml_errors(x) == [] and b"<dependencies>" in x and b'provides' not in x
+    # staging QA stg3 Q4-02: ``provides`` (CycloneDX 1.6 "implements") is written only for a protocol's offered
+    # cipher-suite algorithms (test_cbom_stg3_q4_run_cbom.py); these assets list no suite, so none here, and every
+    # ``provides`` anywhere names algorithm components of the same document
+    assert xml_errors(x) == [] and b"<dependencies>" in x and b"provides" not in x
+    for dep in doc["dependencies"]:
+        assert all(by_ref[t]["cryptoProperties"]["assetType"] == "algorithm" for t in dep.get("provides", ()))
 
 
 # ----------------------------------------------------------------------------- run VEX: only BOM components (item 4)

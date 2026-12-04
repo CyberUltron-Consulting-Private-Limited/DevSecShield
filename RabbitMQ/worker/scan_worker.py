@@ -742,6 +742,9 @@ try:
             # duration_of_scan, plus additive ai_bom_spdx/sarif/graph/scores).
             from aibom.integrations.devsecshield import scan_to_devsecshield
 
+            # this scan run's id seeds the BOM's serialNumber: two scans of one inventory are two documents
+            document_id = str(getattr(self.request, "id", "") or "") or None
+
             def _progress(pct: float, message: str) -> None:
                 state_update_writer.write_progress_percentage(pct)
 
@@ -752,7 +755,8 @@ try:
                     state_update_writer=state_update_writer,
                 )
                 return scan_to_devsecshield(
-                    str(agent.directory), level=4, progress=_progress
+                    str(agent.directory), level=4, progress=_progress,
+                    document_id=document_id,
                 )
             elif zip_context:
                 agent = AIBOMAgent(
@@ -761,24 +765,20 @@ try:
                     state_update_writer=state_update_writer,
                 )
                 return scan_to_devsecshield(
-                    str(agent.directory), level=4, progress=_progress
+                    str(agent.directory), level=4, progress=_progress,
+                    document_id=document_id,
                 )
             elif file_context:
-                # Re-ingesting an existing AI-BOM file is a distinct capability
-                # the directory-scanning engine does not cover; keep the in-tree
-                # agent for this path.
+                # An uploaded AI-BOM file: the engine imports it (results, counts, CycloneDX / SPDX / SARIF from the
+                # file; QA stg3 Q3-02); the LLM review only adds advisories grounded in the file's components.
                 agent = AIBOMAgent(
                     aibom_file_context=file_context,
                     scan_binaries=scan_binaries,
                     state_update_writer=state_update_writer,
                 )
-                result = agent.run_agent()
-                return {
-                    "results": agent.to_dict_list(result),
-                    "ai_bom_json": agent.get_aibom_json(),
-                    "ai_bom_compliance": agent.get_compliance_report(),
-                    "duration_of_scan": time.time() - start_time,
-                }
+                out = agent.run_file_import(document_id=document_id)
+                out["duration_of_scan"] = time.time() - start_time
+                return out
             else:
                 raise Exception("Unable to run ai_bom scan with the provided context")
 

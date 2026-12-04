@@ -131,8 +131,12 @@ def test_run_assets_list_each_resource_once(engine):
 def test_run_posture_counts_equal_the_run_list(engine):
     run_id = _store(engine)
     with Session(engine) as s:
-        posture = POSTURE.run_posture(s, team_id=1, run_id=run_id, risk_model=None)
+        # staging QA round 3 R3-03: the run's surfaces read posture with its quantum findings (/posture serves it)
+        from backend.utilities.cbom_sources import run_quantum as RQ
+
+        posture = RQ.with_quantum(s, 1, run_id, POSTURE.run_posture(s, team_id=1, run_id=run_id, risk_model=None))
         listed = _list(s, run_id)
+        RA.quantum_items(listed["items"], RQ.quantum_findings(s, 1, run_id))
         assert posture["assets"] == len([i for i in listed["items"] if i["type"] != "coverage"]) == 229
         impacts = Counter(i["impact"] for i in listed["items"] if i["impact"])
         assert posture["impacts"] == {k: impacts.get(k, 0) for k in ("Critical", "High", "Medium", "Low")}

@@ -90,10 +90,10 @@ def test_schedule_api_validation_and_permissions(api, world):
     assert r.status_code == 201, r.text
     sched = r.json()["schedule"]
     assert sched["next_run_at"].endswith("Z") and sched["soc_ack"] is False
-    for bad, msg in (({"time_of_day": "25:00"}, "time_of_day"), ({"frequency": "weekly"}, "weekday"),
-                     ({"frequency": "monthly", "monthday": 31}, "Day of month"), ({"include": {}}, "include"),
+    for bad, msg in (({"time_of_day": "25:00"}, "Time of day"), ({"frequency": "weekly"}, "Weekday"),
+                     ({"frequency": "monthly", "monthday": 31}, "Day of month"), ({"include": {}}, "Include"),
                      ({"include": {"network": True}}, "soc_ack"), ({"source_ids": [999]}, "source_ids"),
-                     ({"name": "<b>"}, "name")):
+                     ({"name": "<b>"}, "Name")):
         bad_r = api("POST", "/1/cbom/sources/schedules", json={**base, **bad})
         assert bad_r.status_code == 400 and msg in bad_r.json()["detail"], (bad, bad_r.text)
     ok = api("POST", "/1/cbom/sources/schedules", json={**base, "name": "net", "include": {"network": True}, "soc_ack": True})

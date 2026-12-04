@@ -54,6 +54,15 @@ def library_purl(name: str | None, version: str | None, ecosystem: str | None) -
     return f"pkg:generic/{raw}@{version}" if version else f"pkg:generic/{raw}"
 
 
+# The language runtime's own crypto ("hashlib (stdlib)", "Go crypto (stdlib)", "JCA/JCE (javax.crypto)"): no registry
+# publishes it, so it gets no package URL ("pkg:maven/JCA/JCE" named a Maven group that does not exist).
+_PLATFORM = re.compile(r"\((?:stdlib|java\.security|javax\.crypto|Java)\)\s*$|^JCA/JCE\b", re.I)
+
+
+def _platform_library(name: str) -> bool:
+    return bool(_PLATFORM.search(name.strip()))
+
+
 def _props(component: dict[str, Any]) -> dict[str, str]:
     out = {}
     for prop in component.get("properties") or []:
@@ -71,8 +80,8 @@ def with_library_purls(bom: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(comp, dict) or comp.get("type") != "library" or comp.get("purl"):
             continue
         props = _props(comp)
-        if props.get("crypto:language") in ("python", "java", "go") and "stdlib" in str(comp.get("name") or ""):
-            continue  # standard library modules are not packages
+        if _platform_library(str(comp.get("name") or "")):
+            continue  # standard library modules are not packages: no purl (staging QA round 3, m-Q2-20)
         eco = ecosystem_of(props.get("crypto:ecosystem")) or ecosystem_of(props.get("crypto:language"))
         if not eco:
             continue

@@ -80,6 +80,8 @@ _KIND_TO_AI_TYPE = {
     "service": "external_provider",
     "cloud_service": "external_provider",
     "endpoint": "external_provider",
+    # a hardcoded key is a credential, never a provider (QA stg3 Q3-08)
+    "secret": "secret_credential",
 }
 
 # flag.code -> Impact (overrides the severity default below).
@@ -726,6 +728,7 @@ def run_native_scan(
     allowlist: str | Path | None = None,
     progress: ProgressCb | None = None,
     attestations: dict[str, dict[str, str]] | None = None,
+    document_id: str | None = None,
 ) -> ScanResult:
     """Invoke the engine: scan the target, then run compliance. Lanes intact.
 
@@ -742,6 +745,7 @@ def run_native_scan(
     from aibom.emit.identity import utc_now
 
     result.generated_at = utc_now()
+    result.document_id = document_id  # the host's scan-run id: one serial per scan
     _report(progress, 70, "mapping compliance frameworks")
     # tri-state compliance: pass/fail (graph) + out_of_scope (framework N/A) +
     # not_bom_evidenceable (process evidence) -> pass_with_evidence via attestations.
@@ -757,6 +761,7 @@ def scan_to_devsecshield(
     allowlist: str | Path | None = None,
     progress: ProgressCb | None = None,
     attestations: dict[str, dict[str, str]] | None = None,
+    document_id: str | None = None,
 ) -> dict[str, Any]:
     """One-call entry for the worker: scan + normalize -> locked run-object.
 
@@ -770,6 +775,7 @@ def scan_to_devsecshield(
         allowlist=allowlist,
         progress=progress,
         attestations=attestations,
+        document_id=document_id,
     )
     out = normalize(result, duration_of_scan=time.monotonic() - start)
     _report(progress, 100, "scan complete")

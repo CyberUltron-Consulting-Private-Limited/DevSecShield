@@ -10,6 +10,14 @@ Runs of team 1 (newest last):
 * ``partial``: a Linux fleet read (TLS endpoint, its self-signed certificate, an SSH host key) and a Kubernetes source
   that failed with ``auth_failed`` (one coverage row);
 * ``failed``: a database source that could not be reached (no row).
+
+Staging QA round 3 lane q1 (3 Dec 2026, ``qa/stg3/q1``) adds two optional runs (``STG3_RUNS``), not in the default set:
+
+* ``cmdb``: a CMDB-imported Linux source with hundreds of assets (staging "CMDB payments production": 300 SSH host
+  keys here) read successfully;
+* ``relapse``: the CMDB source AND the Linux fleet of ``partial`` fail on their next attempt (staging: 11 sources whose
+  latest attempt failed after an earlier success). The views count them from their last completed collection; the
+  estate marks their assets ``not_read``.
 """
 from __future__ import annotations
 
@@ -54,6 +62,16 @@ K8S_GAP = {"type": "coverage", "target": "k8s-prod.bank.local", "location": "k8s
            "name": "Kubernetes API not read", "facts": {"reason": "auth_failed", "detail": "401 Unauthorized"}}
 
 
+STG3_RUNS = ("every", "aws", "partial", "failed", "cmdb", "relapse")
+CMDB_HOSTS = 300
+
+
+def cmdb_assets(n: int = CMDB_HOSTS) -> list[dict[str, Any]]:
+    from test_cbom_sources_as_results import HOST_KEY
+
+    return [{**HOST_KEY, "target": f"10.50.{i // 250}.{i % 250}", "name": f"RSA host key {i}"} for i in range(n)]
+
+
 class QA3Team:
     def __init__(self, path: Path, *, delete: bool = True, runs: tuple[str, ...] = ("every", "aws", "partial",
                                                                                      "failed")):
@@ -94,6 +112,15 @@ class QA3Team:
         if "failed" in runs:
             self.run("failed", "failed", [("Core banking Oracle", "database", "failure", "failed", [],
                                            "unreachable: connection timed out")])
+        if "cmdb" in runs:
+            self.run("cmdb", "done", [("CMDB payments production", "linux_servers", "success", "ok", cmdb_assets(),
+                                       None)])
+        if "relapse" in runs:
+            groups = [("CMDB payments production", "linux_servers", "failure", "failed", [], "host_key_changed")]
+            if "partial" in runs:
+                groups.append(("Mumbai DC linux fleet", "linux_servers", "failure", "failed", [],
+                               "unreachable: connection timed out"))
+            self.run("relapse", "failed", groups)
         if delete and "every" in runs:
             self.delete("Legacy DMZ appliance")
 

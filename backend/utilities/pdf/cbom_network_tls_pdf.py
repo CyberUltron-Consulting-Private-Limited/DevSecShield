@@ -32,6 +32,7 @@ from backend.utilities.pdf.cbom_deliverable_common import (
 )
 from backend.utilities.pdf.cbom_deliverable_common import section_heading as _section_heading
 from backend.utilities.pdf.cbom_pdf_outline import Bookmark
+from backend.utilities.pdf.cbom_risk_register_pdf import breakable
 from backend.utilities.pdf.report_branding import REPORT_META
 
 DOCUMENT_NUMBER = 7  # SOW D7 (REPORT_META sow_id; the Document ID reads it)
@@ -68,8 +69,7 @@ def _legacy(fact: dict[str, Any]) -> bool:
 
 
 def _weak(fact: dict[str, Any]) -> bool:
-    suites = common.net_of(fact).get("weak_suites")
-    return bool(common.as_rows(suites))
+    return bool(NE.stored_weak_suites(common.net_of(fact).get("weak_suites")))
 
 
 @dataclass(frozen=True)
@@ -239,6 +239,11 @@ def _scoped(view: TeamCbomView) -> tuple[TeamCbomView, _Model]:
     return replace(view, posture=scoped_posture), model
 
 
+def c_or_worse_count(model: Any) -> int:
+    """D7's "Grade C or worse" card: ``Grade.c_or_worse``, the rule the run API record carries too (Rule P)."""
+    return sum(1 for e in model.tls if e.grade.letter != "-" and e.grade.c_or_worse)
+
+
 def _kpi(view: object, model: _Model, width: float) -> Flowable:
     endpoints = _endpoints(view)
     legacy = sum(1 for fact in endpoints if _legacy(fact))
@@ -247,8 +252,8 @@ def _kpi(view: object, model: _Model, width: float) -> Flowable:
     tools = sorted({str(item.get("tool") or "unknown") for item in imports})
     assessed, total, _missing, _partial = common.coverage_numbers(view)
     tool_text = ", ".join(f"{tool}" for tool in tools) if tools else "none"
-    graded = [e.grade.letter for e in model.tls if e.grade.letter != "-"]
-    poor = sum(1 for letter in graded if letter in ("C", "D", "E", "F", "T", "M"))
+    graded = [e.grade for e in model.tls if e.grade.letter != "-"]
+    poor = c_or_worse_count(model)
     cards = [
         ("Endpoints", common.kpi_text(view, len(endpoints)), "Unique host:port, static, imported, probed"),
         ("Legacy protocol", common.kpi_text(view, legacy), "SSLv3, TLS 1.0 or TLS 1.1 offered"),
@@ -276,7 +281,10 @@ def _kx(net: dict[str, Any]) -> str:
     kx = net.get("kx") if isinstance(net.get("kx"), dict) else {}
     bits = kx.get("dh_bits") or net.get("dh_bits") or ""
     curves = kx.get("curves") or net.get("curves") or []
-    curve_text = ", ".join(str(item) for item in common.as_rows(curves))
+    listed = [str(item) for item in common.as_rows(curves) if str(item).strip()]
+    named = [item for item in listed if not NE._is_sentinel_group(item)]
+    # a tool's "<NULL>" (no group negotiated) prints as a dash, never literally (Q4-04)
+    curve_text = ", ".join(named) if named or not listed else "—"
     parts = []
     if bits:
         parts.append(f"DH {bits}")
@@ -290,54 +298,53 @@ def _cert_summary(net: dict[str, Any]) -> str:
     if not cert:
         return ""
     subject = cert.get("subject") or ""
-    after = cert.get("not_after") or ""
+    after = str(cert.get("not_after") or "")[:10]  # the date: the time of day never decides a register row
     return f"{subject} until {after}".strip()
 
 
+def _handshake_notes(net: dict[str, Any]) -> str:
+    """Forward secrecy, downgrade protection and HSTS in one cell (each only when read)."""
+    hsts = net.get("hsts")
+    parts = [str(net.get("fs") or ""), str(net.get("downgrade") or ""), f"HSTS {hsts}" if hsts else ""]
+    return "; ".join(p for p in parts if p)
+
+
+# staging QA stg3 Q4-03 (Q3-10): 10 columns, not 13 (TLS 1.3 is in the protocol table, FS / downgrade / HSTS share one
+# cell, HSTS was always empty on its own), and every cell breaks only after a separator so a finding code, a suite
+# name, a date or an ARN is never cut mid-word
+_REGISTER_HEADERS = ("Endpoint", "Evidence", "Min / max", "Grade", "Weak suites", "Key exchange",
+                     "Handshake notes (FS, downgrade, HSTS)", "Certificate", "Finding codes", "Location")
+# Endpoint keeps room for "host:port discrepancy" on one line; Location wraps its ARN at separators
+_REGISTER_WEIGHTS = (134, 62, 46, 58, 30, 72, 92, 80, 82, 108)
+_UNBROKEN = frozenset({1})  # Evidence ("probed:CBOM Sources", "imported:testssl"): wraps at its space only
+
+
 def _endpoint_register(view: object, styles: Styles, width: float) -> list[Flowable]:
+    widths = common.fit_widths(_REGISTER_WEIGHTS, width)
     rows = []
     for fact in _endpoints(view):
         net = common.net_of(fact)
-        weak_suites = common.as_rows(net.get("weak_suites"))
-        rows.append(
-            [
-                _mark(fact, common.endpoint_label(fact)),
-                common.evidence_kind(fact),
-                f"{net.get('min') or ''} / {net.get('max') or ''}".strip(" /"),
-                _protocol_word(net, "1.3"),
-                net.get("grade") or "",
-                len(weak_suites),
-                _kx(net),
-                net.get("fs") or "",
-                net.get("hsts") or "",
-                net.get("downgrade") or "",
-                _cert_summary(net),
-                common.codes_cell(fact),
-                _where(fact),
-            ]
-        )
+        weak_suites = NE.stored_weak_suites(net.get("weak_suites"))
+        cells = [
+            _mark(fact, common.endpoint_label(fact)),
+            common.evidence_kind(fact),
+            f"{net.get('min') or ''} / {net.get('max') or ''}".strip(" /"),
+            net.get("grade") or "",
+            len(weak_suites),
+            _kx(net),
+            _handshake_notes(net),
+            _cert_summary(net),
+            common.codes_cell(fact),
+            _where(fact),
+        ]
+        rows.append([cell if isinstance(cell, int) or i in _UNBROKEN else breakable(cell, w)
+                     for i, (cell, w) in enumerate(zip(cells, widths))])
     return [
         *section_heading("Endpoint register", styles),
         *common.register(
-            (
-                "Endpoint",
-                "Evidence",
-                "Min / max",
-                "TLS 1.3",
-                "Grade",
-                "Weak suites",
-                "Key exchange",
-                "FS",
-                "HSTS",
-                "Downgrade",
-                "Certificate",
-                "Finding codes",
-                "Location",
-            ),
+            _REGISTER_HEADERS,
             rows,
-            # Location holds an ARN and the sources that read it: the widest column (pre-staging QA 3, Q3-10: at 54 it
-            # wrapped an ARN a few characters per line)
-            (130, 60, 40, 30, 34, 30, 46, 42, 46, 38, 46, 52, 120),
+            _REGISTER_WEIGHTS,
             width,
             styles,
             view=view,
@@ -385,10 +392,9 @@ def suite_label(name: Any) -> str:
 def _weak_suites(view: object, styles: Styles, width: float) -> list[Flowable]:
     rows = []
     for fact in _endpoints(view):
-        for suite in common.as_rows(common.net_of(fact).get("weak_suites")):
-            mapped = common.as_mapping(suite) or {"suite": suite}
+        for mapped in NE.stored_weak_suites(common.net_of(fact).get("weak_suites")):
             reasons = mapped.get("reasons") or []
-            reason_text = "; ".join(str(item) for item in common.as_rows(reasons))
+            reason_text = "; ".join(NE.weak_reason_label(item) for item in common.as_rows(reasons))
             rows.append([common.endpoint_label(fact), suite_label(mapped.get("suite")), reason_text])
     return [
         *section_heading("Weak cipher suites", styles),
@@ -605,22 +611,29 @@ def _grade_rubric(styles: Styles, width: float) -> list[Flowable]:
     ]
 
 
+_GRADES_WEIGHTS = (90, 45, 50, 30, 125, 45, 100, 70, 90, 75)
+
+
 def _grades(model: _Model, styles: Styles, width: float) -> list[Flowable]:
+    widths = common.fit_widths(_GRADES_WEIGHTS, width)
     rows = []
     for e in model.tls:
         facts = e.observed.facts
-        rows.append([
+        cells = [
             e.key, e.service, e.grade.text, "" if e.grade.score is None else e.grade.score,
             "; ".join(e.grade.reasons), facts.get("negotiated_version") or "",
             suite_label(facts.get("negotiated_cipher")), ", ".join(e.groups),
             "complete" if not e.grade.provisional else "incomplete: " + "; ".join(e.not_read[:3]),
             _seen(e.observed),
-        ])
+        ]
+        # Q4-03: a suite or group name breaks after "_" or "-", never mid-word (TLS_AES_256_GCM_SHA38 / 4)
+        rows.append([breakable(c, w) if i in (0, 6, 7) and isinstance(c, str) else c
+                     for i, (c, w) in enumerate(zip(cells, widths))])
     return [
         *section_heading("TLS endpoint grades", styles),
         *_table(("Endpoint", "Service", "Grade", "Score", "Caps and trust", "Negotiated", "Cipher",
                           "Groups", "Suite enumeration", "Source"), rows,
-                         (90, 50, 50, 30, 130, 45, 100, 60, 90, 75), width, styles, "graded endpoints",
+                         _GRADES_WEIGHTS, width, styles, "graded endpoints",
                          # every cap, trust issue and warning, and every source, printed whole (review 6058574998
                          # F4: a legacy appliance's 528 characters ended in "..."); the grade has at most one reason
                          # per rubric rule, so the rubric's own bound holds for the cell

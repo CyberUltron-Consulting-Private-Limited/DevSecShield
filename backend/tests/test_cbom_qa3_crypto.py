@@ -230,7 +230,7 @@ def test_cnsa_sources_are_the_2022_advisory_and_the_faq_dates_are_printed() -> N
 
     rows = T.pqc_timeline_rows()
     pairs = next(r for r in rows if "prefer by / exclusively by" in r.milestone)
-    assert pairs.source == "NSA CNSA 2.0 advisory (Sept 2022)"
+    assert pairs.source == "NSA CNSA 2.0 advisory (May 2025 re-issue of Sept 2022)"
     faq = next(r for r in rows if "1 Jan 2027" in r.milestone)
     assert faq.url.endswith("CSI_CNSA_2.0_FAQ_.PDF") and "FAQ" in faq.source
     for date in ("1 Jan 2027", "31 Dec 2030", "31 Dec 2031"):

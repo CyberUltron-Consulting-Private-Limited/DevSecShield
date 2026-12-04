@@ -419,12 +419,21 @@ def bom_dict_from_scan_data(
     if not isinstance(bom, dict):
         return None
     if scan_type == "sbom_sca":
-        return overlay_compliance_on_bom(
+        served = overlay_compliance_on_bom(
             bom,
             compliance if isinstance(compliance, dict) else None,
             findings=findings,
             subject_name=subject_name,
         )
+        # Rule P (review 6185634361 M3): a result stored under older rules is not stamped on the served document;
+        # the one the page, the PDF and the pack read is (sbom_compliance_model.current)
+        from backend.utilities.compliance import sbom_compliance_model
+
+        if isinstance(served, dict) and not sbom_compliance_model.is_current(scan_data):
+            fresh = sbom_compliance_model.recompute(scan_data, served)
+            if fresh is not None and fresh != compliance:
+                return overlay_compliance_on_bom(bom, fresh, findings=findings, subject_name=subject_name)
+        return served
     if scan_type == "cbom":
         # library components get a purl (SBOM link); every export and its signature are built here, so they agree.
         # The served CBOM names the repository, carries each asset's grade / PQC class / fix class and lists the

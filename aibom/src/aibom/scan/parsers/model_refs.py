@@ -392,7 +392,8 @@ def find_model_refs_ctx(
     ``reference_type`` is ``"usage"`` (the code loads/calls the model) or
     ``"catalog"`` (the name appears in a supported-model list/registry/doc). A
     name seen in BOTH contexts is promoted to ``"usage"`` (real use dominates).
-    De-dup is case-insensitive; first occurrence's casing is kept.
+    De-dup is case-insensitive; the casing of the first string literal naming it is
+    kept (the API id), else the first occurrence's.
 
     ``lang`` (``py`` / ``js``, :func:`aibom.scan.parsers.code_text.language_of`)
     marks ``text`` as source code: a reference inside a comment, such as the
@@ -427,6 +428,7 @@ def find_model_refs_ctx(
 
     found: dict[str, tuple[str, str]] = {}
     casing: dict[str, str] = {}
+    literal_casing: set[str] = set()
     from aibom.scan.parsers.ollama_tags import is_ollama_family, valid_tag
 
     for pos, name, vendor in _matches(text):
@@ -451,6 +453,13 @@ def find_model_refs_ctx(
             rtype = "usage"
         else:
             rtype = _classify(line, prev, text[start:pos])
+        # the spelling of the API id the code passes (a string literal, "gpt-4o")
+        # wins over prose ("OpenAI Vision (GPT-4o)" in a docstring; QA stg3 Q3-09)
+        quote = text[pos - 1] if pos > 0 else ""
+        literal = quote in ("'", '"') and text[pos + len(name) :][:1] == quote
+        if literal and low not in literal_casing:
+            casing[low] = name
+            literal_casing.add(low)
         casing.setdefault(low, name)
         if low not in found:
             found[low] = (vendor, rtype)

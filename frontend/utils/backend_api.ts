@@ -5381,6 +5381,10 @@ export interface CbomTlsGrade {
     if_trusted: string | null
     caps: string[]
     warnings: string[]
+    /** false: no chain-trust result was recorded (the grade reads "trust not checked (if trusted: X)") */
+    trust_checked?: boolean
+    /** THE "grade C or worse" rule (network_estate.Grade.c_or_worse), the one D7's card counts */
+    c_or_worse?: boolean
     model: string
 }
 
@@ -5420,6 +5424,11 @@ export interface CbomRunAssetItem extends CbomAsset {
 export interface CbomRunAssetPage extends Omit<CbomAssetPage, "items"> {
     items: CbomRunAssetItem[]
     findings_total?: number
+    /** staging QA round 3 R3-02: "All assets" split: the run's assets (the header's count), its coverage gaps and
+     * what since-deleted sources read; they add up to all_total */
+    asset_total?: number
+    coverage_total?: number
+    deleted_total?: number
 }
 
 export type CbomRunAssetView = "findings" | "all"

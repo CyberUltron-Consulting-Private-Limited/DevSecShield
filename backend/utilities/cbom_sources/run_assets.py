@@ -114,14 +114,17 @@ def type_label_plural(asset_type: str | None) -> str:
 
 
 # ----------------------------------------------------------------------------- filters
-def _findings_clause(changed: dict[int, dict[str, Any]]):
-    """Not ``coverage`` and an impact, by today's verdict (a row a date-based rule changed is judged by today's)."""
+def _findings_clause(changed: dict[int, dict[str, Any]], quantum: Any = ()):
+    """Not ``coverage`` and an impact, by today's verdict (a row a date-based rule changed is judged by today's), or a
+    quantum-vulnerable public-key asset ``run_quantum`` counts as a finding (staging QA round 3 R3-03)."""
     stored = CbomCollectedAsset.impact.in_(IMPACTS)  # type: ignore[union-attr]
     if changed:
         stored = and_(stored, CbomCollectedAsset.id.notin_(list(changed)))  # type: ignore[union-attr]
         today = [aid for aid, view in changed.items() if view.get("impact") in IMPACTS]
         if today:
             stored = or_(stored, CbomCollectedAsset.id.in_(today))  # type: ignore[union-attr]
+    if quantum:
+        stored = or_(stored, CbomCollectedAsset.id.in_(sorted(quantum)))  # type: ignore[union-attr]
     return and_(CbomCollectedAsset.asset_type != COVERAGE, stored)
 
 
@@ -323,9 +326,11 @@ def _status_clause(session: Session, team_id: int, run: CbomCollectionRun, statu
     return CbomCollectedAsset.id.in_(wanted) if wanted else false()  # type: ignore[union-attr]
 
 
-def findings_total(session: Session, team_id: int, run_id: int, changed: dict[int, dict[str, Any]]) -> int:
+def findings_total(session: Session, team_id: int, run_id: int, changed: dict[int, dict[str, Any]],
+                   quantum: Any = ()) -> int:
     """The run's findings judged today (the ``view=findings`` total with no other filter); a resource two jobs of the
-    run read is one finding (``resource_identity.run_fold``, as the list)."""
+    run read is one finding (``resource_identity.run_fold``, as the list). ``quantum``: ``run_quantum``'s assets (no
+    impact of their own, so never counted twice)."""
     fold = RI.run_fold(session, team_id, run_id)
     query = select(func.count()).select_from(CbomCollectedAsset).where(
         CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run_id,
@@ -335,7 +340,7 @@ def findings_total(session: Session, team_id: int, run_id: int, changed: dict[in
     if changed:
         query = query.where(CbomCollectedAsset.id.notin_(list(changed)))  # type: ignore[union-attr]
     stored = int(session.exec(query).one())
-    return stored + sum(1 for view in changed.values() if view.get("impact") in IMPACTS)
+    return stored + sum(1 for view in changed.values() if view.get("impact") in IMPACTS) + len(quantum)
 
 
 # ----------------------------------------------------------------------------- item fields
@@ -457,8 +462,23 @@ def run_item(session: Session, team_id: int, run: CbomCollectionRun, row: CbomCo
     item["also_seen"] = list(RI.run_fold(session, team_id, int(run.id or 0)).also_seen.get(int(row.id or 0), ()))
     item["source_deleted"] = row.job_id in RI.history_jobs(session, team_id, [int(run.id or 0)])[int(run.id or 0)]
     AGILITY.annotate_assets(session, team_id, jobs, [item])
+    from backend.utilities.cbom_sources import run_quantum as RQ
+
+    quantum_items([item], RQ.quantum_findings(session, team_id, int(run.id or 0)))  # as the list shows it (R3-03)
     enrich_items(session, team_id, run, [item])
     return item
+
+
+def quantum_items(items: list[dict[str, Any]], quantum: dict[int, str]) -> None:
+    """Staging QA round 3 R3-03: a quantum-vulnerable public-key asset with no impact of its own carries its quantum
+    finding's impact (``run_quantum``) in the list and the detail alike."""
+    from backend.utilities.cbom_sources import run_quantum as RQ
+
+    for item in items:
+        found = quantum.get(int(item.get("id") or 0))
+        if found and not item.get("impact"):
+            item["impact"] = found
+            item["finding"] = item.get("finding") or RQ.TITLE
 
 
 def add_code_page_fields(item: dict[str, Any]) -> None:
@@ -478,6 +498,24 @@ def add_code_page_fields(item: dict[str, Any]) -> None:
 
 
 # ----------------------------------------------------------------------------- the page
+def all_counts(session: Session, team_id: int, run_id: int, history: Any) -> dict[str, int]:
+    """``{"asset_total", "coverage_total", "deleted_total"}`` of the run's "All assets" list (folded rows aside, as the
+    list): the assets the run counts (the list row's and the header's ``asset_count``, ``posture.asset_rows``), its
+    coverage rows ("Not collected") and the rows only a since-deleted source read. They add up to ``all_total``."""
+    from sqlalchemy import case
+
+    fold = RI.run_fold(session, team_id, run_id)
+    cov = case((CbomCollectedAsset.asset_type == COVERAGE, 1), else_=0)
+    gone = case((CbomCollectedAsset.job_id.in_(list(history) or [-1]), 1), else_=0)  # type: ignore[union-attr]
+    out = {"asset_total": 0, "coverage_total": 0, "deleted_total": 0}
+    for is_cov, is_gone, n in session.exec(select(cov, gone, func.count()).where(
+            CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run_id, RI.kept_clause(fold))
+            .group_by(cov, gone)).all():
+        key = "coverage_total" if is_cov else "deleted_total" if is_gone else "asset_total"
+        out[key] += int(n or 0)
+    return out
+
+
 def list_run_assets(session: Session, *, team_id: int, run: CbomCollectionRun, params: dict[str, Any],
                     view: str = "all", status: str | None = None, codes: list[str] | None = None,
                     asset_ids: list[int] | None = None, pqc_group: str | None = None,
@@ -497,11 +535,14 @@ def list_run_assets(session: Session, *, team_id: int, run: CbomCollectionRun, p
     # pre-staging QA 3 Q1-01: rows only a since-deleted source read are listed (view=all, badged "source_deleted")
     # but they are no finding of the run: the findings view and its total leave them out
     history = RI.history_jobs(session, team_id, [int(run.id or 0)])[int(run.id or 0)]
+    from backend.utilities.cbom_sources import run_quantum as RQ
+
+    quantum = RQ.quantum_findings(session, team_id, int(run.id or 0))  # R3-03: the card's and the row's findings
 
     def refine(query, changed: dict[int, dict[str, Any]]):
         seen["changed"] = changed
         if view == "findings":
-            query = query.where(_findings_clause(changed))
+            query = query.where(_findings_clause(changed, quantum))
             if history:
                 query = query.where(CbomCollectedAsset.job_id.notin_(list(history)))  # type: ignore[union-attr]
         if status is not None:
@@ -519,8 +560,9 @@ def list_run_assets(session: Session, *, team_id: int, run: CbomCollectionRun, p
             query = query.where(QSTORE.grade_clause(q_grade))
         return query
 
-    out = INV.list_assets(session, team_id=team_id, run_id=run.id, refine=refine, **params)
-    out["findings_total"] = findings_total(session, team_id, int(run.id), seen.get("changed") or {})
+    out = INV.list_assets(session, team_id=team_id, run_id=run.id, refine=refine, facet_exclude_jobs=list(history),
+                          impact_overlay=quantum, **params)
+    out["findings_total"] = findings_total(session, team_id, int(run.id), seen.get("changed") or {}, quantum)
     out["view"] = view
     out["status_filter"] = status
     out["code_filter"] = codes
@@ -535,12 +577,16 @@ def list_run_assets(session: Session, *, team_id: int, run: CbomCollectionRun, p
         item["source_deleted"] = item.get("job_id") in gone
     out["deleted_sources"] = deleted_sources(session, team_id, int(run.id or 0),
                                              RI.run_fold(session, team_id, int(run.id or 0)), history)
+    # staging QA round 3 R3-02: "All assets" lists the run's assets, its coverage gaps and what a since-deleted source
+    # read; the counts apart, so the toggle reads "50 assets · +1 coverage gap" beside the header's 50
+    out.update(all_counts(session, team_id, int(run.id or 0), history))
     enrich_items(session, team_id, run, out["items"])
     return out
 
 
 parse_clause = CE.parse_clause
 
-__all__ = ["FINDING_STATUSES", "TYPE_LABEL", "TYPE_LABEL_PLURAL", "VIEWS", "enrich_items", "findings_total",
-           "list_run_assets", "parse_clause", "parse_codes", "parse_ids", "parse_pqc_group", "run_asset_keys", "run_item",
+__all__ = ["FINDING_STATUSES", "TYPE_LABEL", "TYPE_LABEL_PLURAL", "VIEWS", "all_counts", "enrich_items",
+           "findings_total",
+           "list_run_assets", "parse_clause", "quantum_items", "parse_codes", "parse_ids", "parse_pqc_group", "run_asset_keys", "run_item",
            "type_label", "type_label_plural"]

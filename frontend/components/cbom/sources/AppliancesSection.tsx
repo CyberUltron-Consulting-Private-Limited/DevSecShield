@@ -77,36 +77,40 @@ export default function AppliancesSection({ teamId, nodes, onNavigate }: { teamI
           <EmptyState title="No appliances yet" body="Add a Cisco, FortiGate, Palo Alto or F5 device to read its crypto configuration." />
         ) : (
           appliances.length > 0 && (
-            <div className="overflow-x-auto">
+            // staging QA stg3 item 13 of lane four: the card is half the page at 1366 px; five columns (vendor under the name) and the
+            // actions pinned at the right edge, so nothing is clipped and a narrow card scrolls the middle columns
+            <div className="overflow-x-auto" data-testid="appliances-scroll">
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Name</TableHead>
-                    <TableHead>Vendor <InfoTip id="cbsrc.app.col.vendor" /></TableHead>
+                    <TableHead>Name · vendor <InfoTip id="cbsrc.app.col.vendor" /></TableHead>
                     <TableHead>Targets <InfoTip id="cbsrc.app.col.targets" /></TableHead>
                     <TableHead>Node <InfoTip id="cbsrc.col.node" /></TableHead>
                     <TableHead>Test <InfoTip id="cbsrc.col.test" /></TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    <TableHead className="text-right sticky right-0 bg-card">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {appliances.map((s) => (
                     <TableRow key={s.id} data-testid={`appliance-row-${s.id}`}>
-                      <TableCell className="font-medium">{s.name}</TableCell>
-                      <TableCell>{VENDOR[s.config?.vendor]?.label ?? s.config?.vendor}</TableCell>
-                      <TableCell className="font-mono text-xs max-w-[240px]">
+                      <TableCell className="min-w-[140px]">
+                        <div className="font-medium break-words">{s.name}</div>
+                        <div className="text-xs text-zinc-500">{VENDOR[s.config?.vendor]?.label ?? s.config?.vendor}</div>
+                      </TableCell>
+                      <TableCell className="font-mono text-xs max-w-[180px]">
                         <Truncate text={(s.config?.targets ?? []).join(", ")} />
                       </TableCell>
-                      <TableCell>{s.node_name ?? "—"}</TableCell>
+                      <TableCell className="break-words">{s.node_name ?? "—"}</TableCell>
                       <TableCell>
                         <TestStatusBadge status={s.last_test_status} title={s.last_test_summary} />
                       </TableCell>
-                      <TableCell className="text-right whitespace-nowrap">
+                      <TableCell className="text-right whitespace-nowrap sticky right-0 bg-card">
                         <Button variant="ghost" size="sm" className="cursor-pointer" title="Test the connection from the scan node"
-                          disabled={test.isPending} onClick={() => test.mutate(s.id)}>
+                          aria-label={`Test ${s.name}`} disabled={test.isPending} onClick={() => test.mutate(s.id)}>
                           <CirclePlay className="h-4 w-4" />
                         </Button>
-                        <Button variant="ghost" size="sm" className="cursor-pointer text-red-600" title="Delete" onClick={() => setDeleting(s)}>
+                        <Button variant="ghost" size="sm" className="cursor-pointer text-red-600" title="Delete"
+                          aria-label={`Delete ${s.name}`} onClick={() => setDeleting(s)}>
                           <Trash2 className="h-4 w-4" />
                         </Button>
                       </TableCell>

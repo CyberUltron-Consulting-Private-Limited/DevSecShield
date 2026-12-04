@@ -15,6 +15,7 @@ Lanes (``aibom/contract/lanes``): scanners EMIT components + flags, never score.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from pathlib import Path
@@ -64,7 +65,13 @@ _MAX_BYTES = 1_500_000
 # Explicit provider-credential patterns -> (kind label, compiled regex).
 _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("anthropic_api_key", re.compile(r"sk-ant-[A-Za-z0-9_\-]{16,}")),
-    ("openai_api_key", re.compile(r"sk-(?!ant-)[A-Za-z0-9_\-]{12,}")),
+    # a key starts a token (never the ``sk-`` inside ``task-decomposition`` or
+    # ``ask-user-option``) and carries at least 20 characters after ``sk-`` (real
+    # OpenAI keys, ``sk-proj-…`` included, are far longer; QA stg3 Q3-01)
+    (
+        "openai_api_key",
+        re.compile(r"(?<![A-Za-z0-9_\-])sk-(?!ant-)[A-Za-z0-9_\-]{20,}"),
+    ),
     ("huggingface_token", re.compile(r"hf_[A-Za-z0-9]{16,}")),
     ("aws_access_key_id", re.compile(r"AKIA[0-9A-Z]{16}")),
 )
@@ -86,10 +93,31 @@ _PLACEHOLDER = re.compile(
 # "CHROMA_OPENAI_API_KEY"`, label `kubernetes.io/hostname`, path `/x/y.htpasswd`).
 # A real random token (`sk-…`, hex, mixed-case base64) does not match any branch.
 _NOT_SECRET_VALUE = re.compile(
-    r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+"   # SCREAMING_SNAKE env-var name (CHROMA_API_KEY)
-    r"|[a-z][a-z0-9]*(?:_[a-z0-9]+)+"  # snake_case identifier (custom_field)
-    r"|[~./]?[\w.\-]+(?:/[\w.\-]+)+"   # file path / label key (/x/y.htpasswd)
+    r"_*[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+"   # SCREAMING_SNAKE env-var name (CHROMA_API_KEY)
+    r"|_*[a-z][a-z0-9]*(?:_[a-z0-9]+)+"  # snake_case identifier (_private_key)
+    r"|[a-z]+(?:-[a-z]+)+"               # kebab-case word list (task-decomposition)
+    r"|[~./]?[\w.\-]+(?:/[\w.\-]+)+"     # file path / label key (/x/y.htpasswd)
 )
+# A provider-pattern body that is a kebab-case word list (an HTML class, a CSS / slug
+# identifier) is never a key: real keys are random, with digits or mixed case.
+_KEBAB_WORDS = re.compile(r"[a-z]+(?:-[a-z]+)+")
+# The value of an HTML ``class`` / JSX ``className`` attribute is a list of CSS class
+# names, never a credential (``class="ask-user-option"``). Trade-off (review 6184914027
+# nit): a provider key placed inside an open ``class`` / ``className`` value on its
+# line is not reported.
+_CLASS_ATTR_OPEN = re.compile(r"""\bclass(?:Name)?\s*=\s*\{?\s*["'`][^"'`]*$""")
+# Documentation (a comment, a docstring, a doctest) shows example keys
+# (``sk-abc123def456``, ``AKIAIOSFODNN7EXAMPLE``): one there is skipped only when it
+# carries an example token or a sequential run, never a bare ``abc`` / ``123`` that a
+# random key holds by chance (review 6184914027 M1: 0.3-0.7% of real keys skipped).
+_EXAMPLE_TOKEN = re.compile(
+    r"(?i:example|your[_-]|yourkey|dummy|placeholder|redacted|abc123|abcdef)"
+    r"|x{8,}|X{8,}|\.\.\.|<|>|123456"
+)
+# a body this much below a random string's entropy for its length is a pattern
+# (``sk-aaaa…``), not a key; length-aware, so a 20-character AWS id never trips it
+_ENTROPY_FRACTION = 0.6
+_LINE_COMMENT = re.compile(r"^\s*(?:#|//|/\*|\*|>>>|--|;)")
 
 # Test fixtures carry mock / sequential dummy keys (sk-1234567890abcdef) that are
 # not production secret leaks; a deployable-artifact scan skips them by convention.
@@ -125,24 +153,78 @@ def _source_files(root: Path):
 
 
 def _mask(value: str) -> str:
-    return value[:6] + "…" + f"({len(value)} chars)" if len(value) > 8 else "***"
+    """At most the first 4 characters of a secret survive (``sk-p…(51 chars)``): the
+    description, SARIF and PDF quote this, never more of the value (QA stg3 Q3-07)."""
+    return value[:4] + "…" + f"({len(value)} chars)" if len(value) > 16 else "***"
+
+
+def _doc_spans(text: str) -> list[tuple[int, int]]:
+    """Character spans of triple-quoted strings (Python docstrings / doctests)."""
+    spans: list[tuple[int, int]] = []
+    for m in re.finditer(r'(?s)("""|\'\'\')(.*?)\1', text):
+        spans.append((m.start(), m.end()))
+    return spans
+
+
+def _in_docs(text: str, pos: int, spans: list[tuple[int, int]]) -> bool:
+    """True when ``pos`` sits in a comment line, after a ``#`` / ``//`` on its line, or
+    inside a triple-quoted string."""
+    start = text.rfind("\n", 0, pos) + 1
+    line_head = text[start:pos]
+    if _LINE_COMMENT.match(line_head) or re.search(r"(?:^|\s)(?:#|//)\s", line_head):
+        return True
+    return any(a <= pos < b for a, b in spans)
+
+
+def _looks_like_example(value: str) -> bool:
+    if _EXAMPLE_TOKEN.search(value):
+        return True
+    floor = _ENTROPY_FRACTION * math.log2(max(2, min(len(value), 62)))
+    return _shannon_entropy(value) < floor
+
+
+def _in_class_attr(text: str, pos: int) -> bool:
+    start = text.rfind("\n", 0, pos) + 1
+    return bool(_CLASS_ATTR_OPEN.search(text[start:pos]))
+
+
+def _provider_value_ok(kind: str, body: str) -> bool:
+    """A provider-pattern hit is a key when its body is not a word list and not one
+    repeated character run (``sk-`` + 20 ``x``)."""
+    if _KEBAB_WORDS.fullmatch(body):
+        return False
+    return _shannon_entropy(body) >= 2.0
 
 
 def _detect(text: str) -> list[tuple[str, str]]:
     """Return (kind, value) hits in one file's text (pre-dedup)."""
-    hits: list[tuple[str, str]] = []
+    return [(kind, value) for kind, value, _pos in _detect_at(text)]
+
+
+def _detect_at(text: str) -> list[tuple[str, str, int]]:
+    """(kind, value, offset) hits in one file's text (pre-dedup)."""
+    hits: list[tuple[str, str, int]] = []
+    spans = _doc_spans(text)
     for kind, pat in _PROVIDER_PATTERNS:
-        for m in pat.findall(text):
-            hits.append((kind, m))
+        for m in pat.finditer(text):
+            value = m.group(0)
+            body = value.split("-", 1)[1] if "-" in value else value
+            if not _provider_value_ok(kind, body) or _in_class_attr(text, m.start()):
+                continue
+            if _in_docs(text, m.start(), spans) and _looks_like_example(body):
+                continue
+            hits.append((kind, value, m.start()))
     for m in _GENERIC_ASSIGN.finditer(text):
         val = m.group("val")
+        if _in_docs(text, m.start("val"), spans) and _looks_like_example(val):
+            continue
         # reject env-indirection placeholders AND values that are themselves a
         # NAME / path (env-var name, identifier, file path) rather than a literal.
         if _PLACEHOLDER.search(val) or _NOT_SECRET_VALUE.fullmatch(val):
             continue
         # generic rule needs real entropy so config strings ("Apache-2.0") don't trip it
         if _shannon_entropy(val) >= 3.0:
-            hits.append(("generic_credential", val))
+            hits.append(("generic_credential", val, m.start("val")))
     return hits
 
 
@@ -164,12 +246,14 @@ class SecretScanner(Scanner):
             if text is None:
                 continue
             rel = path.relative_to(ctx.root).as_posix()
-            for kind, value in _detect(text):
+            for kind, value, pos in _detect_at(text):
                 if value not in seen:
-                    seen[value] = {"kind": kind, "location": rel}
+                    line = text.count("\n", 0, pos) + 1
+                    seen[value] = {"kind": kind, "location": rel, "line": line}
 
         for value, info in sorted(seen.items()):
-            digest = abs(hash(value)) % (10**10)
+            # stable across processes (``hash()`` is salted per run)
+            digest = int(hashlib.sha256(value.encode()).hexdigest(), 16) % (10**10)
             bom_ref = f"secret-{digest}"
             comp = SecretComponent(
                 bom_ref=bom_ref,
@@ -178,6 +262,8 @@ class SecretScanner(Scanner):
                     "secret:kind": info["kind"],
                     "secret:masked": _mask(value),
                     "discovery:source": info["location"],
+                    # the SARIF result's region (QA stg3 Q3-13)
+                    "discovery:line": str(info["line"]),
                 },
             )
             ctx.add_component(comp)

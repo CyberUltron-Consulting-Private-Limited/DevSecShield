@@ -13,7 +13,8 @@ The constants block below is the single source the frontend mirrors
 (``frontend/utils/reportOptions.ts``, parity-tested) and the info tips cite.
 
 Free text (``prepared_for``, ``title``) is one line of Windows-1252 (drawn in Helvetica, as always) or of the scripts
-in ``TEXT_RANGES`` (Latin Extended, Greek, Cyrillic, Devanagari; drawn with the vendored Noto fonts, ``report_fonts``).
+in ``TEXT_RANGES`` (Latin Extended, Greek, Cyrillic, Devanagari) and ``BODY_SCRIPT_RANGES`` (the other Indian scripts,
+Chinese, Japanese), drawn with the vendored Noto fonts (``report_fonts``).
 """
 
 from __future__ import annotations
@@ -89,6 +90,26 @@ TEXT_RANGES = (
     (0x20B9, 0x20B9),
     # Devanagari Extended
     (0xA8E0, 0xA8FF),
+)
+# The other scripts the report's body fonts draw (report_fonts.BODY_SCRIPTS; QA stg3 Q3-11: a Bengali, Tamil, Gujarati
+# or Gurmukhi title was refused although the PDF prints those scripts): Bengali, Gurmukhi, Gujarati, Oriya, Tamil,
+# Telugu, Kannada, Malayalam, and Chinese / Japanese (CJK punctuation, kana, Han, compatibility ideographs, full-width
+# forms). The browser lets a whole block through; the server also requires the font to have the glyph, so an unassigned
+# code point is refused here.
+BODY_SCRIPT_RANGES = (
+    (0x0980, 0x09FF),
+    (0x0A00, 0x0A7F),
+    (0x0A80, 0x0AFF),
+    (0x0B00, 0x0B7F),
+    (0x0B80, 0x0BFF),
+    (0x0C00, 0x0C7F),
+    (0x0C80, 0x0CFF),
+    (0x0D00, 0x0D7F),
+    (0x3000, 0x30FF),
+    (0x3400, 0x4DBF),
+    (0x4E00, 0x9FFF),
+    (0xF900, 0xFAFF),
+    (0xFF00, 0xFFEF),
 )
 # What Python's str.strip() removes from both ends of free text (every str.isspace() code point; U+FEFF is not one:
 # it is a format character, refused). The browser trims exactly this set, not String.prototype.trim()'s.
@@ -212,9 +233,24 @@ def _in_ranges(ch: str) -> bool:
     return any(low <= code <= high for low, high in TEXT_RANGES)
 
 
+#: the refusal for text the report fonts cannot draw (frontend parity: utils/reportOptions.ts)
+SCRIPTS_ERROR = "can only use Latin, Greek, Cyrillic, Indian-script, Chinese or Japanese characters"
+
+
+def _body_drawn(ch: str) -> bool:
+    """A character of ``BODY_SCRIPT_RANGES`` the script's Noto font has a glyph for."""
+    code = ord(ch)
+    if not any(low <= code <= high for low, high in BODY_SCRIPT_RANGES):
+        return False
+    from backend.utilities.pdf.report_fonts import body_draws  # noqa: PLC0415 - report_fonts imports this module
+
+    return body_draws(ch)
+
+
 def text_supported(text: str) -> bool:
-    """Every character is Windows-1252 or in ``TEXT_RANGES``: the report fonts draw all of it."""
-    return all(is_cp1252(ch) or _in_ranges(ch) for ch in text)
+    """Every character is Windows-1252, in ``TEXT_RANGES`` or a ``BODY_SCRIPT_RANGES`` character its font draws: the
+    report fonts draw all of it."""
+    return all(is_cp1252(ch) or _in_ranges(ch) or _body_drawn(ch) for ch in text)
 
 
 def _text(field_name: str, raw: str, limit: int) -> str | None:
@@ -227,7 +263,7 @@ def _text(field_name: str, raw: str, limit: int) -> str | None:
         if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") and ch not in _JOINERS:
             raise ReportOptionsError(field_name, "must be one line of plain text")
     if not text_supported(text):
-        raise ReportOptionsError(field_name, "can only use Latin, Greek, Cyrillic or Devanagari characters")
+        raise ReportOptionsError(field_name, SCRIPTS_ERROR)
     previous = ""
     for ch in text:
         if unicodedata.category(ch) in _MARKS and not (previous and unicodedata.category(previous)[0] in "LM"):

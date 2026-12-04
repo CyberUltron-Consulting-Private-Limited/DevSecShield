@@ -145,9 +145,21 @@ def _run_changes(engine, team_id: int, run_id: int, limit: int) -> dict:
         # left out by the never-scan list (CB-11): "excluded" by policy, apart from both
         unread = DRIFT.run_unread(session, run) if run.status in DRIFT.FINISHED else {"not_read": [], "excluded": []}
         not_read, excluded = unread["not_read"], unread["excluded"]
+        # staging QA2 Q1-09 (open in round 3): a certificate whose subject spelling changed is no removal and addition
+        hidden, relabelled = DRIFT.relabel_pairs(session.exec(select(CbomDriftEvent).where(
+            CbomDriftEvent.team_id == team_id, CbomDriftEvent.run_id == run.id,
+            CbomDriftEvent.kind.in_(["removed_asset", "new_asset", "resolved", "opened"]))).all())  # type: ignore[attr-defined]
+        counts = _counts(session, team_id, run_id=run.id)
+        if hidden:
+            for kind, n in session.exec(select(CbomDriftEvent.kind, func.count()).where(
+                    CbomDriftEvent.id.in_(sorted(hidden))).group_by(CbomDriftEvent.kind)).all():  # type: ignore[union-attr]
+                counts[kind] = counts.get(kind, 0) - int(n)
+            counts = {k: v for k, v in counts.items() if v > 0}
+        events = [e for e in _events(session, team_id, run_id=run.id, limit=limit + len(hidden))
+                  if e["id"] not in hidden][:limit]
         return {"run_id": run.id, "status": run.status, "recorded": run.drift_at is not None,
-                "recorded_at": iso_z(run.drift_at), "counts": _counts(session, team_id, run_id=run.id),
-                "events": _events(session, team_id, run_id=run.id, limit=limit),
+                "recorded_at": iso_z(run.drift_at), "counts": counts,
+                "events": events, "collector_changes": relabelled,
                 "not_read": not_read[:limit], "not_read_count": len(not_read),
                 "excluded": excluded[:limit], "excluded_count": len(excluded)}
 
@@ -310,11 +322,11 @@ def _apply_schedule(session: Session, team_id: int, user_id: int, s: CbomCollect
                 raise HTTPException(status_code=400, detail="source_ids: a source was not found in this team")
         s.source_ids = ids
     if s.frequency == "weekly" and s.weekday is None:
-        raise HTTPException(status_code=400, detail="weekday: choose the day of the week (0 = Monday)")
+        raise HTTPException(status_code=400, detail="Weekday: choose the day of the week (0 = Monday)")
     if s.frequency == "monthly" and s.monthday is None:
-        raise HTTPException(status_code=400, detail="monthday: choose the day of the month (1-28)")
+        raise HTTPException(status_code=400, detail="Day of month: choose the day of the month (1-28)")
     if not any((s.include or {}).values()):
-        raise HTTPException(status_code=400, detail="include: choose at least one group to scan")
+        raise HTTPException(status_code=400, detail="Include: choose at least one group to scan")
     if "soc_ack" in fields and fields["soc_ack"] is not None:
         s.soc_ack_by, s.soc_ack_at = (user_id, now) if fields["soc_ack"] else (None, None)
     if (s.include or {}).get("network") and s.soc_ack_at is None:

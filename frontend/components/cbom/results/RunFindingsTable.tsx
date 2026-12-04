@@ -47,6 +47,7 @@ import {
   serverSupportsFindingsView,
   tableTotal,
   viewCounts,
+  allAssetsLabel,
   type RunTableFilters,
 } from "./model";
 import { InfoTip } from "@/components/ui/info-tip";
@@ -191,7 +192,7 @@ export function RunFindingsTable({
                       data-testid={`run-results-view-${v}`}
                       onClick={() => onFilters({ view: v, page: 1 })}
                       className={`px-3 py-1 text-sm rounded cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${effectiveView === v ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900" : "text-zinc-600 dark:text-zinc-400"}`}>
-                {v === "findings" ? `Findings (${counts.findings ?? "—"})` : `All assets (${counts.all ?? "—"})`}
+                {v === "findings" ? `Findings (${counts.findings ?? "—"})` : `All assets (${allAssetsLabel(page)})`}
               </button>
             ))}
           </div>

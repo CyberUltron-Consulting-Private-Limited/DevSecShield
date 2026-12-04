@@ -58,6 +58,9 @@ def export_serial(run_id: int, kb_version: str, judged_on: str | None = None, cl
 _IMPACT_ORDER = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
 
 
+_QUANTUM_TITLE = "Quantum-vulnerable public-key algorithm"  # run_quantum.TITLE (no import cycle)
+
+
 def _now() -> _dt.datetime:
     return _dt.datetime.utcnow()  # naive UTC, as the stored collection times
 
@@ -87,7 +90,7 @@ def _ids_in(ids: list[int], role: str):
 
 def _filtered(query, *, asset_type: str | None, impact: str | None, quantum: bool | None, text: str | None,
               source_id: int | None, changed: dict[int, dict[str, Any]] | None = None,
-              corrected: dict[int, tuple[Any, Any, Any]] | None = None):
+              corrected: dict[int, tuple[Any, Any, Any]] | None = None, overlay: dict[int, str] | None = None):
     changed = changed or {}
     corrected = corrected or {}
     if asset_type:
@@ -95,9 +98,13 @@ def _filtered(query, *, asset_type: str | None, impact: str | None, quantum: boo
     if impact:
         stored = (CbomCollectedAsset.impact.is_(None) if impact == "none"  # type: ignore[union-attr]
                   else CbomCollectedAsset.impact == impact)
-        if changed:  # a row a date-based rule changed is filtered by today's impact, not the run's
-            today = [aid for aid, view in changed.items() if (view["impact"] or "none") == impact]
-            stored = and_(stored, CbomCollectedAsset.id.notin_(list(changed)))  # type: ignore[union-attr]
+        # a row a date-based rule changed is filtered by today's impact, not the run's; a quantum finding
+        # (``overlay``, staging QA round 3 R3-03) by its finding's impact
+        moved = {aid: view["impact"] for aid, view in changed.items()}
+        moved.update(overlay or {})
+        if moved:
+            today = [aid for aid, value in moved.items() if (value or "none") == impact]
+            stored = and_(stored, CbomCollectedAsset.id.notin_(list(moved)))  # type: ignore[union-attr]
             if today:
                 stored = or_(stored, CbomCollectedAsset.id.in_(today))  # type: ignore[union-attr]
         query = query.where(stored)
@@ -123,6 +130,23 @@ def _filtered(query, *, asset_type: str | None, impact: str | None, quantum: boo
     return query
 
 
+def endpoint_name(row: Any) -> Any:
+    """The asset's name, with the server name (SNI) a TLS probe sent when it is not the host: one host:port probed
+    for two server names is two endpoints, named as D7 keys them ("https 10.232.0.45:443/shop.lab", staging QA stg3
+    Q4-04)."""
+    from backend.utilities.cbom_sources.resource_identity import split_endpoint
+
+    name = row.name
+    facts = row.facts if isinstance(row.facts, dict) else {}
+    sni = str(facts.get("sni") or facts.get("server_name") or "").strip()
+    if not sni or not name or row.asset_type != "tls_endpoint":
+        return name
+    host = split_endpoint(str(row.location or "").split("#", 1)[0])[0].casefold().rstrip(".")
+    if sni.casefold().rstrip(".") == host or str(name).casefold().endswith("/" + sni.casefold()):
+        return name
+    return f"{name}/{sni}"
+
+
 def public_asset(row: CbomCollectedAsset, source_names: dict[int, str], job_names: dict[int, str] | None = None,
                  view: dict[str, Any] | None = None, grade: dict[str, Any] | None = None,
                  pqc: tuple[str, str] | None = None) -> dict[str, Any]:
@@ -135,7 +159,7 @@ def public_asset(row: CbomCollectedAsset, source_names: dict[int, str], job_name
         "id": row.id, "type": row.asset_type, "cdx_type": row.cdx_type, "job_id": row.job_id,
         "source_id": row.source_id,
         "source_name": source_names.get(row.source_id or 0) or (job_names or {}).get(row.job_id),
-        "target": row.target, "location": row.location, "name": row.name, "algorithm": row.algorithm,
+        "target": row.target, "location": row.location, "name": endpoint_name(row), "algorithm": row.algorithm,
         # the corrected verdict (``posture.stored_verdict``): the Vulnerable badge agrees with ``pqc_class``
         "key_size": row.key_size, "protocol": row.protocol, "quantum_vulnerable": POSTURE.stored_verdict(row),
         "impact": view["impact"], "finding": view["finding"], "finding_codes": view["finding_codes"],
@@ -159,7 +183,14 @@ def list_assets(session: Session, *, team_id: int, run_id: int | None = None, jo
                 refine: Any = None,  # (query, changed_today) -> query
                 asset_type: str | None = None, impact: str | None = None, quantum: bool | None = None,
                 text: str | None = None, source_id: int | None = None, page: int = 1, page_size: int = 50,
-                now: _dt.datetime | None = None, risk_model: dict[str, Any] | None = None) -> dict[str, Any]:
+                now: _dt.datetime | None = None, risk_model: dict[str, Any] | None = None,
+                facet_exclude_jobs: list[int] | None = None,
+                impact_overlay: dict[int, str] | None = None) -> dict[str, Any]:
+    """``facet_exclude_jobs``: jobs whose rows the list shows but no chip counts (a since-deleted source's rows,
+    staging QA round 3 R3-06: the chips counted them beside "0 findings"). ``impact_overlay``: asset id -> the impact
+    of a finding no stored verdict carries (``run_quantum``: a quantum-vulnerable public-key asset, staging QA round
+    3 R3-03); the filter, the sort, the chips and the items read it as they read today's date-based verdicts."""
+    overlay = dict(impact_overlay or {})
     now = now or _now()
     base = select(CbomCollectedAsset).where(CbomCollectedAsset.team_id == team_id)
     # a run whose jobs read the same resource lists it once (staging QA Q3-01): the newest job's row, with the other
@@ -172,12 +203,16 @@ def list_assets(session: Session, *, team_id: int, run_id: int | None = None, jo
     changed = changed_today(session, base, now)
     corrected = POSTURE.scope_corrections(session, team_id, run_id=run_id, job_id=job_id)
     filtered = _filtered(base, asset_type=asset_type, impact=impact, quantum=quantum, text=text, source_id=source_id,
-                         changed=changed, corrected=corrected)
+                         changed=changed, corrected=corrected, overlay=overlay)
     if refine is not None:  # CB-38: a caller's extra filter (run_assets: findings view, status), given today's view
         filtered = refine(filtered, changed)
     total = int(session.exec(select(func.count()).select_from(filtered.subquery())).one())
     rows = session.exec(filtered.order_by(CbomCollectedAsset.id).offset((page - 1) * page_size).limit(page_size)).all()
     views = {row.id: changed.get(row.id) or shown(row, now) for row in rows}
+    for row in rows:
+        if overlay.get(row.id) and not views[row.id]["impact"]:
+            views[row.id] = {**views[row.id], "impact": overlay[row.id],
+                             "finding": views[row.id]["finding"] or _QUANTUM_TITLE}
     rows = sorted(rows, key=lambda r: (_IMPACT_ORDER.get(views[r.id]["impact"] or "", 9), r.id or 0))
 
     # facets are over the whole run/job, not the filtered page, so the filter chips always add up
@@ -187,24 +222,45 @@ def list_assets(session: Session, *, team_id: int, run_id: int | None = None, jo
         scope = scope.where(CbomCollectedAsset.run_id == run_id, RI.kept_clause(fold))
     if job_id is not None:
         scope = scope.where(CbomCollectedAsset.job_id == job_id)
+    hidden: list[int] = []
+    if facet_exclude_jobs:
+        scope = scope.where(CbomCollectedAsset.job_id.notin_(list(facet_exclude_jobs)))  # type: ignore[union-attr]
+        hidden = [int(i) for i in session.exec(select(CbomCollectedAsset.id).where(
+            CbomCollectedAsset.team_id == team_id,
+            CbomCollectedAsset.job_id.in_(list(facet_exclude_jobs)))).all()]  # type: ignore[union-attr]
     by_type: dict[str, int] = {}
     by_impact: dict[str, int] = {}
     quantum_count = 0
     all_total = 0
+    if facet_exclude_jobs:  # "All assets" counts every row the list shows; the chips leave the excluded jobs' out
+        every = select(func.count()).select_from(CbomCollectedAsset).where(CbomCollectedAsset.team_id == team_id)
+        if run_id is not None:
+            every = every.where(CbomCollectedAsset.run_id == run_id, RI.kept_clause(fold))
+        if job_id is not None:
+            every = every.where(CbomCollectedAsset.job_id == job_id)
+        all_total = int(session.exec(every).one())
     for a_type, a_impact, a_qv, count in session.exec(scope.group_by(
             CbomCollectedAsset.asset_type, CbomCollectedAsset.impact, CbomCollectedAsset.quantum_vulnerable)).all():
-        all_total += count
+        all_total += 0 if facet_exclude_jobs else count
         by_type[a_type] = by_type.get(a_type, 0) + count
         by_impact[a_impact or "none"] = by_impact.get(a_impact or "none", 0) + count
         if a_qv:
             quantum_count += count
     # the quantum chip counts the corrected verdict, as the badge and the filter read it
-    quantum_count += sum(1 for _r, old, new in corrected.values() if new is True) - sum(
-        1 for _r, old, new in corrected.values() if old is True)
-    for view in changed.values():  # the impact chips count today's verdicts, as the list shows them
+    skip = set(hidden)
+    quantum_count += sum(1 for i, (_r, old, new) in corrected.items() if new is True and i not in skip) - sum(
+        1 for i, (_r, old, new) in corrected.items() if old is True and i not in skip)
+    for row_id, view in changed.items():  # the impact chips count today's verdicts, as the list shows them
+        if row_id in skip:
+            continue
         before, after = view["as_of_run"]["impact"] or "none", view["impact"] or "none"
         by_impact[before] = by_impact.get(before, 0) - 1
         by_impact[after] = by_impact.get(after, 0) + 1
+    for row_id, found in overlay.items():  # a quantum finding: no impact today (``run_quantum``), its finding's now
+        if row_id in skip or (changed.get(row_id) or {}).get("impact"):
+            continue
+        by_impact["none"] = by_impact.get("none", 0) - 1
+        by_impact[found] = by_impact.get(found, 0) + 1
     by_impact = {k: v for k, v in by_impact.items() if v > 0}
     jobs = session.exec(select(CbomCollectionJob).where(
         CbomCollectionJob.team_id == team_id,
@@ -230,7 +286,7 @@ def list_assets(session: Session, *, team_id: int, run_id: int | None = None, jo
         "items": AGILITY.annotate_assets(session, team_id, jobs, items),  # CB-24: fix class per asset
         "grade_model_version": QG.GRADE_MODEL_VERSION, "grade_inputs": grading.inputs(),
         "facets": {"type": by_type, "impact": by_impact, "quantum_vulnerable": quantum_count,
-                   "q_grade": QSTORE.facet(session, team_id, int(run_id), exclude=fold.dropped_ids)
+                   "q_grade": QSTORE.facet(session, team_id, int(run_id), exclude=[*fold.dropped_ids, *hidden])
                    if stored["available"] else None},
         "grade_filter": {"available": stored["available"], "reason": stored["reason"]},
         "targets": [_job_targets(job, names, reads) for job in jobs],
@@ -644,6 +700,29 @@ def _algorithm(ref: str, name: str, primitive: str, *, oid: str | None = None, c
     return {"type": "cryptographic-asset", "bom-ref": ref, "name": name[:255], "cryptoProperties": crypto}
 
 
+# staging QA stg3 Q4-02: why an algorithm carries no OID (the code lane's rule: what was read does not resolve to one
+# OID, e.g. AES or 3DES without a mode, ECDSA without a hash; none is invented)
+OID_UNRESOLVED = {"name": "zs:oid_basis", "value": "not resolvable to one OID (no mode or hash read); none is invented"}
+
+
+def _oid_basis(component: dict[str, Any]) -> list[dict[str, str]]:
+    crypto = component.get("cryptoProperties") or {}
+    return [OID_UNRESOLVED] if crypto.get("assetType") == "algorithm" and "oid" not in crypto else []
+
+
+def _key_oid(name: str) -> str | None:
+    """The OID of an elliptic-curve KEY's algorithm (staging QA stg3 Q4-02): an EC / ECDSA / ECDH key (Weierstrass
+    curve, named or not) is an id-ecPublicKey key (RFC 5480 s2.1.1), whatever scheme it is used with; algid states
+    that OID. X25519 / Ed25519 keys have their own rows."""
+    from backend.utilities.cbom_sources import algid
+
+    ident = algid.resolve(name)
+    if ident is None or ident.family_label not in ("EC", "ECDSA", "ECDH"):
+        return None
+    ec = algid.resolve("EC")
+    return ec.oid if ec is not None else None
+
+
 # CycloneDX 1.6 algorithmProperties in schema order (the XML writer follows its own spec order)
 _ALGORITHM_ORDER = ("primitive", "parameterSetIdentifier", "curve", "executionEnvironment", "implementationPlatform",
                     "certificationLevel", "mode", "padding", "cryptoFunctions", "classicalSecurityLevel",
@@ -727,7 +806,7 @@ class CertificateParts:
             self._by_key[full] = ref
             component = build(ref)
             component["properties"] = [self.PART_OF if part_of == "certificate" else
-                                        {"name": "zs:part_of", "value": part_of}]
+                                        {"name": "zs:part_of", "value": part_of}, *_oid_basis(component)]
             self._components.append(component)
         return ref
 
@@ -916,6 +995,16 @@ def _detail_properties(row: CbomCollectedAsset, facts: dict[str, Any], crypto: d
     return props
 
 
+# staging QA stg3 Q4-02: the CycloneDX component type of a posture fact (an asset that states no algorithm and is not a
+# certificate, protocol or key): what the fact describes; anything else is a "platform" (a service or appliance)
+POSTURE_FACT_KIND = {
+    "os_crypto_policy": "operating-system",
+    "database_config": "application", "database_user_auth": "application", "db_login_policy": "application",
+    "identity_provider": "application",
+    "db_encryption": "data", "storage_encryption": "data", "disk_encryption": "data",
+}
+
+
 def _component(row: CbomCollectedAsset, source_name: str | None, view: dict[str, Any] | None = None,
                prov: PROV.JobProvenance | None = None, shared: dict[tuple, list] | None = None,
                parts: CertificateParts | None = None, elsewhere: POSTURE.JudgedElsewhere | None = None,
@@ -980,6 +1069,16 @@ def _component(row: CbomCollectedAsset, source_name: str | None, view: dict[str,
             out["purl"] = purl
         return out
     crypto: dict[str, Any] = {"assetType": row.cdx_type if row.cdx_type in ("certificate", "protocol", "related-crypto-material") else "algorithm"}
+    if crypto["assetType"] == "algorithm" and row.cdx_type != "algorithm" and not _stated_algorithm(row, facts):
+        # staging QA stg3 Q4-02: a posture fact (an OS crypto policy, a database's settings, a tablespace without
+        # encryption, a key store or cluster) states no algorithm, so it is not a CycloneDX algorithm: it is the
+        # component kind it describes, with its findings and grade as properties (still an asset of the run)
+        props.append({"name": "zs:component_role", "value": "posture_fact"})
+        if row.protocol:
+            props.append({"name": "zs:protocol", "value": row.protocol})
+        props += _detail_properties(row, facts, {}, size, curve, signature, pqc, assessed) + provenance
+        return {"type": POSTURE_FACT_KIND.get(row.asset_type, "platform"), "bom-ref": ref, "name": str(name)[:255],
+                "evidence": {"occurrences": [{"location": row.location}]}, "properties": props}
     algorithm = row.algorithm
     if crypto["assetType"] == "certificate":
         refs = _certificate_parts(row, facts, size, curve, signature, parts if parts is not None else CertificateParts())
@@ -1029,7 +1128,8 @@ def _component(row: CbomCollectedAsset, source_name: str | None, view: dict[str,
                                                                          CertificateParts()).ref(
                 "key-algorithm", (alg_name, size, alg_curve), lambda ref: _algorithm(
                     ref, alg_name, CDX_ALG.describe(alg_name, key_size=size).get("primitive") or "unknown",
-                    curve=alg_curve, parameter=str(size) if size and not alg_curve else None), part_of="key")
+                    oid=_key_oid(alg_name), curve=alg_curve,
+                    parameter=str(size) if size and not alg_curve else None), part_of="key")
         if row.asset_type == "kerberos_account":
             alg_ref, kerberos = _kerberos_parts(facts, parts if parts is not None else CertificateParts())
             if alg_ref:
@@ -1086,6 +1186,8 @@ def _component(row: CbomCollectedAsset, source_name: str | None, view: dict[str,
     props += _detail_properties(row, facts, crypto, size, curve, signature, pqc, assessed) + provenance
     if facts.get("source") == "ct":
         props += ct_properties(facts)
+    if crypto["assetType"] == "algorithm":
+        props += _oid_basis({"cryptoProperties": crypto})
     return {"type": "cryptographic-asset", "bom-ref": ref, "name": str(name)[:255], "cryptoProperties": crypto,
             "evidence": {"occurrences": [{"location": row.location}]}, "properties": props}
 

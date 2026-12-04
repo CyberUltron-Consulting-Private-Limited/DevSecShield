@@ -195,11 +195,105 @@ export function cardRiskText(
 
 const MAX_LABEL = 24;
 
+/** Licence ids in a reader's words (the PDF's backend aibom_license.licence_words; QA stg3 Q3-08). */
+const LICENCE_WORDS: Record<string, string> = {
+  "licenseref-not-declared": "No licence declared",
+  noassertion: "Not asserted",
+  "licenseref-not-applicable": "Not applicable",
+  "licenseref-proprietary": "Proprietary",
+};
+
 /** A short label for a licence id (at most ``max`` characters); the full id belongs in the tooltip / title. */
 export function licenceLabel(id: string, max: number = MAX_LABEL): string {
-  if (id === "NOASSERTION") return max >= 22 ? "unknown (not resolved)" : "unknown";
-  const text = id.startsWith("LicenseRef-") ? id.slice("LicenseRef-".length).replace(/-/g, " ") : id;
+  const known = LICENCE_WORDS[String(id ?? "").toLowerCase()];
+  const text = known ?? (id.startsWith("LicenseRef-") ? id.slice("LicenseRef-".length).replace(/-/g, " ") : id);
   return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+}
+
+const PERMISSIVE = /^(MIT|ISC|Zlib|Unlicense|0BSD|BSD-[0-9]-Clause.*|Apache-[0-9.]+|PSF-[0-9.]+|Python-[0-9.]+|BSL-1\.0|CC0-1\.0|CC-BY-[0-9.]+)$/i;
+const COPYLEFT = /^(A?GPL|LGPL|MPL|EPL|EUPL|CDDL|CC-BY-SA|OSL)/i;
+/** Licence chart colours by what the licence allows (QA stg3 Q3-14: a proprietary licence was drawn green by its
+ * position): green open source (permissive), blue copyleft, purple proprietary or custom terms, amber not asserted,
+ * red no licence declared, grey not applicable. */
+export function licenceFill(id: string): string {
+  const low = String(id ?? "").toLowerCase();
+  if (low === "licenseref-not-declared" || low === "") return "hsl(0 72% 51%)";
+  if (low === "noassertion") return "hsl(45 93% 47%)";
+  if (low === "licenseref-not-applicable") return "hsl(240 4% 46%)";
+  if (PERMISSIVE.test(id)) return "hsl(142 71% 45%)";
+  if (COPYLEFT.test(id)) return "hsl(220 70% 50%)";
+  return "hsl(280 65% 55%)"; // proprietary, a vendor's own licence, anything else not known to be open source
+}
+
+/** AI BOM component types in a reader's words (the PDF's report_branding.enum_label; QA stg3 Q3-08). */
+const ASSET_TYPE_LABELS: Record<string, string> = {
+  external_provider: "External provider",
+  local_model_file: "Local model file",
+  local_model_server: "Local model server",
+  self_hosted_model_server: "Self-hosted model server",
+  self_hosted_model: "Self-hosted model",
+  huggingface_model: "Hugging Face model",
+  ml_framework: "ML framework",
+  ai_framework: "AI framework",
+  dataset: "Dataset",
+  prompt_asset: "Prompt",
+  embedding_model: "Embedding model",
+  secret_credential: "Secret / credential",
+};
+export function assetTypeLabel(type: unknown): string {
+  const key = String(type ?? "").trim();
+  if (!key) return "—";
+  const known = ASSET_TYPE_LABELS[key.toLowerCase()];
+  if (known) return known;
+  const words = key.replace(/[_-]+/g, " ").trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** Provider ids in a reader's words (the PDF's backend aibom_provider.provider_label). */
+const PROVIDER_LABELS: Record<string, string> = {
+  openai: "OpenAI", anthropic: "Anthropic", bedrock: "Amazon Bedrock", vertex: "Google Vertex AI", cohere: "Cohere",
+  mistral: "Mistral AI", huggingface: "Hugging Face", azure: "Azure OpenAI", ollama: "Ollama (self-hosted)",
+  google: "Google", groq: "Groq", together: "Together AI", openrouter: "OpenRouter", deepseek: "DeepSeek", xai: "xAI",
+  alibaba: "Alibaba Cloud", pypi: "PyPI", credential: "Not applicable (credential)", local: "Local (in the repository)",
+};
+export function providerLabel(provider: unknown): string {
+  const key = String(provider ?? "").trim();
+  return key ? PROVIDER_LABELS[key.toLowerCase()] ?? key : "—";
+}
+
+/** The "Risk by Component" names: each bom-ref the scores key by, as its finding names it (QA stg3 Q3-08: the chart
+ * printed bom-refs such as ``modelfile-output/…``). A ref no finding names keeps the ref. */
+export function componentNames(findings: Json[] | null | undefined): Record<string, string> {
+  const rows = (findings ?? [])
+    .map((f) => ({
+      ref: String(f?.bom_ref ?? ""),
+      name: String(f?.asset_name ?? f?.component_name ?? f?.title ?? ""),
+      location: String(f?.location ?? ""),
+    }))
+    .filter((r) => r.ref && r.name);
+  const seen: Record<string, number> = {};
+  for (const r of rows) seen[r.name] = (seen[r.name] ?? 0) + 1;
+  const out: Record<string, string> = {};
+  for (const r of rows) {
+    if (r.ref in out) continue;
+    // two weight files of one name (layer_0/weights_up.bin, layer_1/weights_up.bin) are told apart by their folder
+    const folder = r.location.split("/").slice(-2, -1)[0];
+    out[r.ref] = seen[r.name] > 1 && folder ? `${r.name} (${folder})` : r.name;
+  }
+  return out;
+}
+
+/** Mean time to remediate as the card prints it: "—" when nothing was resolved (QA stg3 Q3-14: "<0.1 days" with
+ * nothing fixed), else days with one decimal. */
+export function mttrText(kpis: { mean_time_to_remediate?: number[]; resolved_count?: number } | null | undefined): {
+  text: string;
+  days: number | null;
+} {
+  const [d = 0, h = 0, m = 0] = kpis?.mean_time_to_remediate ?? [];
+  const days = d + h / 24 + m / (60 * 24);
+  const none = kpis?.resolved_count === 0 || (kpis?.resolved_count === undefined && days <= 0);
+  if (none) return { text: "—", days: null };
+  return { text: days < 0.1 ? "<0.1 days" : `${days.toFixed(1)} days`, days };
 }
 
 /** A candidate of a model chosen at run time (engine row ``model_candidates``). */

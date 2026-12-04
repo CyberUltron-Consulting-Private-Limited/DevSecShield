@@ -40,3 +40,15 @@ def test_a_refused_server_source_has_no_config_prefix():
     assert info.value.status_code == 400
     assert not info.value.detail.lower().startswith("config"), info.value.detail  # before: "config.Line 1: ..."
     assert "config." not in info.value.detail
+
+
+@pytest.mark.parametrize("loc, msg, out", [
+    # staging QA stg3 Q4-12: "Time of day: time_of_day: use HH:MM (24-hour)" named the field twice
+    (("body", "time_of_day"), "Value error, time_of_day: use HH:MM (24-hour)", "Time of day: use HH:MM (24-hour)"),
+    (("body", "name"), "Value error, name: letters, digits", "Name: letters, digits"),
+    # a whole-form (model) error that names its field in the raw form gets the label, once
+    (("body",), "Value error, weekday: choose the day of the week (0 = Monday)",
+     "Weekday: choose the day of the week (0 = Monday)"),
+])
+def test_q4_12_a_field_is_named_once_by_its_label(loc, msg, out):
+    assert format_errors([{"loc": loc, "msg": msg}]) == out

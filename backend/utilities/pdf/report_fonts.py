@@ -676,7 +676,14 @@ def ensure_registered() -> None:
 
 def _script_of(ch: str) -> str:
     code = ord(ch)
-    return DEVANAGARI if any(low <= code <= high for low, high in _DEVANAGARI_BLOCKS) else LATIN
+    if any(low <= code <= high for low, high in _DEVANAGARI_BLOCKS):
+        return DEVANAGARI
+    # Bengali, Tamil, CJK...: the body fonts (QA stg3 Q3-11)
+    return _body_script(ch) or LATIN
+
+
+def _face_has(script: str, ch: str) -> bool:
+    return ord(ch) in pdfmetrics.getFont(body_face(script, False)).face.charToGlyph
 
 
 def needs_unicode_font(text: Optional[str]) -> bool:
@@ -693,6 +700,8 @@ def script_runs(text: str) -> List[Tuple[str, str]]:
     runs: List[Tuple[str, str]] = []
     current = first
     for ch, key in zip(text, keys):
+        if key is None and current not in (LATIN, DEVANAGARI) and not _face_has(current, ch):
+            key = LATIN  # a space or sign the script's font lacks is drawn by Noto Sans
         current = key or current
         if runs and runs[-1][0] == current:
             runs[-1] = (current, runs[-1][1] + ch)
@@ -707,7 +716,8 @@ def _escape(text: str) -> str:
 
 def unicode_markup(text: str, *, bold: bool = False) -> str:
     """Paragraph markup for ``text`` (escaped): each script run in its Noto face."""
-    return "".join(f'<font face="{FACES[(script, bold)]}">{_escape(chunk)}</font>' for script, chunk in script_runs(text))
+    return "".join(f'<font face="{body_face(script, bold)}">{_escape(chunk)}</font>'
+                   for script, chunk in script_runs(text))
 
 
 def unicode_paragraph(text: str, style: ParagraphStyle, *, bold: bool, before: str = "") -> Paragraph:
@@ -715,7 +725,7 @@ def unicode_paragraph(text: str, style: ParagraphStyle, *, bold: bool, before: s
     first in the style's own font, so a label such as "Prepared for " looks as it does next to Windows-1252 text."""
     ensure_registered()
     leading = style.leading
-    if any(script == DEVANAGARI for script, _chunk in script_runs(text)):
+    if any(script == DEVANAGARI or script in _TALL_SCRIPTS for script, _chunk in script_runs(text)):
         leading = max(leading, style.fontSize * DEVANAGARI_LEADING)
     noto = ParagraphStyle(f"{style.name}+noto", parent=style, fontName=FACES[(LATIN, bold)], leading=leading,
                           shaping=1)

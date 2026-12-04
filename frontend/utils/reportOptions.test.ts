@@ -41,7 +41,7 @@ function parseConstants(src: string): Record<string, unknown> {
 const backend = parseConstants(block);
 const NAMES = ["FAMILIES", "PRESETS", "SEVERITIES", "STATUSES", "LABELS", "LABEL_TEXT", "SCAN_SECTIONS", "RUN_SECTIONS",
   "PRESET_SECTIONS", "TYPE_SECTIONS", "FAMILY_KEYS", "PREPARED_FOR_MAX", "TITLE_MAX", "TEXT_RANGES",
-  "STRIP_RANGES"] as const;
+  "BODY_SCRIPT_RANGES", "STRIP_RANGES"] as const;
 assert.deepEqual(Object.keys(backend).sort(), [...NAMES].sort(), "every backend constant is mirrored (a new one needs a copy here)");
 for (const name of NAMES) {
   assert.deepEqual(JSON.parse(JSON.stringify(RO[name])), backend[name], `${name} differs from report_options.py`);
@@ -91,8 +91,14 @@ assert.equal(v("prepared_for", "é".repeat(120)).error, null, "NFC first: é is
 assert.equal(v("prepared_for", "two\nlines").error, "must be one line of plain text");
 assert.equal(v("prepared_for", "zero​width").error, "must be one line of plain text", "Cf");
 assert.equal(v("prepared_for", "para graph").error, "must be one line of plain text", "Zp");
-const SCRIPTS = "can only use Latin, Greek, Cyrillic or Devanagari characters";
-assert.equal(v("prepared_for", "東京銀行").error, SCRIPTS, "CJK: no font for it");
+const SCRIPTS = "can only use Latin, Greek, Cyrillic, Indian-script, Chinese or Japanese characters";
+assert.equal(RO.SCRIPTS_ERROR, SCRIPTS);
+assert.equal(v("prepared_for", "한국은행").error, SCRIPTS, "Hangul: no report font draws it");
+// the nine Indian scripts and Chinese / Japanese the PDF prints (QA stg3 Q3-11)
+for (const ok of ["भारतीय बैंक", "বাংলা ব্যাংক", "ਪੰਜਾਬ ਬੈਂਕ", "ગુજરાત બેંક", "ଓଡ଼ିଶା ବ୍ୟାଙ୍କ", "தமிழ் வங்கி", "తెలుగు బ్యాంకు",
+  "ಕನ್ನಡ ಬ್ಯಾಂಕ್", "മലയാളം ബാങ്ക്", "東京銀行", "みずほ銀行"]) {
+  assert.equal(v("title", ok).error, null, ok);
+}
 assert.equal(v("prepared_for", "بنك").error, SCRIPTS, "Arabic");
 assert.equal(v("prepared_for", "Acme 🏦").error, SCRIPTS, "emoji");
 assert.equal(v("prepared_for", "Ϣ").error, SCRIPTS, "Coptic letters in the Greek block: no glyph");
@@ -121,7 +127,8 @@ for (const bad of ["ि", "िकल", "\u0900क", "\ua8e0क", "\ua8f1क", "\
   assert.equal(v("title", bad).error, STRAY, JSON.stringify(bad));
 }
 for (const ok of ["कि", "किं", "x\u0303", "Acme किं", "क\u093c\u093f", "e\u0301\u0302"]) assert.equal(v("title", ok).error, null, ok);
-assert.equal(RO.textSupported("東"), false);
+assert.equal(RO.textSupported("東"), true);
+assert.equal(RO.textSupported("한"), false);
 assert.equal(v("prepared_for", "x".repeat(121) + "\n").error, "must be 120 characters or fewer", "trimmed, then length first");
 assert.equal(RO.textLength("  ab  "), 2);
 
@@ -134,8 +141,8 @@ assert.deepEqual(RO.optionProblems(opts({ sections: ["inventory"] }), "scan", "s
 assert.deepEqual(RO.optionProblems(opts({ sections: ["remediation"] }), "scan", "sast"), { sections: "Choose at least one section" });
 assert.deepEqual(RO.optionProblems(opts({ sections: ["remediation", "mappings"] }), "scan", "sast"), { sections: "Choose at least one section" });
 assert.deepEqual(RO.optionProblems(opts({ sections: ["details", "remediation"] }), "scan", "sast"), {});
-assert.deepEqual(RO.optionProblems(opts({ title: "東" }), "deliverable"), {}, "a deliverable takes no title");
-assert.deepEqual(RO.optionProblems(opts({ prepared_for: "東" }), "deliverable"), { prepared_for: SCRIPTS });
+assert.deepEqual(RO.optionProblems(opts({ title: "한" }), "deliverable"), {}, "a deliverable takes no title");
+assert.deepEqual(RO.optionProblems(opts({ prepared_for: "한" }), "deliverable"), { prepared_for: SCRIPTS });
 assert.deepEqual(RO.optionProblems(opts({ prepared_for: "भारतीय स्टेट बैंक" }), "deliverable"), {});
 
 // ---------------------------------------------------------------- remembered options

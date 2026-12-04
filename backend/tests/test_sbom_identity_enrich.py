@@ -79,11 +79,11 @@ def test_findings_only_riskpilot_fills_identity_and_drops_polluted_cve() -> None
     azure = by["azure-core"]
     assert azure["version"] == "1.36.0"
     assert azure["purl"] == "pkg:pypi/azure-core@1.36.0"
-    assert azure["supplier"]["name"] == "PyPI"
+    assert "supplier" not in azure  # a registry is no supplier (staging QA round 3, m-Q2-15)
     assert azure["licenses"] == [{"license": {"id": "MIT"}}]
     axios = by["axios"]
     assert axios["purl"] == "pkg:npm/axios@1.12.2"
-    assert axios["supplier"]["name"] == "npm"
+    assert "supplier" not in axios
     assert axios["licenses"] == [{"license": {"id": "MIT"}}]
     assert by["starlette"]["licenses"] == [{"license": {"id": "BSD-3-Clause"}}]
     vulns = bom.get("vulnerabilities") or []

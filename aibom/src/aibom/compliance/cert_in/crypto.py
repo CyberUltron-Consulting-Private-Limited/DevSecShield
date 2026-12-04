@@ -143,6 +143,21 @@ def _resolvable_gaps(rid: str, absent: list[AIComponent]) -> list[AIComponent]:
     ]
 
 
+def _wrong_oid(c: AIComponent) -> bool:
+    """A post-quantum asset (by algid) whose ``crypto:oid`` is not a post-quantum
+    identifier, or not the one algid assigns to the asset's own name."""
+    from aibom.cbom import algid
+
+    ident = algid.resolve(str(c.name or ""))
+    if ident is None or ident.family_label != "PQ":
+        return False
+    oid = str(prop(c, "crypto:oid") or "").strip()
+    named = algid.resolve(oid)
+    if named is None or named.family_label != "PQ":
+        return True
+    return bool(ident.oid) and ident.oid != oid
+
+
 # Requirements that apply only to some assets of their class, and what those are.
 _APPLIES: dict[str, Callable[[AIComponent], bool]] = {"T9-Algorithms-Mode": _has_mode}
 _APPLIES_TEXT = {
@@ -186,6 +201,18 @@ def _make_auto_check(
                 present.append(c)
             else:
                 absent.append(c)
+
+        if field == "crypto:oid":
+            # an OID counts only when it names the asset's own algorithm: a
+            # post-quantum or hybrid asset that carries a classical curve's OID
+            # (staging QA round 3, N-Q2-1) is a wrong fact, never evidence
+            wrong = [c for c in present if _wrong_oid(c)]
+            if wrong:
+                return FAIL(
+                    f"{rid}: {len(wrong)}/{len(assets)} {asset_type} asset(s) carry an "
+                    "OID that names a different algorithm",
+                    _refs(wrong),
+                )
 
         # OID / nbe-missing policy: known → pass; unknown → NBE (never invent).
         if missing == "nbe" or field == "crypto:oid" or rid.endswith("-OID"):
