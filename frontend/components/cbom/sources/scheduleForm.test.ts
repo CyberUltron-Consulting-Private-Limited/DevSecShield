@@ -9,7 +9,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 import type { CbomSchedule } from "@/utils/api/cbom_ops";
-import { deleteScheduleText, pickableSources, scheduleBody, scheduleDraft, scheduleProblem } from "./scheduleForm";
+import {
+  deleteScheduleText, pickableSources, scheduleBody, scheduleDraft, scheduleProblem, scheduleSourcesSummary,
+} from "./scheduleForm";
 
 const saved: CbomSchedule = {
   id: 7, name: "Nightly net", enabled: true, frequency: "weekly", time_of_day: "19:11", weekday: 2, monthday: null,
@@ -82,3 +84,19 @@ assert.ok(card.includes("onClick={() => setDeleting(s)}"), "the delete button op
 assert.equal((card.match(/remove\.mutate\(/g) ?? []).length, 1, "only the confirmation deletes");
 assert.ok(card.includes("onConfirm={() => deleting && remove.mutate(deleting)}"));
 console.log("scheduleForm tests passed");
+
+// staging QA stg4 N3: the list says which sources a schedule scans; a schedule saved with none is the legacy kind
+const team = [{ id: 496, name: "Lab network" }, { id: 497, name: "Linux DC" }];
+assert.deepEqual(scheduleSourcesSummary(saved, team), { label: "1 source", names: ["Lab network"], legacy: false });
+assert.deepEqual(scheduleSourcesSummary({ source_ids: [496, 497, 12] }, team),
+  { label: "3 sources", names: ["Lab network", "Linux DC", "deleted source #12"], legacy: false });
+assert.deepEqual(scheduleSourcesSummary({ source_ids: [496] }, undefined),
+  { label: "1 source", names: ["source #496"], legacy: false });
+assert.deepEqual(scheduleSourcesSummary({ source_ids: [] }, team), { label: "All sources (legacy)", names: [], legacy: true });
+// the list renders the summary, its names on hover, and an edit of a legacy schedule must pick sources
+const listCard = fs.readFileSync(path.join(__dirname, "SchedulesCard.tsx"), "utf8");
+assert.match(listCard, /scheduleSourcesSummary\(s, teamSources\)/);
+assert.match(listCard, /data-testid=\{`schedule-sources-\$\{s\.id\}`\}/);
+assert.equal(scheduleProblem({ ...scheduleDraft({ ...saved, source_ids: [] }) }),
+  "Choose at least one source to scan. A schedule never scans every source by default.");
+
