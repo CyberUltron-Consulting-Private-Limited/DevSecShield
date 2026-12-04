@@ -368,6 +368,7 @@ def import_to_devsecshield(
     source: str | Path | dict[str, Any],
     *,
     attestations: dict[str, dict[str, str]] | None = None,
+    document_id: str | None = None,
 ) -> dict[str, Any]:
     """The worker's entry for an uploaded AI BOM file: the same locked run-object a
     repository scan returns (results, CycloneDX, SPDX, SARIF, compliance, scores)."""
@@ -379,6 +380,7 @@ def import_to_devsecshield(
             doc = json.load(fh)
     result = result_from_cyclonedx(doc)
     result.generated_at = utc_now()
+    result.document_id = document_id  # the host's scan-run id: one serial per scan
     _compliance.run_all(result, evidence=attestations or {})
     return normalize(result, duration_of_scan=time.monotonic() - start)
 

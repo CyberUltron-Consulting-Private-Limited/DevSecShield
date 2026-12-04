@@ -119,7 +119,7 @@ class AIBOMAgent(BaseAgent):
             console.print(f"Error in binary scanning (non-fatal): {e}", style="bold yellow")
             return []
 
-    def run_file_import(self) -> dict:
+    def run_file_import(self, document_id: str | None = None) -> dict:
         """The "Analyze AI BOM file" scan (QA stg3 Q3-02): the engine imports the uploaded CycloneDX AI BOM, so the
         results, counts and the CycloneDX / SPDX / SARIF documents are the file's; the LLM review only adds grounded
         advisories (``file_import.import_ai_bom_file``). The uploaded file is removed afterwards."""
@@ -130,7 +130,9 @@ class AIBOMAgent(BaseAgent):
                 raise ValueError("AI-BOM file not found")
             if self.state_update_writer:
                 self.state_update_writer.write_progress_percentage(10)
-            out = import_ai_bom_file(str(self.ai_bom_json_file), llm_review=self._llm_review)
+            out = import_ai_bom_file(
+                str(self.ai_bom_json_file), llm_review=self._llm_review, document_id=document_id
+            )
             if self.state_update_writer:
                 self.state_update_writer.write_progress_percentage(100)
             return out

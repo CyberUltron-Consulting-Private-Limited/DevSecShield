@@ -113,6 +113,7 @@ def is_cyclonedx(doc: Any) -> bool:
 def import_ai_bom_file(
     path: str,
     llm_review: Callable[[dict[str, Any]], list[Any]] | None = None,
+    document_id: str | None = None,
 ) -> dict[str, Any]:
     """The worker's run-object for an uploaded AI BOM: the engine's import of the file, plus the grounded LLM
     advisories attached to the rows they cite (``advisories``) and ``ai_bom_llm_review`` saying how many were kept
@@ -124,7 +125,7 @@ def import_ai_bom_file(
     if not is_cyclonedx(doc):
         raise ValueError(NOT_CYCLONEDX)
     check_size(doc)  # an oversized BOM is refused at once, with the limits
-    out = import_to_devsecshield(doc)
+    out = import_to_devsecshield(doc, document_id=document_id)
     review: list[Any] = []
     status = "not_run"
     nodes, _refs = bom_size(doc)

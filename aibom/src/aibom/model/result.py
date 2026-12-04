@@ -91,6 +91,10 @@ class ScanResult:
     #: When the scan ran (ISO 8601 UTC). The host stamps it (``scan_to_devsecshield``);
     #: None keeps the emitters on a pinned time so committed goldens stay stable.
     generated_at: str | None = None
+    #: The host's id of this scan run (the worker's task id): part of the BOM's
+    #: serialNumber seed, so two scans of one inventory in the same second are two
+    #: documents (review 6184914027 of #549, m4). Never emitted on its own.
+    document_id: str | None = None
 
     #: Which BOM this result renders as (``aibom`` / ``cbom``): picks the tool name.
     document_kind: ClassVar[str] = "aibom"

@@ -89,19 +89,24 @@ def test_itemwise_validation_keeps_the_schemas_rules() -> None:
     assert any(e.startswith(f"@graph/{target}") for e in validate_spdx(bad_spdx))
 
 
-def test_two_stamped_scans_in_one_second_have_two_serials() -> None:
-    out = import_to_devsecshield(_libraries(3))
+def test_two_scans_in_one_second_have_two_serials() -> None:
+    """Same inventory, same second, two scan runs: two serials; one scan rendered
+    twice keeps its serial (the determinism contract); no run id and no time (the
+    goldens): the content-only serial."""
     from aibom.integrations.bom_import import result_from_cyclonedx
 
     result = result_from_cyclonedx(_libraries(3))
     result.generated_at = "2026-12-03T08:50:21Z"
-    first, second = (
-        emit_cyclonedx(result)["serialNumber"],
-        emit_cyclonedx(result)["serialNumber"],
-    )
+    result.document_id = "task-1"
+    first = emit_cyclonedx(result)["serialNumber"]
+    assert emit_cyclonedx(result)["serialNumber"] == first
+    result.document_id = "task-2"
+    second = emit_cyclonedx(result)["serialNumber"]
     assert first != second
-    assert out["ai_bom_json"]["serialNumber"] not in (first, second)
-    result.generated_at = None  # the goldens: deterministic
+    a = import_to_devsecshield(_libraries(3), document_id="task-a")
+    b = import_to_devsecshield(_libraries(3), document_id="task-b")
+    assert a["ai_bom_json"]["serialNumber"] != b["ai_bom_json"]["serialNumber"]
+    result.generated_at = result.document_id = None
     assert (
         emit_cyclonedx(result)["serialNumber"] == emit_cyclonedx(result)["serialNumber"]
     )

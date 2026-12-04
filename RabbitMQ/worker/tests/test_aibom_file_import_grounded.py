@@ -166,3 +166,11 @@ def test_an_oversized_bom_is_refused_before_any_work(tmp_path):
         fi.import_ai_bom_file(str(path), llm_review=lambda doc: called.append(1) or [])
     assert time.monotonic() - start < 5 and called == []
     assert "too large to import: 10,001 components" in str(err.value)
+
+
+def test_each_import_run_is_its_own_document(tmp_path):
+    """Review 6184914027 m4: the worker's task id seeds the serial (same second, two runs)."""
+    fi = _file_import()
+    a = fi.import_ai_bom_file(_upload(tmp_path), llm_review=None, document_id="task-a")
+    b = fi.import_ai_bom_file(_upload(tmp_path), llm_review=None, document_id="task-b")
+    assert a["ai_bom_json"]["serialNumber"] != b["ai_bom_json"]["serialNumber"]

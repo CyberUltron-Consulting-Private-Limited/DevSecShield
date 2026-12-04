@@ -742,6 +742,9 @@ try:
             # duration_of_scan, plus additive ai_bom_spdx/sarif/graph/scores).
             from aibom.integrations.devsecshield import scan_to_devsecshield
 
+            # this scan run's id seeds the BOM's serialNumber: two scans of one inventory are two documents
+            document_id = str(getattr(self.request, "id", "") or "") or None
+
             def _progress(pct: float, message: str) -> None:
                 state_update_writer.write_progress_percentage(pct)
 
@@ -752,7 +755,8 @@ try:
                     state_update_writer=state_update_writer,
                 )
                 return scan_to_devsecshield(
-                    str(agent.directory), level=4, progress=_progress
+                    str(agent.directory), level=4, progress=_progress,
+                    document_id=document_id,
                 )
             elif zip_context:
                 agent = AIBOMAgent(
@@ -761,7 +765,8 @@ try:
                     state_update_writer=state_update_writer,
                 )
                 return scan_to_devsecshield(
-                    str(agent.directory), level=4, progress=_progress
+                    str(agent.directory), level=4, progress=_progress,
+                    document_id=document_id,
                 )
             elif file_context:
                 # An uploaded AI-BOM file: the engine imports it (results, counts, CycloneDX / SPDX / SARIF from the
@@ -771,7 +776,7 @@ try:
                     scan_binaries=scan_binaries,
                     state_update_writer=state_update_writer,
                 )
-                out = agent.run_file_import()
+                out = agent.run_file_import(document_id=document_id)
                 out["duration_of_scan"] = time.time() - start_time
                 return out
             else:
