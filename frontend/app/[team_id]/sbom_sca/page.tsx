@@ -34,6 +34,7 @@ import { RISK_TIER_LABELS, matchesRiskTier, postureSortValue, riskCellHint, risk
 import { Plus, MoreVertical, Pencil, Trash2, RefreshCcw, Loader2, Eye, Clock, CheckCircle, CalendarPlus, CalendarCheck, Search, X, GitBranch, FileArchive, MinusCircle, Shield, AlertTriangle, Activity, BookOpen, Crosshair, ChevronDown, ArrowUpDown, Check, Filter, DollarSign, TrendingUp, TrendingDown } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { singleFlight } from "@/utils/single_flight";
+import { rememberTab, tabFromSearch } from "@/utils/listTab";
 import {
   deleteSBOMSCAScan,
   getSBOMSCAScans,
@@ -584,6 +585,11 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
 
 export default function SBOMSCAPage() {
   const router = useRouter();
+  // the Dashboard / Table tab lives in the URL (?tab=table), so Back from a scan's results returns to it (m4-5)
+  const [listTab, setListTab] = useState("dashboard");
+  useEffect(() => {
+    setListTab(tabFromSearch(window.location.search, ["dashboard", "table"], "dashboard"));
+  }, []);
   const params = useParams();
   const team_id = params?.team_id as string;
   const [conversations, setConversations] = useState<SCASBOMConversation[]>([]);
@@ -757,7 +763,7 @@ export default function SBOMSCAPage() {
             </div>
           ) : (
             /* Tabs: Dashboard & Table */
-            <Tabs defaultValue="dashboard" className="w-full">
+            <Tabs value={listTab} onValueChange={(tab) => { setListTab(tab); rememberTab(tab, "dashboard"); }} className="w-full">
               <TabsList className="mb-4 bg-transparent">
                 <TabsTrigger value="dashboard" className="cursor-pointer data-[state=active]:bg-blue-600 data-[state=active]:text-white ">Dashboard</TabsTrigger>
                 <TabsTrigger value="table" className="cursor-pointer data-[state=active]:bg-blue-600 data-[state=active]:text-white ">Table</TabsTrigger>
