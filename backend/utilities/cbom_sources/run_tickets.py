@@ -427,7 +427,7 @@ def create_tickets(engine, team_id: int, user_id: int, run_id: int, body: Ticket
             key, found = _jira_issue(url, token, email, project, issue_type, item, detail, run_id, search_first,
                                      salt)
         except Exception as exc:  # noqa: BLE001
-            uncertain = getattr(exc, "kind", None) in ("timeout", "http_5xx")
+            uncertain = getattr(exc, "kind", None) in ("timeout", "http_5xx", "throttled")
             if not uncertain:  # nothing was created: let the next request try at once
                 try:
                     _finish(engine, team_id, item["asset_key"], claim, user_id, release=True, inserted=inserted)

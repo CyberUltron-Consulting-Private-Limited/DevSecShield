@@ -60,6 +60,9 @@ def connection_test(base: str, email: str, token: str, project: str | None) -> R
     root = base.rstrip("/")
     try:
         me = _get(f"{root}/rest/api/3/myself", email, token)
+        if 300 <= me.status_code < 400:
+            return Result("failed", f"HTTP {me.status_code}: Jira redirected the request; redirects are not followed. "
+                                    "Enter the Jira site address itself")
         if me.status_code in (401, 403):
             return Result("failed", f"HTTP {me.status_code}: Jira refused the email and API token")
         if me.status_code != 200:
@@ -103,7 +106,8 @@ def raise_test_ticket(base: str, email: str, token: str, project: str, issue_typ
     except JIRA.JiraError as exc:
         # Q4-11: a connection that broke may have created the issue (its answer lost): unknown, so the same click
         # looks up first; only an answer from Jira (HTTP 4xx) is a final failure, answered from the click's record
-        status = "uncertain" if exc.kind in ("timeout", "http_5xx", "unreachable") else "failed"
+        # a redirect is final (never followed, review M2); a 429 is retried with the lookup first, as ServiceNow's
+        status = "uncertain" if exc.kind in ("timeout", "http_5xx", "unreachable", "throttled") else "failed"
         return Result(status, str(exc)[:240])
     key = (answer or {}).get("key") if isinstance(answer, dict) else None
     if not isinstance(key, str) or not key:
