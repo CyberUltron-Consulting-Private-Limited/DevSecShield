@@ -44,6 +44,7 @@ def scan_repo(
     level: int = 1,
     allowlist: str | Path | None = None,
     weights_path: str | None = None,
+    name: str | None = None,
 ) -> ScanResult:
     """Scan a repo at ``path`` into a scored :class:`ScanResult`.
 
@@ -51,12 +52,14 @@ def scan_repo(
     run (1=filesystem … 5=live cloud). ``allowlist`` (a YAML path) enables shadow
     diffing: discovered components not on the allowlist get an ``UNSANCTIONED_*``
     flag before scoring. Raises ``NotADirectoryError`` if ``path`` is not a dir.
+    ``name`` is the repository's name when ``path`` is a temp directory (a clone
+    or an extracted upload): the subject and a nameless root model card take it.
     """
     root = Path(path)
     if not root.is_dir():
         raise NotADirectoryError(f"scan target is not a directory: {root}")
 
-    ctx = ScanContext(root)
+    ctx = ScanContext(root, name=name)
     errors: list[str] = []
     for scanner in ordered_scanners():
         if scanner.level <= level and scanner.matches(root):
@@ -93,7 +96,7 @@ def scan_repo(
         ctx.components, key=lambda c: (_KIND_ORDER.get(c.kind, 9), c.bom_ref)
     )
     result = ScanResult(
-        subject=ctx.subject or MetadataComponent(name=root.name),
+        subject=ctx.subject or MetadataComponent(name=ctx.root_name),
         components=components,
         edges=ctx.edges,
         flags=ctx.flags,
