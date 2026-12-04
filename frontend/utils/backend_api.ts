@@ -5420,6 +5420,11 @@ export interface CbomRunAssetItem extends CbomAsset {
 export interface CbomRunAssetPage extends Omit<CbomAssetPage, "items"> {
     items: CbomRunAssetItem[]
     findings_total?: number
+    /** staging QA round 3 R3-02: "All assets" split: the run's assets (the header's count), its coverage gaps and
+     * what since-deleted sources read; they add up to all_total */
+    asset_total?: number
+    coverage_total?: number
+    deleted_total?: number
 }
 
 export type CbomRunAssetView = "findings" | "all"

@@ -535,15 +535,27 @@ def provenance(session: Session, run: CbomCollectionRun) -> list[dict[str, Any]]
     sources = {s.id: s for s in session.exec(select(CbomCollectionSource).where(
         CbomCollectionSource.team_id == run.team_id)).all()}
     nodes = {n.id: n for n in session.exec(select(CbomScanNode).where(CbomScanNode.team_id == run.team_id)).all()}
+    # staging QA round 3 R3-02: a job's assets without its coverage rows (``job.asset_count`` stores both; the run's
+    # list row, header and card count assets only), the coverage gaps apart
+    from sqlalchemy import case
+
+    cov = case((CbomCollectedAsset.asset_type == "coverage", 1), else_=0)
+    counts: dict[int, dict[str, int]] = {}
+    for job_id, is_cov, n in session.exec(select(CbomCollectedAsset.job_id, cov, func.count()).where(
+            CbomCollectedAsset.team_id == run.team_id, CbomCollectedAsset.run_id == run.id)
+            .group_by(CbomCollectedAsset.job_id, cov)).all():
+        counts.setdefault(int(job_id), {"assets": 0, "coverage": 0})["coverage" if is_cov else "assets"] += int(n)
     out = []
     for job in jobs:
         src = sources.get(job.source_id or 0)
         node = nodes.get(job.node_id or 0)
         result = job.result if isinstance(job.result, dict) else {}
+        found = counts.get(int(job.id or 0), {"assets": 0, "coverage": 0})
         out.append({"job_id": job.id, "kind": job.kind,
                     "source": (src.name if src else None) or (job.params or {}).get("source_name") or "Deleted source",
                     "node": node.name if node else None, "status": job.status, "outcome": job.outcome,
-                    "assets": job.asset_count, "attempts": job.attempts, "duration_s": result.get("duration_s"),
+                    "assets": found["assets"], "not_collected": found["coverage"], "attempts": job.attempts,
+                    "duration_s": result.get("duration_s"),
                     "error": job.error})
     return out
 
