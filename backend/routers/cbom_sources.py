@@ -1854,11 +1854,15 @@ async def run_cbom(team_id: TeamId, run_id: ObjectId, format: str = Query(defaul
 
 
 def _run_posture(engine, team_id: int, run_id: int) -> dict:
+    from backend.utilities.cbom_sources import run_quantum as RQ
+
     with Session(engine) as session:
         run = _get_owned(session, CbomCollectionRun, run_id, team_id, "Run")
         settings = get_or_create_settings(session, team_id)
         return {"run": public_run(run, risk_model=settings.risk_model or {}, schedule_name=_schedule_name(session, run)),
-                "posture": POSTURE.run_posture(session, team_id=team_id, run_id=run.id, risk_model=settings.risk_model)}
+                # staging QA round 3 R3-03: the run's quantum findings in its impacts, as its card and list row count
+                "posture": RQ.with_quantum(session, team_id, int(run.id or 0), POSTURE.run_posture(
+                    session, team_id=team_id, run_id=run.id, risk_model=settings.risk_model))}
 
 
 @router.get(BASE + "/runs/{run_id}/posture", dependencies=[*READ, access.team("cbom.read")],
@@ -1969,6 +1973,8 @@ def _asset_detail(engine, team_id: int, asset_id: int) -> dict:
                                            pqc=(asset["pqc_class"], asset["pqc_class_basis"]))
             RUN_TICKETS.add_ticket_fields(session, team_id, run, [row_item])
         out = {**row_item, **asset, **graded.fields(), "q_explain": graded.explain, "q_now": q_now}
+        if row_item.get("impact") and not out.get("impact"):  # a quantum finding (stg3 R3-03), as the table row shows
+            out["impact"], out["finding"] = row_item["impact"], row_item.get("finding") or out.get("finding")
         # the code page's dialog fields, from the same function as the run's /assets items (CB-38 W2b): a dialog
         # opened from top risks or a certificate shows the same OWASP / controls / fix as one opened from the table
         RUN_ASSETS.add_code_page_fields(out)

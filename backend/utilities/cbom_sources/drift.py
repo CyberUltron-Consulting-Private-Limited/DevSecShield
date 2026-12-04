@@ -1536,6 +1536,48 @@ def record_pending_drift(engine, now: _dt.datetime, *, limit: int = 20) -> int:
     return done
 
 
+_PAIRS = (("removed_asset", "new_asset"), ("resolved", "opened"))
+
+
+def relabel_pairs(events: Iterable[Any]) -> tuple[set[int], list[dict[str, Any]]]:
+    """Stored events that are one certificate read again under another spelling of its subject (staging QA2 Q1-09,
+    open again in round 3: run #54 listed the AWS Private CA ``{"CommonName": ...}`` as removed and ``CN=...`` as
+    new): a removed / new (or resolved / opened, same code) pair of one source, one asset type and one place whose
+    subjects are the same DN once normalised (``identity.canonical_dn``). Events recorded before the identity rule
+    (#481) keep their old keys, so they are folded where they are read. Returns the event ids to leave out and one
+    ``{"source_name", "label_before", "label", "location"}`` per certificate (a collector change, not drift)."""
+    def subject(e: Any) -> str:
+        return ID.canonical_dn(str(getattr(e, "asset_label", "") or "").split(" \u00b7 ")[0])
+
+    def where(e: Any) -> tuple:
+        d = e.detail if isinstance(getattr(e, "detail", None), dict) else {}
+        return (e.source_ref, str(d.get("type") or ""), str(d.get("location") or ""), e.code or "", subject(e))
+
+    hidden: set[int] = set()
+    changes: dict[tuple, dict[str, Any]] = {}
+    found = [e for e in events if getattr(e, "scope", "node") == "node"]
+    for gone_kind, new_kind in _PAIRS:
+        gone = {}
+        for e in found:
+            if e.kind == gone_kind and (e.detail or {}).get("location"):
+                gone.setdefault(where(e), []).append(e)
+        for e in found:
+            if e.kind != new_kind or not (e.detail or {}).get("location"):
+                continue
+            pair = gone.get(where(e))
+            if not pair:
+                continue
+            old = pair.pop()
+            if old.asset_label == e.asset_label or old.asset_key == e.asset_key:
+                continue  # the same spelling: real drift, not a relabel
+            hidden.update({int(old.id), int(e.id)})
+            key = (e.source_ref, (e.detail or {}).get("location"))
+            changes.setdefault(key, {"source_name": e.source_name, "label_before": old.asset_label,
+                                     "label": e.asset_label, "location": (e.detail or {}).get("location"),
+                                     "label_change": "collector change"})
+    return hidden, sorted(changes.values(), key=lambda c: (str(c["source_name"]), str(c["location"])))
+
+
 def public_event(e: CbomDriftEvent) -> dict[str, Any]:
     return {"id": e.id, "at": iso_z(e.at), "scope": e.scope, "kind": e.kind, "run_id": e.run_id,
             "baseline_run_id": e.baseline_run_id, "scan_id": e.scan_id, "baseline_scan_id": e.baseline_scan_id,

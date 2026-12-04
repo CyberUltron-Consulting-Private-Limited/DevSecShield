@@ -250,12 +250,20 @@ def gap_why(gap: dict[str, Any]) -> str:
     return why if len(why) <= 160 else why[:157] + "..."
 
 
+def reason_text(text: Any) -> str:
+    from backend.utilities.dashboard.cbom_team_rollup import reason_text as words
+
+    return words(text)
+
+
 def gap_rows(gaps: list[dict[str, Any]]) -> list[list[Any]]:
     """One row per distinct gap; identical rows (same reason, why, kind, item and source) fold into one with a count,
     the oldest opening and the largest age."""
     rows: dict[tuple, list[Any]] = {}
     for g in gaps:
-        key = (gap_reason(g["reason"]), gap_why(g), g["item_kind"], gap_item(g), g.get("source_name") or "")
+        # staging QA round 3 minor: a collector code in words ("web18.lab: Host key changed", not host_key_changed)
+        key = (gap_reason(g["reason"]), reason_text(gap_why(g)), g["item_kind"], reason_text(gap_item(g)),
+               g.get("source_name") or "")
         opened, age = (g.get("opened_at") or "")[:10], int(g.get("age_days", 0) or 0)
         if key in rows:
             row = rows[key]
@@ -334,7 +342,9 @@ def failed_sources(view: Any) -> dict[str, str]:
         if src.kind != SOURCE_SOURCES or src.last_attempt_scan_id == src.current_scan_id:
             continue
         if str(src.last_attempt_status or "") != STATUS_SUCCESS:
-            reason = f": {src.last_attempt_reason}" if src.last_attempt_reason else ""
+            from backend.utilities.dashboard.cbom_team_rollup import reason_text
+
+            reason = f": {reason_text(src.last_attempt_reason)}" if src.last_attempt_reason else ""
             out[str(src.label)] = f"latest collection FAILED, run #{src.last_attempt_scan_id}{reason}"
     return out
 
