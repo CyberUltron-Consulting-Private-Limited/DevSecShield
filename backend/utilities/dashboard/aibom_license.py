@@ -123,6 +123,10 @@ def unlicensed_reason(lic: str, *, model: bool, service: bool) -> str | None:
         return None
     if service:
         return None
+    if str(lic or "").strip().lower() == LICENSE_NOT_APPLICABLE.lower():
+        # a credential (the secret scanner's row) has no licence to declare: never unlicensed (QA stg3 Q3-08: once
+        # typed "secret_credential" instead of a provider, it read as an unlicensed library)
+        return None
     return UNLICENSED_NOT_DECLARED if is_unlicensed_library_gap(lic) else None
 
 
@@ -209,3 +213,26 @@ def resolve_aibom_license(asset: dict[str, Any]) -> str:
         kind_or_type=str(kind_or_type),
         provider=str(provider),
     )
+
+
+#: a licence id in a reader's words (QA stg3 Q3-08: the PDF printed "LicenseRef-not-declared" and "NOASSERTION")
+_LICENCE_WORDS = {
+    "licenseref-not-declared": "No licence declared",
+    "noassertion": "Not asserted",
+    "licenseref-not-applicable": "Not applicable",
+    "licenseref-proprietary": "Proprietary (provider terms)",
+}
+
+
+def licence_words(lic: Any) -> str:
+    """``LicenseRef-not-declared`` -> "No licence declared", ``NOASSERTION`` -> "Not asserted", another
+    ``LicenseRef-llama-community`` -> "llama community (custom licence)"; an SPDX id stays as it is."""
+    text = str(lic or "").strip()
+    if not text:
+        return "—"
+    known = _LICENCE_WORDS.get(text.lower())
+    if known:
+        return known
+    if text.lower().startswith("licenseref-"):
+        return text[len("LicenseRef-"):].replace("-", " ") + " (custom licence)"
+    return text

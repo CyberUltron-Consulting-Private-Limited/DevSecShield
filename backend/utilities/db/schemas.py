@@ -1,7 +1,7 @@
 from pydantic import BaseModel, Field
 from typing import Literal
 from fastapi import HTTPException, status
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 
 from backend.utilities.scan.path_patterns import check_excludes
 
@@ -49,6 +49,18 @@ class ScanTicketingIntegrationSettingsData(BaseModel):
 class UpdateScanData(BaseModel):
     title: str | None = Field(default=None, max_length=256)
     integration_settings: ScanTicketingIntegrationSettingsData | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _title_not_blank(cls, value: str | None) -> str | None:
+        """A rename to an empty or blank title is refused (422), as a new scan's (QA stg3 Q3-15: it returned 200 and
+        left the scan untitled); no ``title`` keeps the current one."""
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("title must not be empty")
+        return stripped
 
 class RemoveOrAddMembersToTeamData(BaseModel):
     intent : Literal["remove" , "add"]

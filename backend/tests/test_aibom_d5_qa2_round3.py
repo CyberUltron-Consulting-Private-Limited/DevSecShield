@@ -125,8 +125,9 @@ def test_unidentified_models_count_the_same_on_the_list_the_scan_and_the_team_vi
     other = _Scan(**{**scan.__dict__, "id": 2})
     team = generate_ai_bom_dashboard_data([scan, other])
     cards = team.get("card_data", team)
-    # gpt-4o is one model across both scans; each scan's unidentified ChatOpenAI stays its own
-    assert (cards["total_models"], cards["total_unidentified_models"]) == (3, 2)
+    # two targets (each scan its own upload): the tile is the sum of their results cards (Rule P; QA stg3 Q3-03), and
+    # each scan's unidentified ChatOpenAI stays its own
+    assert (cards["total_models"], cards["total_unidentified_models"]) == (4, 2)
 
 
 def test_a_partial_scan_is_said_on_the_page_and_the_pdf_and_withholds_the_grade(page, tmp_path, monkeypatch):

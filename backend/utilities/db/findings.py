@@ -260,6 +260,7 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
 
     elif scan_type == "ai_bom":
         from backend.utilities.cbom_sources.cbom_rows import display_row
+        from backend.utilities.dashboard.aibom_secret import remask
 
         findings_fetched = get_findings_for_scan_id(scan_id=scan_id)
         for finding in findings_fetched:
@@ -268,7 +269,8 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
                 "id": str(finding["_id"]),
                 "jira_issue_key": _jira_issue_key(finding),
                 "title": fd.get("title", ""),
-                "description": fd.get("description", ""),
+                # a stored mask keeps at most 4 characters of a key (QA stg3 Q3-07)
+                "description": remask(fd.get("description", "")),
                 "impact": fd.get("impact") or "low",
                 "risk_score": aibom_finding_risk_score(fd),
                 "status": finding.get("finding_status", "open"),
@@ -277,6 +279,8 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
                 "owasp_top_10_llm": fd.get("owasp_top_10_llm", []),
                 "suggested_fix": fd.get("suggested_fix", ""),
                 "asset_name": fd.get("component_name", ""),
+                # the engine's component id: "Risk by Component" names its bars by it (QA stg3 Q3-08)
+                "bom_ref": fd.get("bom_ref"),
                 "asset_type": fd.get("component_type", ""),
                 # the engine kind: a provider-served model is external_provider and still a model (QA round 2)
                 "asset_kind": fd.get("component_kind", ""),

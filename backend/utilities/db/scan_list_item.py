@@ -1,6 +1,6 @@
 from backend.new_models import Scan
 from backend.utilities.dashboard import risk_scale, sbom_rows
-from backend.utilities.dashboard.aibom_provider import is_model_asset, resolve_aibom_provider
+from backend.utilities.dashboard.aibom_provider import aibom_model_key, is_model_asset, resolve_aibom_provider
 
 def owner_full_name(user) -> str | None:
     """"First Last" of a scan's owner; a missing part is left out ("alice", never "alice None"); None when both are."""
@@ -518,7 +518,7 @@ def return_ai_bom_list_item(scan : Scan) -> dict:
             # Count models as the dashboards do: distinct (provider, name) (a provider-served model is typed
             # external_provider, QA round 2; #498 round 4: one count rule on the list, the scan and the team views)
             if is_model_asset(asset):
-                model_keys.add((resolve_aibom_provider(asset), asset.get("component_name") or asset.get("title")))
+                model_keys.add(aibom_model_key(asset, resolve_aibom_provider(asset)))
 
     total_models = len(model_keys)
     risk_data = {

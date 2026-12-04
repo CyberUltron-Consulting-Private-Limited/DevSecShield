@@ -28,6 +28,14 @@ def find_model_files(root: Path) -> list[Path]:
     return walk_files(root, keep=lambda p: p.suffix.lower() in MODEL_FILE_SUFFIXES)
 
 
+def model_file_ref(root: Path, path: Path) -> str:
+    """The bom-ref of a weight file: its repository-relative path, so two same-named
+    files in different folders (``layer_0/weights_up.bin``, ``layer_1/weights_up.bin``)
+    are two components (QA stg3 Q3-04). A file at the root keeps
+    ``modelfile-<name>``."""
+    return f"modelfile-{path.relative_to(root).as_posix().lower()}"
+
+
 def sha256_hash(path: Path) -> Hash:
     """Return a CycloneDX-shaped SHA-256 :class:`Hash` for ``path``."""
     digest = hashlib.sha256()
@@ -37,4 +45,4 @@ def sha256_hash(path: Path) -> Hash:
     return Hash(alg="SHA-256", content=digest.hexdigest())
 
 
-__all__ = ["MODEL_FILE_SUFFIXES", "find_model_files", "sha256_hash"]
+__all__ = ["MODEL_FILE_SUFFIXES", "find_model_files", "model_file_ref", "sha256_hash"]

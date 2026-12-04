@@ -15,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from aibom.model.component import ModelFileComponent
-from aibom.scan.parsers.model_file import find_model_files, sha256_hash
+from aibom.scan.parsers.model_file import find_model_files, model_file_ref, sha256_hash
 from aibom.scan.path_roles import is_test_path
 from aibom.scan.registry import ScanContext, Scanner, register
 
@@ -31,8 +31,10 @@ class ModelFileScanner(Scanner):
 
     def scan(self, ctx: ScanContext) -> None:
         for wf in find_model_files(ctx.root):
-            ref = f"modelfile-{wf.name.lower()}"
-            if ctx.has_ref(ref):  # de-dup same filename across subdirs
+            # keyed by the repository-relative path: every weight file is listed, each
+            # with its own hash (same-named files in different folders included)
+            ref = model_file_ref(ctx.root, wf)
+            if ctx.has_ref(ref):
                 continue
             # Relative path so the adapter can populate finding.location
             # (discovery:source → location). Without this, hash-named .bin

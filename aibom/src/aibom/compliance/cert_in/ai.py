@@ -21,7 +21,8 @@ from aibom.compliance.base import (
     Requirement,
     depends_on_frameworks,
     deployed_sites,
-    has_license,
+    model_components,
+    model_licensed,
     models,
     register_applicability,
     register_check,
@@ -34,6 +35,8 @@ from aibom.model.component import ModelComponent
 from aibom.model.result import ScanResult
 
 _FW = "cert_in_aibom"
+#: Table-10 rows that judge every model component the BOM lists (weight files too)
+_EVERY_MODEL_COMPONENT = frozenset({"T10-Model-Licensing-Information"})
 
 register_applicability(
     _FW,
@@ -52,13 +55,15 @@ def _mc(m: ModelComponent) -> Any:
 
 def _field_value(r: ScanResult, m: ModelComponent, rid: str) -> Any:
     """Resolve a Table-10 field off a model (graph-only)."""
+    if rid == "T10-Model-Licensing-Information":
+        # every model component, a weight file included: it takes the licence of the
+        # licensed model it belongs to (QA stg3 Q3-05)
+        return "yes" if model_licensed(r, m) else None
     mc = _mc(m)
     if rid == "T10-Model-Name":
         return m.name
     if rid == "T10-Model-Version":
         return m.version
-    if rid == "T10-Model-Licensing-Information":
-        return "yes" if has_license(m) else None
     if rid == "T10-Software-Dependencies":
         deps = depends_on_frameworks(r, m)
         return deps if deps else None
@@ -143,7 +148,9 @@ def _make_auto_check(
     rid: str,
 ) -> Callable[[ScanResult, Requirement], CheckResult]:
     def _check(r: ScanResult, req: Requirement) -> CheckResult:
-        mods = models(r)
+        # the licence row judges every model component of the BOM, weight files
+        # included (QA stg3 Q3-05); the model-card rows read the models in use
+        mods = model_components(r) if rid in _EVERY_MODEL_COMPONENT else models(r)
         # Applicability already OOS when no models; defensive vacuous PASS.
         if not mods:
             return PASS(f"no models; {rid} vacuously satisfied")

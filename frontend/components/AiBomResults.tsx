@@ -107,6 +107,10 @@ import {
   cardRiskText,
   completenessNotice,
   licenceLabel,
+  licenceFill,
+  assetTypeLabel,
+  providerLabel,
+  mttrText,
   unnamedModelHint,
   type AiBomApplicability,
   type AiBomCompleteness,
@@ -531,7 +535,7 @@ export default function AiBomResults({
   const assetTypeData = useMemo(() => {
     if (!dashboard) return [];
     return Object.entries(dashboard.asset_type_distribution)
-      .map(([name, count]) => ({ name: name.replace(/_/g, " "), count }))
+      .map(([name, count]) => ({ name: assetTypeLabel(name), count }))
       .filter((d) => d.count > 0)
       .sort((a, b) => b.count - a.count);
   }, [dashboard]);
@@ -539,26 +543,20 @@ export default function AiBomResults({
   const providerData = useMemo(() => {
     if (!dashboard) return [];
     return Object.entries(dashboard.provider_distribution)
-      .map(([name, count]) => ({ name: name.replace(/_/g, " "), count }))
+      .map(([name, count]) => ({ name: providerLabel(name), count }))
       .filter((d) => d.count > 0)
       .sort((a, b) => b.count - a.count);
   }, [dashboard]);
 
   const licenseData = useMemo(() => {
     if (!dashboard) return [];
-    const COLORS = [
-      "hsl(220 70% 50%)",
-      "hsl(142 71% 45%)",
-      "hsl(45 93% 47%)",
-      "hsl(0 72% 51%)",
-      "hsl(280 65% 55%)",
-      "hsl(190 80% 45%)",
-    ];
+    
+    // coloured by what the licence allows, never by position (QA stg3 Q3-14: a proprietary licence was green)
     return Object.entries(dashboard.license_distribution)
-      .map(([name, count], i) => ({
-        name: name.charAt(0).toUpperCase() + name.slice(1),
+      .map(([name, count]) => ({
+        name,
         count,
-        fill: COLORS[i % COLORS.length],
+        fill: licenceFill(name),
       }))
       .filter((d) => d.count > 0);
   }, [dashboard]);
@@ -1230,11 +1228,12 @@ export default function AiBomResults({
                   <CardContent>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
                       {(() => {
-                        const [days, hours, minutes] = remediationKpis.mean_time_to_remediate;
-                        const totalDays = days + hours / 24 + minutes / (60 * 24);
+                        // "—" when nothing was resolved: no mean to show (QA stg3 Q3-14)
+                        const mttr = mttrText(remediationKpis);
+                        const totalDays = mttr.days ?? 0;
                         const targetDays = 3;
-                        const progress = totalDays <= 0 ? 100 : Math.min(100, (targetDays / totalDays) * 100);
-                        const delta = totalDays > 0 && targetDays > 0 ? `${Math.round(((totalDays - targetDays) / targetDays) * 100)}%` : "—";
+                        const progress = mttr.days === null ? 0 : totalDays <= 0 ? 100 : Math.min(100, (targetDays / totalDays) * 100);
+                        const delta = mttr.days !== null && totalDays > 0 && targetDays > 0 ? `${Math.round(((totalDays - targetDays) / targetDays) * 100)}%` : "—";
                         return (
                           <div className="space-y-3">
                             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-teal-500/15 dark:bg-teal-500/10">
@@ -1242,7 +1241,7 @@ export default function AiBomResults({
                             </div>
                             <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Mean Time to Remediate</p>
                             <p className="text-2xl font-bold text-zinc-900 dark:text-white">
-                              {totalDays < 0.1 && totalDays >= 0 ? "<0.1 days" : `${totalDays.toFixed(1)} days`}
+                              {mttr.text}
                             </p>
                             <p className="text-xs text-zinc-500 dark:text-zinc-400">Target: {targetDays} days</p>
                             <div className="flex items-center gap-2">
@@ -1577,10 +1576,10 @@ export default function AiBomResults({
                                 </Badge>
                               </TableCell>
                               <TableCell className="text-sm text-zinc-600 dark:text-zinc-400 whitespace-normal max-w-[110px]">
-                                {finding.asset_type?.replace(/_/g, " ") ?? "—"}
+                                {assetTypeLabel(finding.asset_type)}
                               </TableCell>
                               <TableCell className="text-sm text-zinc-600 dark:text-zinc-400">
-                                {finding.provider ?? "—"}
+                                {providerLabel(finding.provider)}
                               </TableCell>
                               <TableCell>
                                 {finding.license_type ? (
@@ -1661,8 +1660,8 @@ export default function AiBomResults({
                     {dashboard.top_risks.map((risk, i) => (
                       <TableRow key={i} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/50">
                         <TableCell className="font-medium text-zinc-900 dark:text-zinc-100">{risk.asset_name}</TableCell>
-                        <TableCell className="text-sm text-zinc-600 dark:text-zinc-400">{risk.asset_type?.replace(/_/g, " ")}</TableCell>
-                        <TableCell className="text-sm text-zinc-600 dark:text-zinc-400">{risk.provider}</TableCell>
+                        <TableCell className="text-sm text-zinc-600 dark:text-zinc-400">{assetTypeLabel(risk.asset_type)}</TableCell>
+                        <TableCell className="text-sm text-zinc-600 dark:text-zinc-400">{providerLabel(risk.provider)}</TableCell>
                         <TableCell>
                           <Badge variant="outline" title={risk.license_type}
                             className="border-zinc-300 text-zinc-600 dark:border-zinc-500/50 dark:text-zinc-400">

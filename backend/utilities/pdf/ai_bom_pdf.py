@@ -14,10 +14,17 @@ from reportlab.platypus import CondPageBreak, KeepTogether, PageBreak, Paragraph
 
 from backend.utilities.compliance import aibom_applicability as APPLICABILITY
 from backend.utilities.dashboard.aibom_license import (
+    licence_words,
     resolve_aibom_license,
     unlicensed_reason,
 )
-from backend.utilities.dashboard.aibom_provider import is_model_asset, is_service_asset, resolve_aibom_provider
+from backend.utilities.dashboard.aibom_provider import (
+    is_model_asset,
+    is_service_asset,
+    provider_label,
+    resolve_aibom_provider,
+)
+from backend.utilities.dashboard.aibom_secret import remask
 from backend.utilities.dashboard.rbi_posture import build_rbi_csf_rollup
 from backend.utilities.pdf.report_context import ReportContext, details_note, join_parts
 from backend.utilities.pdf import aibom_posture as AIBOM_POSTURE
@@ -67,6 +74,9 @@ VERDICT_LABEL = {
     "out_of_scope": "Out of scope",
     "na": "Not applicable",
 }
+#: a framework out of scope only because the scan found no AI component: nothing was assessed, which is not the same
+#: as a framework that does not apply to the team (QA stg3 Q3-12)
+NOT_ASSESSED_NO_COMPONENT = "Not assessed (no AI component)"
 
 
 def _impact_color(impact: str):
@@ -243,6 +253,8 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         extra_tables=extra_tables or None,
         project_name="AI BOM Findings",
         scan_time=format_scan_duration(duration),
+        # a scan a scanner did not finish is never "Completed successfully" on page 1 (QA stg3 Q3-12)
+        scan_time_hint="Completed with gaps" if _partial(scope_payload) else "Completed successfully",
         # the grade never claims a worse posture than the worst severity found (same formula as the engine's score)
         risk_score_fn=_withheld(compute_posture_risk_score, scope_payload),
         not_assessed=not_assessed,
@@ -306,15 +318,17 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
                         ("Asset", _asset_name(v) or "—"),
                         # the results page's words, never the stored enum (QA3 Q2-10)
                         ("Type", enum_label(_asset_type(v))),
-                        ("Provider", _provider(v) or "—"),
-                        ("License", _license_type(v) or "—"),
+                        # a reader's words, never the stored id ("openai", "LicenseRef-not-declared"; QA stg3 Q3-08)
+                        ("Provider", provider_label(_provider(v))),
+                        ("License", licence_words(_license_type(v))),
                         ("Framework", str(v.get("framework") or "—")),
                         ("Version", str(v.get("version") or "—")),
                         ("Risk category", enum_label(v.get("risk_category"))),
                         ("Where it was found", finding_location(v)),
                         *([("Candidates", cands)] if (cands := candidates_text(v)) else []),
                     ],
-                    description=str(v.get("description") or ""),
+                    # a stored mask keeps at most 4 characters of a key (QA stg3 Q3-07)
+                    description=remask(v.get("description")),
                     evidence=str(v.get("snippet") or ""),
                     recommended_fix=str(v.get("suggested_fix") or ""),
                     standards_rows=standards or None,
@@ -545,7 +559,7 @@ def _breakable(text: str, style: Any, width: float = _ID_COL - 18) -> str:
     return wrap_at_separators(text, style, width, "-")
 
 
-def _framework_rows(fw: dict, styles: Dict[str, Any]) -> List[List[Any]]:
+def _framework_rows(fw: dict, styles: Dict[str, Any], *, no_component: bool = False) -> List[List[Any]]:
     rows: List[List[str]] = []
     for req in fw.get("requirements") or []:
         if not isinstance(req, dict):
@@ -557,7 +571,8 @@ def _framework_rows(fw: dict, styles: Dict[str, Any]) -> List[List[Any]]:
         rows.append([
             Paragraph(_breakable(str(req.get("id") or ""), styles["table_cell"]), styles["table_cell"]),
             str(req.get("title") or ""),
-            VERDICT_LABEL.get(verdict, verdict or "—"),
+            NOT_ASSESSED_NO_COMPONENT if no_component and verdict == "out_of_scope"
+            else VERDICT_LABEL.get(verdict, verdict or "—"),
             evidence or "—",
         ])
     return rows
@@ -618,7 +633,9 @@ def append_aibom_regulatory_checks(story: List[Any], payload: Any, styles: Dict[
         f"{ready['needs_evidence']} need evidence and are not counted). The results page's Governance readiness "
         "card shows this number."), styles["muted"]))
     for key, label in shown:
-        rows = _framework_rows(compliance[key], styles)
+        # a partial scan that found nothing was not fully read: its grade is withheld, never "not assessed"
+        rows = _framework_rows(compliance[key], styles,
+                               no_component=not _normalize_results(payload) and not _partial(payload))
         if not rows:
             continue
         story.append(Spacer(1, 0.12 * inch))

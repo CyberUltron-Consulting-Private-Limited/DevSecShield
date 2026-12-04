@@ -14,7 +14,12 @@ from backend.utilities.dashboard.aibom_license import (
     resolve_aibom_license,
     unlicensed_reason,
 )
-from backend.utilities.dashboard.aibom_provider import is_model_asset, is_service_asset, resolve_aibom_provider
+from backend.utilities.dashboard.aibom_provider import (
+    aibom_model_key,
+    is_model_asset,
+    is_service_asset,
+    resolve_aibom_provider,
+)
 from backend.utilities.dashboard.sbom_license import (
     LICENSE_CATEGORIES as LICENSE_ALL_CATEGORIES,
     resolve_sbom_license_category,
@@ -1348,14 +1353,13 @@ def generate_scan_dashboard(
                 # from 'source' (ModelProvider value, e.g. openai/anthropic).
                 asset_name = asset.get("component_name") or asset.get("title") or "Unknown"
                 if is_model_asset(asset):
-                    # distinct model by (provider, asset_name). Catalog-only model
-                    # references (supported-model registries, not models the app
-                    # uses) are already excluded upstream by the aibom adapter's
-                    # _inventory(), so this is the verified true count, not the
-                    # catalog over-count.
-                    distinct_models.add((provider, asset_name))
+                    # one model per model component of the BOM (aibom_model_key: the bom_ref, so every weight file
+                    # counts, as the PDF and the CycloneDX file count them; QA stg3 Q3-04). Catalog-only model
+                    # references are already excluded upstream by the aibom adapter's _inventory().
+                    model_key = aibom_model_key(asset, provider)
+                    distinct_models.add(model_key)
                     if asset.get("model_identified") is False:
-                        unidentified_models.add((provider, asset_name))
+                        unidentified_models.add(model_key)
                 if component_type == "external_provider":
                     # distinct provider among external_provider findings
                     distinct_external_providers.add(provider)
