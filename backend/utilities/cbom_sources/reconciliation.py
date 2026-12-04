@@ -221,15 +221,16 @@ def steps(pop: Population) -> list[dict[str, Any]]:
             # pre-staging QA 3 A-09: the other direction, counted from the estate's own keys (``dedup_counts``)
             text += (f" plus {_n(pop.estate_splits, 'register asset')} the register keeps apart where the view counts "
                      "one observation (a certificate it cannot correlate across sources: one row per source)")
-        if r["not_present"]:
-            text += (f" plus {_n(r['not_present'], 'register asset')} no latest collection holds (not read or "
-                     "removed, kept with their last grade)")
+        # staging QA round 3 R3-01 / review 6184809978 m3: the register's not-present assets in their two parts, each
+        # clause true on its own: the ones the occurrences above already count (their source's latest attempt
+        # failed, counted from its last completed collection) add nothing; the others are added
+        added = r["not_present"] - pop.held_not_read
+        if added:
+            text += (f" plus {_n(added, 'register asset')} no latest collection holds (not read or removed, kept "
+                     "with their last grade)")
         if pop.held_not_read:
-            # staging QA round 3 R3-01: a source whose latest attempt failed is counted above from its last completed
-            # collection, and its assets are "not read" in the register: one asset, counted once
-            text += (f" minus {_n(pop.held_not_read, 'register asset')} of those that the occurrences above already "
-                     "count (not read now because the source's latest attempt failed; counted from its last completed "
-                     "collection)")
+            text += (f"; the {_n(pop.held_not_read, 'register asset')} not read in their source's latest attempt "
+                     "(it failed) are among the occurrences above, counted from its last completed collection")
         if r["present_removed"]:
             text += (f" plus {_n(r['present_removed'], 'register asset')} a deleted source read last, kept until the "
                      "next run settles it")

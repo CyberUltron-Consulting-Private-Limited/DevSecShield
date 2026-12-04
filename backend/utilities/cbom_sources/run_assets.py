@@ -561,15 +561,8 @@ def list_run_assets(session: Session, *, team_id: int, run: CbomCollectionRun, p
         return query
 
     out = INV.list_assets(session, team_id=team_id, run_id=run.id, refine=refine, facet_exclude_jobs=list(history),
-                          **params)
+                          impact_overlay=quantum, **params)
     out["findings_total"] = findings_total(session, team_id, int(run.id), seen.get("changed") or {}, quantum)
-    impacts = out.get("facets", {}).get("impact")
-    if isinstance(impacts, dict) and quantum:  # the impact chips count them as the findings view lists them
-        for impact in quantum.values():
-            impacts[impact] = int(impacts.get(impact, 0) or 0) + 1
-            impacts["none"] = int(impacts.get("none", 0) or 0) - 1
-        out["facets"]["impact"] = {k: v for k, v in impacts.items() if v > 0}
-    quantum_items(out["items"], quantum)
     out["view"] = view
     out["status_filter"] = status
     out["code_filter"] = codes

@@ -58,6 +58,9 @@ def export_serial(run_id: int, kb_version: str, judged_on: str | None = None, cl
 _IMPACT_ORDER = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
 
 
+_QUANTUM_TITLE = "Quantum-vulnerable public-key algorithm"  # run_quantum.TITLE (no import cycle)
+
+
 def _now() -> _dt.datetime:
     return _dt.datetime.utcnow()  # naive UTC, as the stored collection times
 
@@ -87,7 +90,7 @@ def _ids_in(ids: list[int], role: str):
 
 def _filtered(query, *, asset_type: str | None, impact: str | None, quantum: bool | None, text: str | None,
               source_id: int | None, changed: dict[int, dict[str, Any]] | None = None,
-              corrected: dict[int, tuple[Any, Any, Any]] | None = None):
+              corrected: dict[int, tuple[Any, Any, Any]] | None = None, overlay: dict[int, str] | None = None):
     changed = changed or {}
     corrected = corrected or {}
     if asset_type:
@@ -95,9 +98,13 @@ def _filtered(query, *, asset_type: str | None, impact: str | None, quantum: boo
     if impact:
         stored = (CbomCollectedAsset.impact.is_(None) if impact == "none"  # type: ignore[union-attr]
                   else CbomCollectedAsset.impact == impact)
-        if changed:  # a row a date-based rule changed is filtered by today's impact, not the run's
-            today = [aid for aid, view in changed.items() if (view["impact"] or "none") == impact]
-            stored = and_(stored, CbomCollectedAsset.id.notin_(list(changed)))  # type: ignore[union-attr]
+        # a row a date-based rule changed is filtered by today's impact, not the run's; a quantum finding
+        # (``overlay``, staging QA round 3 R3-03) by its finding's impact
+        moved = {aid: view["impact"] for aid, view in changed.items()}
+        moved.update(overlay or {})
+        if moved:
+            today = [aid for aid, value in moved.items() if (value or "none") == impact]
+            stored = and_(stored, CbomCollectedAsset.id.notin_(list(moved)))  # type: ignore[union-attr]
             if today:
                 stored = or_(stored, CbomCollectedAsset.id.in_(today))  # type: ignore[union-attr]
         query = query.where(stored)
@@ -160,9 +167,13 @@ def list_assets(session: Session, *, team_id: int, run_id: int | None = None, jo
                 asset_type: str | None = None, impact: str | None = None, quantum: bool | None = None,
                 text: str | None = None, source_id: int | None = None, page: int = 1, page_size: int = 50,
                 now: _dt.datetime | None = None, risk_model: dict[str, Any] | None = None,
-                facet_exclude_jobs: list[int] | None = None) -> dict[str, Any]:
+                facet_exclude_jobs: list[int] | None = None,
+                impact_overlay: dict[int, str] | None = None) -> dict[str, Any]:
     """``facet_exclude_jobs``: jobs whose rows the list shows but no chip counts (a since-deleted source's rows,
-    staging QA round 3 R3-06: the chips counted them beside "0 findings")."""
+    staging QA round 3 R3-06: the chips counted them beside "0 findings"). ``impact_overlay``: asset id -> the impact
+    of a finding no stored verdict carries (``run_quantum``: a quantum-vulnerable public-key asset, staging QA round
+    3 R3-03); the filter, the sort, the chips and the items read it as they read today's date-based verdicts."""
+    overlay = dict(impact_overlay or {})
     now = now or _now()
     base = select(CbomCollectedAsset).where(CbomCollectedAsset.team_id == team_id)
     # a run whose jobs read the same resource lists it once (staging QA Q3-01): the newest job's row, with the other
@@ -175,12 +186,16 @@ def list_assets(session: Session, *, team_id: int, run_id: int | None = None, jo
     changed = changed_today(session, base, now)
     corrected = POSTURE.scope_corrections(session, team_id, run_id=run_id, job_id=job_id)
     filtered = _filtered(base, asset_type=asset_type, impact=impact, quantum=quantum, text=text, source_id=source_id,
-                         changed=changed, corrected=corrected)
+                         changed=changed, corrected=corrected, overlay=overlay)
     if refine is not None:  # CB-38: a caller's extra filter (run_assets: findings view, status), given today's view
         filtered = refine(filtered, changed)
     total = int(session.exec(select(func.count()).select_from(filtered.subquery())).one())
     rows = session.exec(filtered.order_by(CbomCollectedAsset.id).offset((page - 1) * page_size).limit(page_size)).all()
     views = {row.id: changed.get(row.id) or shown(row, now) for row in rows}
+    for row in rows:
+        if overlay.get(row.id) and not views[row.id]["impact"]:
+            views[row.id] = {**views[row.id], "impact": overlay[row.id],
+                             "finding": views[row.id]["finding"] or _QUANTUM_TITLE}
     rows = sorted(rows, key=lambda r: (_IMPACT_ORDER.get(views[r.id]["impact"] or "", 9), r.id or 0))
 
     # facets are over the whole run/job, not the filtered page, so the filter chips always add up
@@ -224,6 +239,11 @@ def list_assets(session: Session, *, team_id: int, run_id: int | None = None, jo
         before, after = view["as_of_run"]["impact"] or "none", view["impact"] or "none"
         by_impact[before] = by_impact.get(before, 0) - 1
         by_impact[after] = by_impact.get(after, 0) + 1
+    for row_id, found in overlay.items():  # a quantum finding: no impact today (``run_quantum``), its finding's now
+        if row_id in skip or (changed.get(row_id) or {}).get("impact"):
+            continue
+        by_impact["none"] = by_impact.get("none", 0) - 1
+        by_impact[found] = by_impact.get(found, 0) + 1
     by_impact = {k: v for k, v in by_impact.items() if v > 0}
     jobs = session.exec(select(CbomCollectionJob).where(
         CbomCollectionJob.team_id == team_id,

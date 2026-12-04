@@ -72,8 +72,8 @@ def test_r3_01_the_chain_closes_with_failed_latest_deleted_two_roles_partial_and
     expected = (pop.occurrences - pop.code_occurrences - pop.removed_counted - pop.estate_repeats + pop.estate_splits
                 + r["not_present"] - pop.held_not_read + r["present_removed"])
     assert r["total"] == expected
-    assert (f"minus {CMDB_HOSTS + FLEET} register assets of those that the occurrences above already count "
-            "(not read now because the source's latest attempt failed") in text
+    assert (f"the {CMDB_HOSTS + FLEET} register assets not read in their source's latest attempt (it failed) are "
+            "among the occurrences above") in text
 
 
 @pytest.mark.parametrize("slug", ["scope-baseline-register", "quantum-risk-register", "pqc-migration-roadmap",
@@ -225,7 +225,9 @@ def test_r3_02_the_run_pdf_prints_the_same_asset_count():
     assert _assets_text({"assets": 3, "asset_rows": 3}) == "3"
 
 
-def test_r3_03_quantum_vulnerable_jwks_keys_are_findings_and_never_green(runs):
+def test_r3_03_quantum_vulnerable_jwks_keys_are_medium_findings_and_never_green(runs):
+    """Review 6184809978 M1: a counted quantum-vulnerable public-key asset with no impact of its own is a Medium
+    finding whatever its quantum risk grade (the code scan engine's rule); run #59's shape reads 16 · B."""
     got = _surfaces(runs, "oidc")
     posture, row, card, findings = got["posture"], got["row"], got["card"], got["findings"]
     posture_route = got["posture_route"]
@@ -233,24 +235,46 @@ def test_r3_03_quantum_vulnerable_jwks_keys_are_findings_and_never_green(runs):
     assert sum(posture["impacts"].values()) == 0
     assert posture["pqc_readiness_pct"] == 0
     q = posture.get("q_grades") or {}
-    assert q.get("Q1", 0) + q.get("Q2", 0) == 2, q
-    # every surface counts them, with the grade's word
+    assert q.get("Q1", 0) + q.get("Q2", 0) == 2, q  # the grade stays on its own axis
     assert card["total_crypto_vulnerabilities"] == 2 and card["quantum_findings"] == 2
-    assert card["risk_grade"] != "A" and card["risk_score"] >= 50, card
+    assert (card["risk_score"], card["risk_grade"]) == (16, "B"), card
     risk = row["risk_data"]
-    assert risk["total_critical"] + risk["total_high"] == 2
-    assert row["risk_grade"] == card["risk_grade"] and row["risk_score"] == card["risk_score"]
+    assert (risk["total_critical"], risk["total_high"], risk["total_medium"]) == (0, 0, 2)
+    assert (row["risk_grade"], row["risk_score"]) == ("B", 16)
     assert findings["findings_total"] == 2 == len(findings["items"])
-    assert all(i["impact"] in ("Critical", "High") for i in findings["items"])
-    assert sum(posture_route["impacts"].values()) == 2 and posture_route["quantum_findings"] == 2
+    assert all(i["impact"] == "Medium" for i in findings["items"])
+    assert posture_route["impacts"]["Medium"] == 2 and posture_route["quantum_findings"] == 2
+    # m1: the top risks list them as the findings table does
+    assert {r["impact"] for r in posture_route["top_risks"]} == {"Medium"} and len(posture_route["top_risks"]) == 2
     assert got["list"]["findings_total"] == 2
-    assert sum(v for k, v in got["list"]["facets"]["impact"].items() if k != "none") == 2
-    # and the team views count what the run counts ("consistently with the team view")
+    # and the team views count what the run counts, as a code scan counts a quantum-vulnerable RSA row
     view = load_team_cbom_view(runs.engine, TEAM, now=AT)
     keys = [a for a in view.assets if a.current and a.asset_type != "coverage" and a.title in ("943a", "9e7b")]
-    assert len(keys) == 2 and all(a.impact in ("Critical", "High") for a in keys), [(a.title, a.impact) for a in keys]
+    assert len(keys) == 2 and all(a.impact == "Medium" for a in keys), [(a.title, a.impact) for a in keys]
 
 
+def test_m2_every_impact_chip_equals_its_filter_and_findings_sort_worst_first(runs):
+    """Review 6184809978 M2: the chips counted the quantum findings, the impact filter and the sort did not."""
+    from backend.new_models import CbomCollectionRun
+    from backend.utilities.cbom_sources import run_assets as RA
+
+    with Session(runs.engine) as s:
+        for label in ("oidc", "sql"):
+            run = s.get(CbomCollectionRun, runs.runs[label])
+            listed = RA.list_run_assets(s, team_id=TEAM, run=run, params={"page_size": 200})
+            for impact, n in listed["facets"]["impact"].items():
+                page = RA.list_run_assets(s, team_id=TEAM, run=run, params={"page_size": 200, "impact": impact})
+                assert page["total"] == n, (label, impact, n, page["total"])
+                assert all((i["impact"] or "none") == impact for i in page["items"]), (label, impact)
+            order = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
+            findings = RA.list_run_assets(s, team_id=TEAM, run=run, params={"page_size": 200}, view="findings")
+            ranks = [order[i["impact"]] for i in findings["items"]]
+            assert ranks == sorted(ranks), (label, [i["impact"] for i in findings["items"]])
+        oidc = s.get(CbomCollectionRun, runs.runs["oidc"])
+        none = RA.list_run_assets(s, team_id=TEAM, run=oidc, params={"page_size": 200, "impact": "none"})
+        assert none["total"] == 1 and none["items"][0]["type"] == "identity_provider"
+        medium = RA.list_run_assets(s, team_id=TEAM, run=oidc, params={"page_size": 200, "impact": "Medium"})
+        assert medium["total"] == 2
 
 # ----------------------------------------------------------------------------- R3-05 D2
 def test_r3_05_d2_shows_failed_latest_attempts_and_keeps_deleted_sources_out_of_included(stg3_view):

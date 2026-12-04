@@ -221,21 +221,24 @@ def grouped_counts(session: Session, team_id: int, run_ids: Iterable[int]) -> di
     if history:
         skip.update(int(i) for i in session.exec(select(CbomCollectedAsset.id).where(
             CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.job_id.in_(history))).all())  # type: ignore[union-attr]
+    corrections = {run: scope_corrections(session, team_id, run_id=run) for run in ids}
     for run in ids:
-        for asset_id, (_run_id, old, new) in scope_corrections(session, team_id, run_id=run).items():
+        for asset_id, (_run_id, old, new) in corrections[run].items():
             if int(asset_id) in skip:
                 continue
             if old is True and new is not True:
                 out[run]["risk_data"]["total_quantum_vulnerable"] -= 1
             elif new is True and old is not True:
                 out[run]["risk_data"]["total_quantum_vulnerable"] += 1
-    # staging QA round 3 R3-03: a quantum-vulnerable public-key asset with no impact of its own is a finding of its
-    # quantum risk grade's word (``run_quantum``, the one rule of the card, the list and the PDF), not informational
-    from backend.utilities.cbom_sources.run_quantum import quantum_findings
+    # staging QA round 3 R3-03: a quantum-vulnerable public-key asset with no impact of its own is a Medium finding
+    # (``run_quantum``, the one rule of the card, the list and the PDF), not informational
+    from backend.utilities.cbom_sources.run_quantum import quantum_findings_many
 
+    # one read for every listed run, with the folds and corrections read above (review 6184809978 m2)
+    quantum = quantum_findings_many(session, team_id, ids, folded=set(dropped), corrections=corrections)
     for run in ids:
         risk = out[run]["risk_data"]
-        for impact in quantum_findings(session, team_id, run).values():
+        for impact in quantum.get(run, {}).values():
             field = _IMPACTS.get(impact)
             if field:
                 risk[field] += 1
