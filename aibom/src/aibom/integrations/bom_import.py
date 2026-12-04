@@ -55,8 +55,63 @@ SOURCE_PROPERTY = "aibom:inventory_source"
 SOURCE_UPLOADED = "uploaded CycloneDX AI BOM"
 
 
+#: the largest uploaded AI BOM imported (components + services); a larger one is refused
+#: at once, before any work (review 6184914027 of #549, M3: 20,000 components held a
+#: worker for the 15-minute task limit and then failed)
+MAX_IMPORT_NODES = 10_000
+#: the most dependency references read
+MAX_IMPORT_DEPENDENCY_REFS = 50_000
+#: the most machine-learning-model components (models and weight files): each is a full
+#: AI package in the SPDX document, the costliest element to emit and validate
+MAX_IMPORT_MODELS = 1_000
+
+
 class NotACycloneDxBom(ValueError):
     """The uploaded file is not a CycloneDX JSON BOM."""
+
+
+class BomTooLarge(NotACycloneDxBom):
+    """The uploaded BOM holds more components than an import takes."""
+
+
+def bom_models(doc: Any) -> int:
+    comps = doc.get("components") if isinstance(doc, dict) else None
+    return sum(
+        1 for c in comps or [] if isinstance(c, dict)
+        and c.get("type") == "machine-learning-model"
+    ) if isinstance(comps, list) else 0
+
+
+def bom_size(doc: Any) -> tuple[int, int]:
+    """(components + services, dependency references) of a CycloneDX document."""
+    if not isinstance(doc, dict):
+        return 0, 0
+    nodes = sum(
+        len(doc.get(k) or []) for k in ("components", "services")
+        if isinstance(doc.get(k), list)
+    )
+    deps = doc.get("dependencies") if isinstance(doc.get("dependencies"), list) else []
+    refs = sum(
+        1 + len(d.get("dependsOn") or []) for d in deps if isinstance(d, dict)
+    )
+    return nodes, refs
+
+
+def check_size(doc: Any) -> None:
+    """Refuse a BOM above the import caps with the reason, before any work."""
+    nodes, refs = bom_size(doc)
+    ml = bom_models(doc)
+    if nodes > MAX_IMPORT_NODES or refs > MAX_IMPORT_DEPENDENCY_REFS or (
+        ml > MAX_IMPORT_MODELS
+    ):
+        raise BomTooLarge(
+            f"The uploaded AI BOM is too large to import: {nodes:,} components and "
+            f"services ({ml:,} models and weight files), {refs:,} dependency "
+            f"references. The limits are {MAX_IMPORT_NODES:,} components and "
+            f"services, {MAX_IMPORT_MODELS:,} models and weight files and "
+            f"{MAX_IMPORT_DEPENDENCY_REFS:,} dependency references. Split the file, "
+            "or scan the repository instead."
+        )
 
 
 def _props(node: dict[str, Any]) -> dict[str, str]:
@@ -234,12 +289,16 @@ def _graph_flags(ctx: ScanContext) -> None:
             )
 
 
-def _new_node(ctx: ScanContext, node: Any) -> bool:
-    """A component / service node with an identity the inventory does not hold yet."""
+def _new_node(seen: set[str], node: Any) -> bool:
+    """A component / service node with an identity the inventory does not hold yet (a
+    set of seen refs: ``ScanContext.has_ref`` is a list scan, quadratic over a BOM)."""
     if not isinstance(node, dict):
         return False
     ref = node.get("bom-ref") or node.get("name")
-    return bool(ref) and not ctx.has_ref(str(ref))
+    if not ref or str(ref) in seen:
+        return False
+    seen.add(str(ref))
+    return True
 
 
 def result_from_cyclonedx(doc: Any) -> ScanResult:
@@ -247,13 +306,15 @@ def result_from_cyclonedx(doc: Any) -> ScanResult:
     dependencies, metadata properties). Raises :class:`NotACycloneDxBom`."""
     if not isinstance(doc, dict) or doc.get("bomFormat") != "CycloneDX":
         raise NotACycloneDxBom("the uploaded file is not a CycloneDX JSON BOM")
+    check_size(doc)
     with tempfile.TemporaryDirectory() as empty:
         ctx = ScanContext(Path(empty))  # no file is read: the graph rules only
+        seen: set[str] = set()
         for node in doc.get("components") or []:
-            if _new_node(ctx, node):
+            if _new_node(seen, node):
                 ctx.add_component(_component(node))
         for node in doc.get("services") or []:
-            if _new_node(ctx, node):
+            if _new_node(seen, node):
                 ctx.add_component(_service(node))
         kinds = {c.bom_ref: c.kind for c in ctx.components}
         for dep in doc.get("dependencies") or []:
@@ -323,7 +384,14 @@ def import_to_devsecshield(
 
 
 __all__ = [
+    "MAX_IMPORT_DEPENDENCY_REFS",
+    "MAX_IMPORT_MODELS",
+    "MAX_IMPORT_NODES",
+    "BomTooLarge",
     "NotACycloneDxBom",
+    "bom_models",
+    "bom_size",
+    "check_size",
     "SOURCE_PROPERTY",
     "import_to_devsecshield",
     "result_from_cyclonedx",

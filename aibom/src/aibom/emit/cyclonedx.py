@@ -80,14 +80,14 @@ class BomValidationError(Exception):
 
 
 def _serial_number(result: ScanResult) -> str:
-    """Deterministic ``urn:uuid:`` from sorted component bom-refs (uuid5) and the scan
-    time the host stamps: two scans of the same inventory (two teams, two days) are
-    two BOMs with two serial numbers (QA stg3 Q3-14); a result with no scan time (the
-    committed goldens) keeps the pinned, content-only serial."""
+    """The BOM's ``urn:uuid:``. A scan the host stamped (``generated_at``) is one BOM
+    document: a random uuid4, so two scans of the same inventory, even in the same
+    second, never share a serial (QA stg3 Q3-14; review 6184914027 of #549, m4). A
+    result with no scan time (the committed goldens) keeps the deterministic,
+    content-only serial (uuid5 of the sorted bom-refs)."""
+    if getattr(result, "generated_at", None):
+        return f"urn:uuid:{uuid.uuid4()}"
     seed = "|".join(result.component_bom_refs())
-    stamped = getattr(result, "generated_at", None)
-    if stamped:
-        seed = f"{seed}@{stamped}"
     return f"urn:uuid:{uuid.uuid5(_SERIAL_NS, seed)}"
 
 

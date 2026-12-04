@@ -23,6 +23,10 @@ import json
 from collections.abc import Callable
 from typing import Any
 
+#: above this many components and services the LLM review is not run (its cost grows
+#: with the file; review 6184914027 of #549, M3); the import itself still runs
+LLM_REVIEW_MAX_NODES = 500
+
 #: what the LLM review may cite: one component or service of the uploaded BOM
 GROUNDED_BASIS = "component of the uploaded AI BOM"
 NOT_CYCLONEDX = (
@@ -113,16 +117,20 @@ def import_ai_bom_file(
     """The worker's run-object for an uploaded AI BOM: the engine's import of the file, plus the grounded LLM
     advisories attached to the rows they cite (``advisories``) and ``ai_bom_llm_review`` saying how many were kept
     and dropped. The rows, counts and documents never depend on the LLM."""
-    from aibom.integrations.bom_import import import_to_devsecshield
+    from aibom.integrations.bom_import import bom_size, check_size, import_to_devsecshield
 
     with open(path, encoding="utf-8", errors="replace") as fh:
         doc = json.load(fh)
     if not is_cyclonedx(doc):
         raise ValueError(NOT_CYCLONEDX)
+    check_size(doc)  # an oversized BOM is refused at once, with the limits
     out = import_to_devsecshield(doc)
     review: list[Any] = []
     status = "not_run"
-    if llm_review is not None:
+    nodes, _refs = bom_size(doc)
+    if llm_review is not None and nodes > LLM_REVIEW_MAX_NODES:
+        status = f"skipped: more than {LLM_REVIEW_MAX_NODES} components"
+    elif llm_review is not None:
         try:
             review = list(llm_review(doc) or [])
             status = "done"
@@ -147,4 +155,4 @@ def import_ai_bom_file(
     return out
 
 
-__all__ = ["GROUNDED_BASIS", "NOT_CYCLONEDX", "ground_llm_findings", "import_ai_bom_file", "is_cyclonedx"]
+__all__ = ["GROUNDED_BASIS", "LLM_REVIEW_MAX_NODES", "NOT_CYCLONEDX", "ground_llm_findings", "import_ai_bom_file", "is_cyclonedx"]

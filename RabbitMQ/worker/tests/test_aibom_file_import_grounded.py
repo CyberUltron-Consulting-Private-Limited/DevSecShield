@@ -129,3 +129,40 @@ def test_grounding_matches_bom_ref_or_name_only():
     assert [k["bom_ref"] for k in kept] == ["modelfile-test_model.gguf",
                                            "modelfile-output/sparse_profile/layer_0/weights_up.bin"]
     assert dropped == 2
+
+
+# --------------------------------------------------------------------------- review 6184914027 of #549, M3
+def _libraries(n: int) -> dict:
+    return {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [
+        {"type": "library", "bom-ref": f"lib-{i}", "name": f"pkg{i}", "licenses": [{"license": {"id": "MIT"}}]}
+        for i in range(n)]}
+
+
+def test_a_large_bom_imports_without_the_llm_review(tmp_path):
+    import time
+
+    fi = _file_import()
+    path = tmp_path / "big.cdx.json"
+    path.write_text(json.dumps(_libraries(8000)))
+    called = []
+    start = time.monotonic()
+    out = fi.import_ai_bom_file(str(path), llm_review=lambda doc: called.append(1) or [])
+    assert time.monotonic() - start < 30
+    assert len(out["results"]) == 8000 and called == []
+    assert out["ai_bom_llm_review"]["status"] == f"skipped: more than {fi.LLM_REVIEW_MAX_NODES} components"
+
+
+def test_an_oversized_bom_is_refused_before_any_work(tmp_path):
+    import time
+
+    import pytest
+
+    fi = _file_import()
+    path = tmp_path / "huge.cdx.json"
+    path.write_text(json.dumps(_libraries(10_001)))
+    called = []
+    start = time.monotonic()
+    with pytest.raises(ValueError) as err:
+        fi.import_ai_bom_file(str(path), llm_review=lambda doc: called.append(1) or [])
+    assert time.monotonic() - start < 5 and called == []
+    assert "too large to import: 10,001 components" in str(err.value)

@@ -293,10 +293,25 @@ def model_components(r: ScanResult) -> list[Any]:
     return [*models(r), *files]
 
 
+_PARENTS: dict[tuple[int, int, int], dict[str, list[ModelComponent]]] = {}
+
+
 def _parent_models(r: ScanResult, comp: Any) -> list[ModelComponent]:
-    """The models in use that depend on a weight file (``depends_on`` edge)."""
-    ref = getattr(comp, "bom_ref", None)
-    return [m for m in models(r) if any(e.dst == ref for e in r.out_edges(m.bom_ref))]
+    """The models in use that depend on a weight file (an edge from the model). One
+    index per result (the checks ask for every weight file: a scan per call was
+    quadratic on a large imported BOM; review 6184914027 of #549, M3)."""
+    key = (id(r), len(r.components), len(r.edges))
+    index = _PARENTS.get(key)
+    if index is None:
+        by_ref = {m.bom_ref: m for m in models(r)}
+        index = {}
+        for e in r.edges:
+            m = by_ref.get(e.src)
+            if m is not None and m not in index.setdefault(e.dst, []):
+                index[e.dst].append(m)
+        _PARENTS.clear()  # one result at a time: never grows
+        _PARENTS[key] = index
+    return list(index.get(getattr(comp, "bom_ref", None) or "", []))
 
 
 def model_licensed(r: ScanResult, comp: Any) -> bool:
