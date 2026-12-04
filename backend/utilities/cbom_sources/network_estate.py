@@ -155,6 +155,16 @@ class Grade:
         return base
 
     @property
+    def c_or_worse(self) -> bool:
+        """THE "grade C or worse" rule (D7's card, the run API record): C to F, M, a T whose trust was judged, and a
+        "trust not checked" T whose letter if trusted is C or worse (PR #548 review M1: a would-be C stays counted)."""
+        if self.letter in ("C", "D", "E", "F", "M"):
+            return True
+        if self.letter == "T":
+            return self.trust_checked or self.untrusted_letter in ("C", "D", "E", "F")
+        return False
+
+    @property
     def reasons(self) -> tuple[str, ...]:
         """Every reason the grade is below A+: the caps, the trust / name issues and the warnings."""
         return tuple(dict.fromkeys((*self.caps, *self.warnings)))
@@ -163,7 +173,7 @@ class Grade:
         """The grade as the run API and the endpoint dialog show it (the same object D7 prints)."""
         return {"grade": self.text, "letter": self.letter, "score": self.score, "provisional": self.provisional,
                 "if_trusted": self.untrusted_letter or None, "caps": list(self.caps), "warnings": list(self.warnings),
-                "trust_checked": self.trust_checked, "model": GRADE_MODEL}
+                "trust_checked": self.trust_checked, "c_or_worse": self.c_or_worse, "model": GRADE_MODEL}
 
 
 GRADE_MODEL = "ssllabs-2009r"  # the guide version the rubric follows (RUBRIC)
@@ -327,9 +337,12 @@ def stored_weak_suites(rows: Any) -> list[dict[str, Any]]:
         reasons = [str(r) for r in row.get("reasons") or () if str(r)]
         suite = str(row.get("suite") or "")
         if reasons and set(reasons) == {LEGACY_WEAK_REASON} and suite:
-            reasons = list(weak_by_name([suite]))
-            if not reasons:
-                continue
+            # a legacy row may hold a whole colon-joined list as one "suite" (review m5): one row per weak suite
+            for part in dict.fromkeys(p for p in re.split(r"[,:\s]+", suite) if p):
+                why = list(weak_by_name([part]))
+                if why:
+                    out.append({**row, "suite": part, "reasons": why})
+            continue
         out.append({**row, "reasons": reasons})
     return out
 

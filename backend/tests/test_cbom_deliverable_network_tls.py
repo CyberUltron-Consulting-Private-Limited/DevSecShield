@@ -204,3 +204,11 @@ def test_legacy_generic_weak_reason_is_retested_per_suite():
     assert "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" not in tail
     assert "weak cipher suite" not in tail
     assert "RC4" in tail and "64-bit block" in tail
+
+
+def test_review_m5_a_legacy_colon_joined_row_is_split_per_suite():
+    from backend.utilities.cbom_sources import network_estate as NE
+
+    rows = NE.stored_weak_suites([{"suite": "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256:TLS_RSA_WITH_RC4_128_SHA",
+                                   "reasons": ["weak cipher suite"]}])
+    assert [(r["suite"], r["reasons"]) for r in rows] == [("TLS_RSA_WITH_RC4_128_SHA", ["RC4"])]

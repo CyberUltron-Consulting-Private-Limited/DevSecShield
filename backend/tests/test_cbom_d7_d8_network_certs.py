@@ -747,3 +747,25 @@ def test_q4_03_endpoint_register_fits_and_never_cuts_a_token_mid_word(view):
         assert token in joined, token
     for cut in ("WEAK_CIPHE\nR", "unkno\nwn", "BACK_SCS\nV"):
         assert cut not in section
+
+
+def test_review_m1_trust_not_checked_keeps_a_would_be_c_in_c_or_worse():
+    """PR #548 review M1: RC4 on TLS 1.2 with no chain-trust facts grades "trust not checked (if trusted: C)" and must
+    still count as "C or worse"; a would-be A or B without trust facts does not. One predicate (Grade.c_or_worse) for
+    the D7 card and the run API record (Rule P)."""
+    from types import SimpleNamespace
+
+    from backend.utilities.cbom_sources import network_estate as NE
+    from backend.utilities.pdf import cbom_network_tls_pdf as PDF
+
+    leaf = {"subject": "CN=x", "issuer": "CN=y", "key_alg": "RSA", "key_size": 2048, "sig_alg": "sha256WithRSAEncryption",
+            "not_after": "2030-01-01"}
+    rc4 = _tls(["TLSv1.2"], {"TLSv1.2": ["TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "TLS_RSA_WITH_RC4_128_SHA"]}, leaf=leaf)
+    good = _tls(["TLSv1.2", "TLSv1.3"], {"TLSv1.3": ["TLS_AES_256_GCM_SHA384"]}, leaf=leaf)
+    c = NE.grade_tls(rc4, NOW.date(), [])
+    a = NE.grade_tls(good, NOW.date(), [])
+    assert c.text == "trust not checked (if trusted: C)" and c.c_or_worse and c.record()["c_or_worse"] is True
+    assert a.text.startswith("trust not checked (if trusted: A") and not a.c_or_worse
+    assert a.record()["c_or_worse"] is False
+    model = SimpleNamespace(tls=[SimpleNamespace(grade=c), SimpleNamespace(grade=a)])
+    assert PDF.c_or_worse_count(model) == 1
