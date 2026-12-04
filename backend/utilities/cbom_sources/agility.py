@@ -486,8 +486,9 @@ def cert_owner(asset_type: str, facts: dict[str, Any], location: str | None) -> 
       key and certificate, so both rows read vendor-fixed;
     * "issued by the team's AWS Private CA": an ACM certificate of type PRIVATE;
     * "issued by a private CA": an endpoint's own (leaf) certificate whose issuer the scan node could reach neither
-      among the served certificates nor in its trust store (``chain_issuer`` missing) and that names no AIA issuer (a
-      public CA's leaf always names one; its missing intermediate is an incomplete chain, not a private CA).
+      among the served certificates nor in its trust store (``chain_issuer`` missing), or that the server sends itself
+      (``chain_issuer`` sent), and that names no AIA issuer (a public CA's leaf always names one; its missing
+      intermediate is an incomplete chain, not a private CA).
     None otherwise."""
     if asset_type not in ("certificate", "k8s_certificate", "signing_key"):
         return None
@@ -502,8 +503,10 @@ def cert_owner(asset_type: str, facts: dict[str, Any], location: str | None) -> 
     found = _CHAIN_AT.search(location or "") if isinstance(location, str) else None
     if (isinstance(index, int) and not isinstance(index, bool) and index > 0) or (found and int(found.group(1)) > 0):
         return None
-    if facts.get("chain_issuer") == "missing" and facts.get("aia_ca_issuers") is False \
-            and facts.get("self_signed") is not True:
+    # a leaf whose issuer the server sends (``chain_issuer`` sent) is a private CA's too when it names no AIA issuer:
+    # MySQL sends its lab root, PostgreSQL from the same CA does not, and both leaves are the team's (stg4 N2)
+    if facts.get("chain_issuer") in ("missing", "sent") and facts.get("aia_ca_issuers") is False \
+            and facts.get("self_signed") is not True and facts.get("is_ca") is not True:
         return "issued by a private CA"
     return None
 

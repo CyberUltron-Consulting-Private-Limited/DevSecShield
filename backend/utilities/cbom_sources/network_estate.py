@@ -90,7 +90,8 @@ RUBRIC = (
           "subject alternative names (or, without them, its common name) do not cover. The letter it would have "
           "is shown beside it.")),
     ("T", ("Certificate not trusted: the leaf is expired or self-signed, the chain ends at a CA the scan node's trust "
-          "store does not hold, or a certificate in the chain is signed with SHA-1 (2009n). The letter it would have "
+          "store does not hold or at a root the server sends itself that is not a public (Mozilla bundle) root, or a "
+          "certificate in the chain is signed with SHA-1 (2009n). The letter it would have "
           "is shown beside it. An endpoint that would get D, E or F keeps that letter, with the trust issues among its "
           "reasons (T and M are for servers that are otherwise well configured). 'trust not checked (if trusted: X)': "
           "the endpoint presented a certificate but the collector recorded no chain-trust result, so the grade is "
@@ -360,7 +361,8 @@ def chain_issues(chain: Sequence[Any] | None) -> dict[str, bool]:
     """What the served chain says about trust (the certificate rows at ``host:port#chain[i]``, CB-17 link facts):
     ``incomplete`` (classify's CHAIN_INCOMPLETE rule: an issuer neither served nor trusted with a served certificate
     above it, or a lone leaf naming an AIA issuer), ``untrusted`` (the top of the chain is issued by a CA the node's
-    trust store does not hold and it is not a gap), ``sha1`` (a served certificate other than a self-signed root is
+    trust store does not hold and it is not a gap, or a self-signed root the server sent that is not a public root:
+    ``sent_root_untrusted``), ``sha1`` (a served certificate other than a self-signed root is
     signed with SHA-1), ``md5`` (MD5 / MD2 signature)."""
     facts = _chain_facts(chain)
     incomplete = untrusted = sha1 = md5 = False
@@ -370,6 +372,8 @@ def chain_issues(chain: Sequence[Any] | None) -> dict[str, bool]:
             md5 = True
         elif "SHA1" in sig and not f.get("self_signed"):
             sha1 = True
+        if sent_root_untrusted(f, len(facts)):
+            untrusted = True
         if f.get("chain_issuer") != "missing":
             continue
         gap = f.get("chain_top") is False
@@ -379,6 +383,53 @@ def chain_issues(chain: Sequence[Any] | None) -> dict[str, bool]:
         elif f.get("chain_top") is True:
             untrusted = True
     return {"incomplete": incomplete, "untrusted": untrusted and not incomplete, "sha1": sha1, "md5": md5}
+
+
+_PUBLIC_ROOTS: frozenset[str] | None = None
+
+
+def public_root_spkis() -> frozenset[str]:
+    """SHA-256 of the SubjectPublicKeyInfo of every root in the Mozilla CA bundle the backend ships (certifi), the
+    same digest the scan node records as ``spki_sha256``. Empty when the bundle cannot be read (then no sent root is
+    taken as trusted)."""
+    global _PUBLIC_ROOTS
+    if _PUBLIC_ROOTS is None:
+        found: set[str] = set()
+        try:
+            import hashlib
+            import warnings
+
+            import certifi
+            from cryptography import x509
+            from cryptography.hazmat.primitives import serialization
+
+            with open(certifi.where(), "rb") as fh:
+                bundle = fh.read()
+        except Exception:  # noqa: BLE001 - no bundle: nothing is publicly trusted
+            bundle = b""
+        for block in re.findall(rb"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", bundle, re.DOTALL):
+            try:  # one root at a time: a root a later cryptography refuses never drops the others
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    cert = x509.load_pem_x509_certificate(block)
+                spki = cert.public_key().public_bytes(serialization.Encoding.DER,
+                                                      serialization.PublicFormat.SubjectPublicKeyInfo)
+                found.add(hashlib.sha256(spki).hexdigest())
+            except Exception:  # noqa: BLE001, S112
+                continue
+        _PUBLIC_ROOTS = frozenset(found)
+    return _PUBLIC_ROOTS
+
+
+def sent_root_untrusted(f: Mapping[str, Any], served: int) -> bool:
+    """A self-signed CA certificate the server sent itself at the top of a chain (``chain_issuer`` self,
+    ``chain_top``) is trusted only if that root is a trust anchor (staging QA stg4 N2: MySQL sending its private lab
+    root graded A while PostgreSQL from the same CA, which does not send it, graded T). The scan node records no trust
+    result for a sent root, so it is trusted only when its key is a root of the public bundle; a lone self-signed
+    leaf is the "self-signed leaf certificate" rule instead."""
+    if served < 2 or f.get("chain_issuer") != "self" or f.get("chain_top") is not True or f.get("is_ca") is not True:
+        return False
+    return str(f.get("spki_sha256") or "").casefold() not in public_root_spkis()
 
 
 def _names_cover(name: str, leaf: Mapping[str, Any]) -> bool | None:
@@ -829,7 +880,7 @@ class TlsEndpoint:
         return self.observed.key
 
 
-_CHAIN_FACTS = ("chain_issuer", "chain_top", "is_ca", "self_signed", "sig_alg", "aia_ca_issuers")
+_CHAIN_FACTS = ("chain_issuer", "chain_top", "is_ca", "self_signed", "sig_alg", "aia_ca_issuers", "spki_sha256")
 
 
 def chain_index(certs: Sequence[Any]) -> dict[str, tuple[ChainCert, ...]]:
