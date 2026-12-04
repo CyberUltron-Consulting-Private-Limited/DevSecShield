@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
-from backend.utilities.cbom_sources.common import NAME_RE, log
+from backend.utilities.cbom_sources.common import NAME_RE, SOURCE_NAME_ERROR, log, source_name
 from backend.utilities.cbom_sources.kinds import KIND_NAMES, check_http_url, check_pem_certificates, check_timezone, check_window_grid
 
 _EMAIL_RE = re.compile(r"^[^@\s'\"<>]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}$")
@@ -21,6 +21,14 @@ def _name(value: str) -> str:
     if not NAME_RE.match(value):
         raise ValueError("use 1-64 letters, digits, spaces, dots, dashes or underscores, starting with a letter or digit")
     return value
+
+
+def _source_name(value: str) -> str:
+    """A source's name: letters of any script (staging QA round 4 R3-08), ``common.source_name``."""
+    shown = source_name(value)
+    if shown is None:
+        raise ValueError(SOURCE_NAME_ERROR)
+    return shown
 
 
 # ----------------------------------------------------------------------------- nodes
@@ -164,7 +172,7 @@ class SourceCreate(_Body):
     # ct_logs only: add the team's saved certificate domains (settings.cert_domains) and empty that list, in one step
     import_saved_domains: bool = False
 
-    _n = field_validator("name")(classmethod(lambda cls, v: _name(v)))
+    _n = field_validator("name")(classmethod(lambda cls, v: _source_name(v)))
 
     @field_validator("kind")
     @classmethod
@@ -189,7 +197,7 @@ class SourceUpdate(_Body):
     @field_validator("name")
     @classmethod
     def _n(cls, v: str | None) -> str | None:
-        return _name(v) if v is not None else None
+        return _source_name(v) if v is not None else None
 
 
 # ----------------------------------------------------------------------------- settings
