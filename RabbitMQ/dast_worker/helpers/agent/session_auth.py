@@ -362,9 +362,20 @@ def _bounding_box_actionable(box: dict[str, Any] | None) -> bool:
 def _click_locator_resilient(loc: Any, *, budget_ms: int) -> bool:
     """Normal click → force → JS el.click(). Handles Flutter flt-semantics off-box geometry."""
     budget = max(100, int(budget_ms))
+    probe_ms = min(budget, 2_000)
+    try:
+        count_fn = getattr(loc, "count", None)
+        if callable(count_fn) and count_fn() == 0:
+            return False
+    except Exception:
+        pass
+
     box = None
     try:
-        box = loc.bounding_box()
+        try:
+            box = loc.bounding_box(timeout=probe_ms)
+        except TypeError:
+            box = loc.bounding_box()
     except Exception:
         box = None
 
@@ -382,7 +393,10 @@ def _click_locator_resilient(loc: Any, *, budget_ms: int) -> bool:
         pass
 
     try:
-        loc.evaluate("el => { el.click(); }")
+        try:
+            loc.evaluate("el => { el.click(); }", timeout=probe_ms)
+        except TypeError:
+            loc.evaluate("el => { el.click(); }")
         return True
     except Exception:
         return False
@@ -404,7 +418,7 @@ def _click_xpath_resilient(page: Any, xpath: str, *, timeout_ms: int) -> None:
         loc.wait_for(state="attached", timeout=budget)
     except Exception:
         loc.wait_for(state="visible", timeout=budget)
-    click_budget = min(budget, max(1_000, budget // 2))
+    click_budget = min(budget, 8_000, max(1_000, budget // 2))
     if not _click_locator_resilient(loc, budget_ms=click_budget):
         raise DastAuthError(
             "OTP login control not clickable after normal/force/JS attempts "
@@ -814,6 +828,62 @@ def _otp_field_still_present(page: Any, xpath: str) -> bool:
     return False
 
 
+def _otp_auto_submitted(
+    page: Any,
+    context: Any,
+    *,
+    origin: str,
+    target_url: str,
+    login_url: str | None,
+    pre_otp_url: str,
+    indicator: str,
+    pre_cookies: str,
+    pre_ls: dict[str, str],
+    pre_headers: dict[str, str],
+    observed_auth_headers: dict[str, str],
+    otp_xpath: str,
+    submit_xpath: str,
+    mpin_xpath: str = "",
+) -> bool:
+    """True when entering the final OTP digit already auto-submitted the form.
+
+    Many banking/Flutter OTP widgets (including CholaOne) auto-verify as soon as the
+    last digit is typed, immediately detaching the Verify button and navigating to the
+    authenticated dashboard (or MPIN step). Detecting that prevents falsely failing on a
+    Verify button that vanished because login already succeeded.
+    """
+    cur_url = page.url or ""
+    if mpin_xpath and mpin_xpath.strip():
+        try:
+            if (
+                page.locator(f"xpath={mpin_xpath.strip()}").count() > 0
+                and not _otp_field_still_present(page, otp_xpath)
+            ):
+                return True
+        except Exception:
+            pass
+    if indicator and page_has_logged_in_indicator(page, indicator):
+        return True
+    if pre_otp_url and cur_url != pre_otp_url and not _is_login_redirect(target_url, cur_url, login_url):
+        return True
+    post_cookies, post_ls = _snapshot_browser_state(context, page, [origin])
+    state_changed = (
+        post_cookies != pre_cookies
+        or post_ls != pre_ls
+        or observed_auth_headers != pre_headers
+    )
+    if state_changed and not _otp_field_still_present(page, otp_xpath):
+        xp = (submit_xpath or "").strip()
+        if not xp:
+            return True
+        try:
+            if page.locator(f"xpath={xp}").count() == 0:
+                return True
+        except Exception:
+            return True
+    return False
+
+
 def login_with_otp_form(
     target_url: str,
     auth: AuthRequirements,
@@ -998,11 +1068,65 @@ def login_with_otp_form(
                         raise DastAuthError("OTP value could not be resolved")
                     all_submitted_otps.append(otp_value)
 
-                    _fill_otp_or_pin(page, auth.xpath_of_otp_field or "", otp_value, timeout_ms=min(timeout_ms, 20_000), allow_otp_fallbacks=True, clear_first=(attempt > 1))
                     pre_otp_url = page.url or ""
-                    _click_xpath_resilient(
-                        page, auth.xpath_of_submit_button or "", timeout_ms=timeout_ms
+                    _fill_otp_or_pin(page, auth.xpath_of_otp_field or "", otp_value, timeout_ms=min(timeout_ms, 20_000), allow_otp_fallbacks=True, clear_first=(attempt > 1))
+                    try:
+                        page.wait_for_timeout(250)
+                    except Exception:
+                        pass
+                    submit_xpath = (auth.xpath_of_submit_button or "").strip()
+                    auto_submitted = _otp_auto_submitted(
+                        page,
+                        context,
+                        origin=origin,
+                        target_url=target_url,
+                        login_url=auth.login_url,
+                        pre_otp_url=pre_otp_url,
+                        indicator=indicator,
+                        pre_cookies=pre_cookies,
+                        pre_ls=pre_ls,
+                        pre_headers=pre_headers,
+                        observed_auth_headers=observed_auth_headers,
+                        otp_xpath=auth.xpath_of_otp_field or "",
+                        submit_xpath=submit_xpath,
+                        mpin_xpath=(auth.xpath_of_mpin_field or "") if has_mpin else "",
                     )
+                    if not auto_submitted and submit_xpath:
+                        try:
+                            _click_xpath_resilient(
+                                page, submit_xpath, timeout_ms=min(timeout_ms, 10_000)
+                            )
+                        except Exception as click_exc:
+                            if not has_mpin:
+                                _wait_after_submit(page, pre_otp_url, timeout_ms=3_000)
+                            else:
+                                try:
+                                    page.wait_for_timeout(500)
+                                except Exception:
+                                    pass
+                            if not _otp_auto_submitted(
+                                page,
+                                context,
+                                origin=origin,
+                                target_url=target_url,
+                                login_url=auth.login_url,
+                                pre_otp_url=pre_otp_url,
+                                indicator=indicator,
+                                pre_cookies=pre_cookies,
+                                pre_ls=pre_ls,
+                                pre_headers=pre_headers,
+                                observed_auth_headers=observed_auth_headers,
+                                otp_xpath=auth.xpath_of_otp_field or "",
+                                submit_xpath=submit_xpath,
+                                mpin_xpath=(auth.xpath_of_mpin_field or "") if has_mpin else "",
+                            ):
+                                if isinstance(click_exc, DastAuthError):
+                                    raise
+                                raise DastAuthError(
+                                    f"OTP login control not clickable (xpath={submit_xpath[:160]}): {type(click_exc).__name__}"
+                                ) from None
+                    elif not auto_submitted and not submit_xpath:
+                        raise DastAuthError("OTP login click xpath is empty")
                     if not has_mpin:
                         _wait_after_submit(page, pre_otp_url, timeout_ms=min(timeout_ms, 8_000))
                     else:
