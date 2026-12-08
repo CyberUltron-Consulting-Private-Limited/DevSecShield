@@ -2310,6 +2310,193 @@ def test_otp_login_async_auto_submit_rejected_retries_attempt_2(monkeypatch: pyt
         assert ("chg-1", "failed", "OTP not accepted") in store.results
         assert "chola_sid=retry_ok_888" in session.cookie_header
         assert session.local_storage.get("flutter.LoggedIn") == "true"
+        assert (session.post_login_url or "").endswith("/#/dashboard")
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_select_session_check_url_prefers_post_login_for_spa_root():
+    """Root/shell target URLs verify against captured post_login_url; explicit check_url & subpages win."""
+    from helpers.agent.session_auth import _select_session_check_url
+
+    base_auth = AuthRequirements(
+        auth_type="otp_form",
+        login_url="https://www.cholaone.com/#/login",
+        logged_in_indicator="Welcome",
+    )
+    sess = CapturedSession(
+        origin="https://www.cholaone.com",
+        local_storage={"flutter.LoggedIn": "true"},
+        post_login_url="https://www.cholaone.com/#/dashboard",
+    )
+    # Bare root target falls through to post_login_url so splash '/' -> '/#/login' doesn't false-fail
+    assert _select_session_check_url("https://www.cholaone.com/", base_auth, sess) == "https://www.cholaone.com/#/dashboard"
+
+    # Explicit session_check_url ALWAYS takes precedence
+    explicit_auth = base_auth.model_copy(update={"session_check_url": "https://www.cholaone.com/#/my-loans"})
+    assert _select_session_check_url("https://www.cholaone.com/", explicit_auth, sess) == "https://www.cholaone.com/#/my-loans"
+
+    # Non-root subpath shell + hash-route child also promotes to post_login_url
+    sub_sess = CapturedSession(
+        origin="https://app.example.com",
+        local_storage={"tok": "1"},
+        post_login_url="https://app.example.com/portal/#/dashboard",
+    )
+    assert _select_session_check_url("https://app.example.com/portal/", base_auth, sub_sess) == "https://app.example.com/portal/#/dashboard"
+
+    # Specific protected subpage target is NEVER silently bypassed in favour of a different post_login_url
+    protected_sess = CapturedSession(
+        origin="https://app.example.com",
+        local_storage={"tok": "1"},
+        post_login_url="https://app.example.com/home",
+    )
+    assert _select_session_check_url("https://app.example.com/admin", base_auth, protected_sess) == "https://app.example.com/admin"
+
+    # Cross-origin or login-page post_login_url is rejected
+    xorig = CapturedSession(
+        origin="https://www.cholaone.com",
+        local_storage={"tok": "1"},
+        post_login_url="https://evil.example.com/#/dashboard",
+    )
+    assert _select_session_check_url("https://www.cholaone.com/", base_auth, xorig) == "https://www.cholaone.com/"
+
+    on_login = CapturedSession(
+        origin="https://www.cholaone.com",
+        local_storage={"tok": "1"},
+        post_login_url="https://www.cholaone.com/#/login",
+    )
+    assert _select_session_check_url("https://www.cholaone.com/", base_auth, on_login) == "https://www.cholaone.com/"
+
+
+def test_origin_init_storage_js_guards_origin_and_empty_storage():
+    """Origin-scoped init script guards on exact origin and skips once storage is populated."""
+    from helpers.agent.session_auth import _origin_init_storage_js
+
+    empty = CapturedSession(origin="https://www.cholaone.com")
+    assert _origin_init_storage_js(empty) == ""
+
+    populated = CapturedSession(
+        origin="https://www.cholaone.com:443",
+        local_storage={"flutter.LoggedIn": "true"},
+        session_storage={"sid": "abc"},
+    )
+    js = _origin_init_storage_js(populated)
+    assert 'window.location.origin !== "https://www.cholaone.com"' in js
+    assert "window.localStorage.length > 0 || window.sessionStorage.length > 0" in js
+    assert "flutter.LoggedIn" in js
+    assert "sessionStorage.setItem" in js
+
+
+def test_establish_session_verifies_spa_whose_root_always_redirects_to_login(monkeypatch):
+    """Playwright E2E: SPA where '/' unconditionally redirects to '/#/login' (like Flutter CholaOne)
+    still verifies cleanly via captured post_login_url + synchronous add_init_script storage injection,
+    and discover_authenticated_urls seeds from the verified authenticated route.
+    """
+    pytest.importorskip("playwright.sync_api")
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+    from helpers.agent.session_auth import discover_authenticated_urls, establish_session
+
+    html = """<!doctype html>
+<html><body>
+<div id="app"></div>
+<script>
+const app = document.getElementById('app');
+function render() {
+  const hash = window.location.hash || '';
+  if (!hash || hash === '#' || hash === '#/') {
+    // Mimics Flutter CholaOne performNavigationForWeb: root '/' ALWAYS redirects to '/#/login'
+    window.location.hash = '#/login';
+    return;
+  }
+  if (hash === '#/dashboard') {
+    // Synchronous boot-time storage check (fails if add_init_script didn't seed pre-boot)
+    if (window.localStorage.getItem('flutter.LoggedIn') !== 'true') {
+      window.location.hash = '#/login';
+      return;
+    }
+    app.innerHTML = '<h1>Welcome Customer</h1><a href="/loans">My Loans</a><a href="/profile">Profile</a>';
+    return;
+  }
+  app.innerHTML = `
+    <input id="mobile" type="tel" />
+    <button id="send" type="button">Get OTP</button>
+    <div id="otp-wrap" style="display:none">
+      <input id="otp" maxlength="6" />
+      <div id="verify" role="button">Verify</div>
+    </div>`;
+  document.getElementById('send').onclick = () => {
+    document.getElementById('otp-wrap').style.display = 'block';
+  };
+  document.getElementById('otp').oninput = (e) => {
+    if (e.target.value === '654321') {
+      document.cookie = 'chola_sid=spa_verify_ok; path=/';
+      window.localStorage.setItem('flutter.LoggedIn', 'true');
+      window.localStorage.setItem('chola_active_tab', 'tab-01');
+      window.location.hash = '#/dashboard';
+      render();
+    }
+  };
+}
+window.addEventListener('hashchange', render);
+render();
+</script>
+</body></html>"""
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(html.encode())
+
+        def log_message(self, *args):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    egress = ScanEgress([f"http://127.0.0.1:{port}/"])
+    proxy = EgressProxy(egress)
+    try:
+        auth = AuthRequirements(
+            auth_type="otp_form",
+            login_url=f"http://127.0.0.1:{port}/#/login",
+            username="7011554991",
+            xpath_of_username_field="//input[@id='mobile']",
+            xpath_of_send_otp_button="//button[@id='send']",
+            xpath_of_otp_field="//input[@id='otp']",
+            xpath_of_submit_button="//*[@role='button' and contains(., 'Verify')]",
+            otp_source="static",
+            otp_code="654321",
+            logged_in_indicator="Welcome Customer",
+            # Explicitly omitted: must verify via post_login_url instead of root '/'
+            session_check_url=None,
+        )
+        session = establish_session(
+            f"http://127.0.0.1:{port}/",
+            auth,
+            egress=egress,
+            egress_proxy=proxy.url,
+            timeout_seconds=15,
+        )
+        assert session is not None
+        assert session.verified is True
+        assert (session.post_login_url or "").endswith("/#/dashboard")
+        assert (session.verify_url or "").endswith("/#/dashboard")
+
+        urls = discover_authenticated_urls(
+            f"http://127.0.0.1:{port}/",
+            session,
+            egress_proxy=proxy.url,
+            timeout_seconds=15,
+        )
+        assert f"http://127.0.0.1:{port}/loans" in urls
+        assert f"http://127.0.0.1:{port}/profile" in urls
     finally:
         proxy.close()
         srv.shutdown()

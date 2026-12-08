@@ -157,6 +157,7 @@ class CapturedSession:
     credential_secrets: list[str] = field(default_factory=list, repr=False)
     verified: bool = False
     verify_url: str | None = None
+    post_login_url: str | None = field(default=None, repr=False)
 
     def secret_values(self) -> list[str]:
         vals: list[str] = []
@@ -1378,6 +1379,13 @@ def login_with_otp_form(
         raise DastAuthError(f"OTP login failed during browser flow: {type(exc).__name__}: {safe_msg}") from None
 
     creds = [c for c in (*all_submitted_otps, auth.mpin, auth.totp_secret) if c and str(c).strip()]
+    post_login_url: str | None = None
+    if (
+        final_url
+        and _normalized_origin_tuple(final_url) == _normalized_origin_tuple(origin)
+        and not _is_login_redirect(target_url, final_url, auth.login_url)
+    ):
+        post_login_url = final_url
     session = CapturedSession(
         origin=origin,
         cookie_header=_merge_cookies("", pw_cookies),
@@ -1385,6 +1393,7 @@ def login_with_otp_form(
         local_storage={str(k): str(v) for k, v in ls.items()} if isinstance(ls, dict) else {},
         session_storage={str(k): str(v) for k, v in ss.items()} if isinstance(ss, dict) else {},
         credential_secrets=creds,
+        post_login_url=post_login_url,
     )
     if not session.has_material():
         if store is not None and active_challenge_id:
@@ -1406,9 +1415,11 @@ def login_with_otp_form(
             state_update_writer.write_progress_percentage(8)
         except Exception:
             pass
+    safe_post_route = _route_key(post_login_url) if post_login_url else ""
     console.print(
         f"OTP login completed (cookies={'yes' if session.cookie_header else 'no'}, "
-        f"headers={list(session.extra_headers.keys())}, localStorage_keys={len(session.local_storage)})",
+        f"headers={list(session.extra_headers.keys())}, localStorage_keys={len(session.local_storage)}, "
+        f"sessionStorage_keys={len(session.session_storage)}, post_login_route={safe_post_route or 'none'})",
         style="bold green",
     )
     return session
@@ -1551,6 +1562,68 @@ def _pin_auth_login_cdn(egress: ScanEgress) -> None:
         pass
 
 
+def _origin_init_storage_js(session: CapturedSession) -> str:
+    """Origin-scoped init script populating localStorage/sessionStorage before page scripts run.
+
+    Guards on normalized window.location.origin so third-party iframes never receive target
+    storage, and seeds only when storage is empty so subsequent in-app mutations (e.g.
+    single-tab lock tokens or refreshed CSRF tokens) are never overwritten on reload.
+    """
+    body = session.storage_init_js()
+    if not body:
+        return ""
+    scheme, host, port = _normalized_origin_tuple(session.origin)
+    default_port = 443 if scheme == "https" else (80 if scheme == "http" else 0)
+    expected_origin = f"{scheme}://{host}" if port == default_port else f"{scheme}://{host}:{port}"
+    return (
+        "(() => {\n"
+        "  try {\n"
+        f"    if (window.location.origin !== {json.dumps(expected_origin)}) return;\n"
+        "    if (window.localStorage.length > 0 || window.sessionStorage.length > 0) return;\n"
+        f"    {body}\n"
+        "  } catch (e) {}\n"
+        "})();\n"
+    )
+
+
+def _select_session_check_url(
+    target_url: str,
+    auth: AuthRequirements,
+    session: CapturedSession,
+) -> str:
+    """Choose the URL used to verify an established session.
+
+    Precedence:
+      1. Explicit auth.session_check_url (always honoured verbatim).
+      2. Captured session.post_login_url when target_url is the bare origin/root
+         entry point or the same path without a hash route while post_login_url
+         landed on a same-origin SPA hash route (e.g. ``/#/dashboard``). Many SPAs
+         (including Flutter web shells) unconditionally redirect ``/`` to ``/#/login``
+         via their splash screen even when authenticated.
+      3. target_url.
+    """
+    explicit = (auth.session_check_url or "").strip()
+    if explicit:
+        return explicit
+    post_login = (session.post_login_url or "").strip()
+    if (
+        post_login
+        and _normalized_origin_tuple(post_login) == _normalized_origin_tuple(target_url)
+        and not _is_login_redirect(target_url, post_login, auth.login_url)
+    ):
+        p_target = urllib.parse.urlparse(target_url)
+        p_post = urllib.parse.urlparse(post_login)
+        target_is_root = (p_target.path or "").rstrip("/") == "" and not (p_target.fragment or "").strip()
+        post_is_hash_child = (
+            bool((p_post.fragment or "").strip())
+            and not (p_target.fragment or "").strip()
+            and (p_post.path or "").rstrip("/") == (p_target.path or "").rstrip("/")
+        )
+        if target_is_root or post_is_hash_child:
+            return post_login
+    return target_url
+
+
 def _verify_session_browser(
     session: CapturedSession,
     check_url: str,
@@ -1576,27 +1649,19 @@ def _verify_session_browser(
                 pw_cookies = session.playwright_cookies()
                 if pw_cookies:
                     context.add_cookies(pw_cookies)
+                init_js = _origin_init_storage_js(session)
+                if init_js:
+                    # Inject storage synchronously before any page/SPA script boots so
+                    # splash/tab-lock scripts never race against empty storage.
+                    context.add_init_script(init_js)
                 page = context.new_page()
                 page.set_default_timeout(timeout_ms)
-                if session.local_storage or session.session_storage:
-                    page.goto(session.origin, wait_until="domcontentloaded", timeout=timeout_ms)
-                    page.evaluate(f"() => {{ {session.storage_init_js()} }}")
                 resp = page.goto(check_url, wait_until="domcontentloaded", timeout=timeout_ms)
-                # Same-origin hash route (e.g. https://app/#/dashboard) after origin visit is a
-                # same-document fragment navigation — reload so Flutter/SPA re-reads injected storage.
-                if (session.local_storage or session.session_storage) and (
-                    urllib.parse.urlparse(check_url).fragment
-                    or check_url.rstrip("/") == session.origin.rstrip("/")
-                ):
-                    try:
-                        resp = page.reload(wait_until="domcontentloaded", timeout=timeout_ms) or resp
-                    except Exception:
-                        pass
                 try:
                     page.wait_for_load_state("networkidle", timeout=6_000)
                 except Exception:
                     page.wait_for_timeout(800)
-                # Flutter Session Import verify needs semantics tree for Welcome / EMI text.
+                # Flutter Session Import / OTP verify needs semantics tree for Welcome / EMI text.
                 try:
                     enable_assistive_login_surface(page, timeout_ms=min(3_000, timeout_ms))
                 except Exception:
@@ -1604,7 +1669,7 @@ def _verify_session_browser(
                 status_code = resp.status if resp is not None else 0
                 final_url = page.url or check_url
                 if indicator:
-                    poll_deadline = time.monotonic() + min(timeout_ms / 1000.0, 8.0)
+                    poll_deadline = time.monotonic() + min(timeout_ms / 1000.0, 12.0)
                     retried_a11y = False
                     while True:
                         found_indicator = page_has_logged_in_indicator(page, indicator)
@@ -1613,7 +1678,7 @@ def _verify_session_browser(
                             break
                         if time.monotonic() >= poll_deadline:
                             break
-                        if not retried_a11y and (poll_deadline - time.monotonic()) <= 4.0:
+                        if not retried_a11y and (poll_deadline - time.monotonic()) <= 6.0:
                             retried_a11y = True
                             try:
                                 enable_assistive_login_surface(page, timeout_ms=2_000)
@@ -1665,7 +1730,7 @@ def verify_session(
         raise DastAuthError(
             "Session verification failed: no cookie, Authorization header, or browser storage is available to verify."
         )
-    check_url = (auth.session_check_url or "").strip() or target_url
+    check_url = _select_session_check_url(target_url, auth, session)
     indicator = (auth.logged_in_indicator or "").strip() or None
     if not indicator:
         raise DastAuthError(
@@ -1788,6 +1853,9 @@ def discover_authenticated_urls(
         from playwright.sync_api import sync_playwright
 
         base_origin_key = _normalized_origin_tuple(target_url)
+        start_url = (session.verify_url or session.post_login_url or target_url).strip() or target_url
+        if _normalized_origin_tuple(start_url) != base_origin_key:
+            start_url = target_url
         timeout_ms = max(8_000, int(timeout_seconds) * 1000)
         raw_links: list[str] = []
         with sync_playwright() as p:
@@ -1801,20 +1869,12 @@ def discover_authenticated_urls(
                 pw_cookies = session.playwright_cookies()
                 if pw_cookies:
                     context.add_cookies(pw_cookies)
+                init_js = _origin_init_storage_js(session)
+                if init_js:
+                    context.add_init_script(init_js)
                 page = context.new_page()
                 page.set_default_timeout(timeout_ms)
-                if session.local_storage or session.session_storage:
-                    page.goto(session.origin, wait_until="domcontentloaded", timeout=timeout_ms)
-                    page.evaluate(f"() => {{ {session.storage_init_js()} }}")
-                page.goto(target_url, wait_until="domcontentloaded", timeout=timeout_ms)
-                if (session.local_storage or session.session_storage) and (
-                    urllib.parse.urlparse(target_url).fragment
-                    or target_url.rstrip("/") == session.origin.rstrip("/")
-                ):
-                    try:
-                        page.reload(wait_until="domcontentloaded", timeout=timeout_ms)
-                    except Exception:
-                        pass
+                page.goto(start_url, wait_until="domcontentloaded", timeout=timeout_ms)
                 try:
                     page.wait_for_load_state("networkidle", timeout=6_000)
                 except Exception:
