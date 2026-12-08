@@ -55,7 +55,7 @@ from backend.utilities.integrations.jira import create_issue_in_project as creat
 from backend.utilities.dashboard.scan import generate_scan_dashboard
 from backend.utilities.dashboard.aibom_license import resolve_aibom_license
 from backend.utilities.dashboard.bom_risk_score import aibom_finding_risk_score
-from backend.utilities.dashboard.aibom_secret import remask
+from backend.utilities.dashboard.aibom_secret import remask, restore_secret_row
 from backend.utilities.dashboard.aibom_provider import resolve_aibom_provider
 from backend.utilities.dashboard.sbom_license import (
     resolve_sbom_license_fields,
@@ -498,7 +498,7 @@ async def get_scan(
                         if not isinstance(row, dict):
                             remapped.append(row)
                             continue
-                        r = dict(row)
+                        r = dict(restore_secret_row(row))  # a stored key's label and fix (review 6235087631, m2)
                         r["source"] = resolve_aibom_provider(r)
                         r["license"] = resolve_aibom_license(r)
                         # ONE per-finding risk score: the findings list's and the top risks' (QA stg3 Q3-14: the raw

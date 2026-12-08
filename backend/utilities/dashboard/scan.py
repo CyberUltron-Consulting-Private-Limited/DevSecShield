@@ -1302,6 +1302,10 @@ def generate_scan_dashboard(
 
         elif scan_type == "ai_bom":
             # =========== AI-BOM Dashboard ===========================
+            from backend.utilities.dashboard.aibom_secret import restore_secret_row
+
+            # a key stored before readable names: its label and fix in top risks too (review 6235087631, m2)
+            results = [restore_secret_row(r) for r in results]
 
             severity_distribution = {"critical": 0, "high": 0, "medium": 0, "low": 0}
             asset_type_distribution = defaultdict(int)

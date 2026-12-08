@@ -24,7 +24,7 @@ from backend.utilities.dashboard.aibom_provider import (
     provider_label,
     resolve_aibom_provider,
 )
-from backend.utilities.dashboard.aibom_secret import remask
+from backend.utilities.dashboard.aibom_secret import remask, restore_secret_row
 from backend.utilities.dashboard.rbi_posture import build_rbi_csf_rollup
 from backend.utilities.pdf.report_context import ReportContext, details_note, join_parts
 from backend.utilities.pdf import aibom_posture as AIBOM_POSTURE
@@ -123,11 +123,13 @@ def _license_type(v: dict) -> str:
 def _normalize_results(scan_results: Union[list, dict]) -> List[dict]:
     """Accept either a list of findings or a dict that contains them."""
     inner, _duration, _raw = split_scan_payload(scan_results)
+    rows: list = []
     if isinstance(inner, list):
-        return inner
-    if isinstance(inner, dict) and "results" in inner:
-        return inner["results"] or []
-    return []
+        rows = inner
+    elif isinstance(inner, dict) and "results" in inner:
+        rows = inner["results"] or []
+    # a key stored before readable names: its label and the rotate / revoke fix (review 6235087631, m2)
+    return [restore_secret_row(r) for r in rows]
 
 
 def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = None, *, ctx: Optional[ReportContext] = None) -> str:

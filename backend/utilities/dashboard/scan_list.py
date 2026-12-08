@@ -1950,7 +1950,6 @@ def generate_cbom_dashboard_data(scans: list[Scan], sources: Any = None, *, team
 
 
 AI_BOM_RISK_SCORE_FOR_IMPACT = {"critical": 10.0, "high": 7.5, "medium": 5.0, "low": 2.5}
-AI_BOM_MODEL_COMPONENT_TYPES = {"local_model_file", "huggingface_model", "embedding_model"}
 
 
 def _ai_bom_results(scan: Scan) -> list:
