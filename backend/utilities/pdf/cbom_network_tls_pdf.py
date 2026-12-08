@@ -175,20 +175,21 @@ ARN_SHORT_AT = 48  # an ARN longer than this is shortened in the register (stagi
 
 
 def short_arn(value: str) -> str:
-    """A long ARN with its middle elided: the service and the resource type and name stay, the region and account and
-    the inner id segments read "…" ("arn:…:elasticloadbalancing:…:listener/app/aimesh-ALB/…/ba1a7f921aa23de8"). The
-    full id is listed under "Full resource ids". Anything else, or a short ARN, is returned unchanged."""
+    """A long ARN with the inner id segments of its resource elided: the partition, service, region and account stay
+    (PR #557 review m2: two ARNs from different accounts or regions must never read the same), and so do the resource
+    type, the name and the last id ("arn:aws:elasticloadbalancing:ap-south-1:935951870001:listener/app/aimesh-ALB/…/
+    ba1a7f921aa23de8"). The full id is listed under "Full resource ids". Anything else, or a short ARN, is returned
+    unchanged."""
     text = str(value or "")
     if not text.startswith("arn:") or len(text) <= ARN_SHORT_AT:
         return text
     parts = text.split(":", 5)
     if len(parts) < 6:
         return text
-    resource = parts[5]
-    segments = resource.split("/")
-    if len(segments) > 4:
-        resource = "/".join([*segments[:3], "…", segments[-1]])
-    return f"arn:…:{parts[2]}:…:{resource}"
+    segments = parts[5].split("/")
+    if len(segments) <= 4:
+        return text
+    return ":".join([*parts[:5], "/".join([*segments[:3], "…", segments[-1]])])
 
 
 def _where(fact: dict[str, Any]) -> str:

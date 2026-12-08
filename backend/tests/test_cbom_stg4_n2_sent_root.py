@@ -77,7 +77,8 @@ def test_public_chain_without_the_root_is_unchanged() -> None:
     public = [{**_leaf("www.example.com", "sent", False), "aia_ca_issuers": True},
               {"subject": "CN=R11", "issuer": "CN=ISRG Root X1", "chain_issuer": "trusted", "chain_top": True,
                "self_signed": False, "is_ca": True, "sig_alg": "sha256WithRSAEncryption"}]
-    assert NE.chain_issues(public) == {"incomplete": False, "untrusted": False, "sha1": False, "md5": False}
+    assert NE.chain_issues(public) == {"incomplete": False, "untrusted": False, "sha1": False, "md5": False,
+                                       "root_unchecked": False}
 
 
 def test_a_lone_self_signed_leaf_keeps_its_own_reason() -> None:
@@ -103,3 +104,57 @@ def test_leaf_of_a_sent_private_root_is_configurable_like_postgres() -> None:
     assert AG.cert_owner("certificate", public, "1.2.3.4:443#chain[0]") is None
     assert AG.cert_owner("certificate", _leaf("mysql.lab", "sent", False), "10.232.0.21:3306#chain[0]") == \
         "issued by a private CA"
+
+
+def test_the_public_roots_are_a_pinned_snapshot_recorded_with_every_grade(monkeypatch) -> None:
+    """PR #557 review m3 (#528): the roots a sent root is judged against are the repo's pinned snapshot, not the
+    installed certifi; its version is in every grade record and in the run results cache key."""
+    import json as _json
+
+    with open(NE.PUBLIC_ROOTS_PATH, encoding="utf-8") as fh:
+        doc = _json.load(fh)
+    assert doc["version"].startswith("mozilla-certifi-") and len(doc["spki_sha256"]) >= 100
+    assert NE.trust_bundle() == doc["version"]
+    subject, spki = _public_root()
+    assert spki in NE.public_root_spkis()
+    graded = NE.grade_tls(_facts("tls", 443, "www.example.com"), None,
+                          [_leaf("www.example.com", "sent", False), _root(spki, subject)]).record()
+    assert graded["trust_bundle"] == doc["version"]
+    # another bundle is another identity: in the record, and in the results cache key
+    monkeypatch.setattr(NE, "_PUBLIC_ROOTS", ("mozilla-certifi-2099.1.1", frozenset()))
+    assert NE.grade_tls(_facts("tls", 443, "www.example.com"), None,
+                        [_leaf("www.example.com", "sent", False), _root(spki, subject)]).record()["trust_bundle"] == \
+        "mozilla-certifi-2099.1.1"
+    import inspect
+
+    from backend.utilities.cbom_sources import run_results as RR
+
+    assert "NE.trust_bundle()" in inspect.getsource(RR._inputs)
+
+
+def test_the_results_cache_key_changes_with_the_bundle(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from backend.utilities.cbom_sources import resource_identity as RI
+    from backend.utilities.cbom_sources import run_results as RR
+
+    class _Session:
+        def exec(self, _stmt):
+            return SimpleNamespace(one=lambda: (3, 9))
+
+    monkeypatch.setattr(RI, "history_jobs", lambda _s, _t, ids: {ids[0]: ()})
+    run = SimpleNamespace(id=7, last_updated=None, status="done")
+    first = RR._inputs(_Session(), 1, run, "2026-12-08", "kb", None)
+    monkeypatch.setattr(NE, "_PUBLIC_ROOTS", ("mozilla-certifi-2099.1.1", frozenset()))
+    second = RR._inputs(_Session(), 1, run, "2026-12-08", "kb", None)
+    assert first[0] != second[0] and first[1] != second[1]
+
+
+def test_a_sent_root_without_its_key_digest_is_trust_not_checked() -> None:
+    """PR #557 review nit: an older row without spki_sha256 is not judged untrusted (T); its trust was not checked."""
+    root = {k: v for k, v in _root().items() if k != "spki_sha256"}
+    issues = NE.chain_issues([_leaf("mysql.lab", "sent", False), root])
+    assert issues["untrusted"] is False and issues["root_unchecked"] is True
+    graded = NE.grade_tls(_facts("mysql", 3306, "mysql.lab"), None, [_leaf("mysql.lab", "sent", False), root]).record()
+    assert graded["letter"] == "T" and graded["trust_checked"] is False
+    assert NE.TRUST_ROOT_NOT_CHECKED in graded["caps"] and graded["c_or_worse"] is False

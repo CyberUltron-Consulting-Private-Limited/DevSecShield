@@ -22,6 +22,8 @@ was not complete gets its grade marked provisional (``*``).
 """
 from __future__ import annotations
 
+import json
+import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -90,7 +92,8 @@ RUBRIC = (
           "subject alternative names (or, without them, its common name) do not cover. The letter it would have "
           "is shown beside it.")),
     ("T", ("Certificate not trusted: the leaf is expired or self-signed, the chain ends at a CA the scan node's trust "
-          "store does not hold or at a root the server sends itself that is not a public (Mozilla bundle) root, or a "
+          "store does not hold or at a root the server sends itself that is not a root of the pinned public bundle (Mozilla "
+          "roots via certifi, its version recorded with each grade), or a "
           "certificate in the chain is signed with SHA-1 (2009n). The letter it would have "
           "is shown beside it. An endpoint that would get D, E or F keeps that letter, with the trust issues among its "
           "reasons (T and M are for servers that are otherwise well configured). 'trust not checked (if trusted: X)': "
@@ -174,7 +177,9 @@ class Grade:
         """The grade as the run API and the endpoint dialog show it (the same object D7 prints)."""
         return {"grade": self.text, "letter": self.letter, "score": self.score, "provisional": self.provisional,
                 "if_trusted": self.untrusted_letter or None, "caps": list(self.caps), "warnings": list(self.warnings),
-                "trust_checked": self.trust_checked, "c_or_worse": self.c_or_worse, "model": GRADE_MODEL}
+                "trust_checked": self.trust_checked, "c_or_worse": self.c_or_worse, "model": GRADE_MODEL,
+                # the pinned public roots a sent root was judged against (PR #557 review m3, #528)
+                "trust_bundle": trust_bundle()}
 
 
 GRADE_MODEL = "ssllabs-2009r"  # the guide version the rubric follows (RUBRIC)
@@ -446,7 +451,7 @@ def chain_issues(chain: Sequence[Any] | None) -> dict[str, bool]:
     ``sent_root_untrusted``), ``sha1`` (a served certificate other than a self-signed root is
     signed with SHA-1), ``md5`` (MD5 / MD2 signature)."""
     facts = _chain_facts(chain)
-    incomplete = untrusted = sha1 = md5 = False
+    incomplete = untrusted = sha1 = md5 = unchecked = False
     for f in facts:
         sig = str(f.get("sig_alg") or "").upper().replace("-", "")
         if "MD5" in sig or "MD2" in sig:
@@ -455,6 +460,8 @@ def chain_issues(chain: Sequence[Any] | None) -> dict[str, bool]:
             sha1 = True
         if sent_root_untrusted(f, len(facts)):
             untrusted = True
+        if sent_root_unchecked(f, len(facts)):
+            unchecked = True
         if f.get("chain_issuer") != "missing":
             continue
         gap = f.get("chain_top") is False
@@ -463,54 +470,63 @@ def chain_issues(chain: Sequence[Any] | None) -> dict[str, bool]:
             incomplete = True
         elif f.get("chain_top") is True:
             untrusted = True
-    return {"incomplete": incomplete, "untrusted": untrusted and not incomplete, "sha1": sha1, "md5": md5}
+    return {"incomplete": incomplete, "untrusted": untrusted and not incomplete, "sha1": sha1, "md5": md5,
+            "root_unchecked": unchecked and not untrusted}
 
 
-_PUBLIC_ROOTS: frozenset[str] | None = None
+# The public trust anchors a root the server sends itself is judged against (staging QA stg4 N2). A pinned snapshot
+# in the repo (``data/public_root_spkis.json``), never the installed certifi: a dependency bump must not silently
+# re-grade stored runs (PR #557 review m3, the #528 rule). Its ``version`` is in every grade record
+# (``trust_bundle``) and in the run results cache key; changing the roots means regenerating the file with a new
+# version.
+PUBLIC_ROOTS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "public_root_spkis.json")
+_PUBLIC_ROOTS: tuple[str, frozenset[str]] | None = None
+
+
+def _load_public_roots() -> tuple[str, frozenset[str]]:
+    global _PUBLIC_ROOTS
+    if _PUBLIC_ROOTS is None:
+        try:
+            with open(PUBLIC_ROOTS_PATH, encoding="utf-8") as fh:
+                doc = json.load(fh)
+            _PUBLIC_ROOTS = (str(doc["version"]), frozenset(str(v).casefold() for v in doc["spki_sha256"]))
+        except (OSError, ValueError, KeyError, TypeError):  # no snapshot: nothing is publicly trusted, and it says so
+            _PUBLIC_ROOTS = ("none", frozenset())
+    return _PUBLIC_ROOTS
 
 
 def public_root_spkis() -> frozenset[str]:
-    """SHA-256 of the SubjectPublicKeyInfo of every root in the Mozilla CA bundle the backend ships (certifi), the
-    same digest the scan node records as ``spki_sha256``. Empty when the bundle cannot be read (then no sent root is
-    taken as trusted)."""
-    global _PUBLIC_ROOTS
-    if _PUBLIC_ROOTS is None:
-        found: set[str] = set()
-        try:
-            import hashlib
-            import warnings
+    """SHA-256 of the SubjectPublicKeyInfo of every root in the pinned public bundle (``PUBLIC_ROOTS_PATH``), the same
+    digest the scan node records as ``spki_sha256``."""
+    return _load_public_roots()[1]
 
-            import certifi
-            from cryptography import x509
-            from cryptography.hazmat.primitives import serialization
 
-            with open(certifi.where(), "rb") as fh:
-                bundle = fh.read()
-        except Exception:  # noqa: BLE001 - no bundle: nothing is publicly trusted
-            bundle = b""
-        for block in re.findall(rb"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", bundle, re.DOTALL):
-            try:  # one root at a time: a root a later cryptography refuses never drops the others
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    cert = x509.load_pem_x509_certificate(block)
-                spki = cert.public_key().public_bytes(serialization.Encoding.DER,
-                                                      serialization.PublicFormat.SubjectPublicKeyInfo)
-                found.add(hashlib.sha256(spki).hexdigest())
-            except Exception:  # noqa: BLE001, S112
-                continue
-        _PUBLIC_ROOTS = frozenset(found)
-    return _PUBLIC_ROOTS
+def trust_bundle() -> str:
+    """The pinned public bundle's identity (``mozilla-certifi-<version>``): part of every grade's inputs."""
+    return _load_public_roots()[0]
+
+
+def _sent_root(f: Mapping[str, Any], served: int) -> bool:
+    return served >= 2 and f.get("chain_issuer") == "self" and f.get("chain_top") is True and f.get("is_ca") is True
 
 
 def sent_root_untrusted(f: Mapping[str, Any], served: int) -> bool:
     """A self-signed CA certificate the server sent itself at the top of a chain (``chain_issuer`` self,
     ``chain_top``) is trusted only if that root is a trust anchor (staging QA stg4 N2: MySQL sending its private lab
     root graded A while PostgreSQL from the same CA, which does not send it, graded T). The scan node records no trust
-    result for a sent root, so it is trusted only when its key is a root of the public bundle; a lone self-signed
-    leaf is the "self-signed leaf certificate" rule instead."""
-    if served < 2 or f.get("chain_issuer") != "self" or f.get("chain_top") is not True or f.get("is_ca") is not True:
+    result for a sent root, so it is trusted only when its key is a root of the pinned public bundle; a lone
+    self-signed leaf is the "self-signed leaf certificate" rule instead. A sent root without its key digest (an older
+    collector row) is not judged here: ``sent_root_unchecked``."""
+    if not _sent_root(f, served):
         return False
-    return str(f.get("spki_sha256") or "").casefold() not in public_root_spkis()
+    spki = str(f.get("spki_sha256") or "").casefold()
+    return bool(spki) and spki not in public_root_spkis()
+
+
+def sent_root_unchecked(f: Mapping[str, Any], served: int) -> bool:
+    """A sent root whose key digest was not recorded: its trust cannot be judged (PR #557 review nit: "trust not
+    checked", never T)."""
+    return _sent_root(f, served) and not str(f.get("spki_sha256") or "").strip()
 
 
 def _names_cover(name: str, leaf: Mapping[str, Any]) -> bool | None:
@@ -732,6 +748,9 @@ def grade_tls(facts: Mapping[str, Any], as_of: Any = None, chain: Sequence[Any] 
     # staging QA stg3 Q4-05: the endpoint presented a certificate, but no served certificate carries the chain-trust
     # link facts (an older collector, or one that reads the certificate without judging trust): never graded as if
     # trusted, so one endpoint reads the same in every team ("trust not checked", the letter "if trusted" beside it)
+    if issues.get("root_unchecked") and letter not in ("D", "E", "F"):
+        return Grade("T", score, provisional, tuple(caps + [TRUST_ROOT_NOT_CHECKED]), untrusted_letter=letter,
+                     warnings=tuple(warnings), trust_checked=False)
     if chain is not None and (leaf or chain) and letter not in ("D", "E", "F") \
             and not any("chain_issuer" in f for f in _chain_facts(chain)):
         return Grade("T", score, provisional, tuple(caps + [TRUST_NOT_CHECKED]), untrusted_letter=letter,
@@ -740,6 +759,8 @@ def grade_tls(facts: Mapping[str, Any], as_of: Any = None, chain: Sequence[Any] 
 
 
 TRUST_NOT_CHECKED = "trust not checked: the collector recorded no chain-trust result for the served certificate"
+TRUST_ROOT_NOT_CHECKED = ("trust not checked: the server sends its root certificate, and the collector recorded no key "
+                          "digest to compare with the public roots")
 
 
 def _expired(not_after: Any, as_of: Any) -> bool:

@@ -68,7 +68,9 @@ CERT_LEAF10 = {"subject": "CN=web10.lab", "issuer": "CN=ZS Lab Root,O=ZS", "seri
 CERT_ROOT = {"subject": "CN=ZS Lab Root,O=ZS", "issuer": "CN=ZS Lab Root,O=ZS", "serial": "3e8",
              "not_before": "2026-01-01T00:00:00Z", "not_after": "2036-01-01T00:00:00Z", "key_alg": "RSA",
              "key_size": 4096, "sig_alg": "sha256WithRSAEncryption", "san": [], "is_ca": True, "self_signed": True,
-             "fingerprint_sha256": FP_ROOT, "source": "tls", "chain_issuer": "self", "chain_top": True}
+             "fingerprint_sha256": FP_ROOT, "source": "tls", "chain_issuer": "self", "chain_top": True,
+             # the lab root's key digest (not a public root: a sent private root grades T, PR #557)
+             "spki_sha256": "ab" * 32}
 CERT_ACM_NODE = {"subject": "CN=pay.bank.example", "issuer": "CN=Amazon RSA 2048 M02,O=Amazon,C=US",
                  "serial": "f3a1c2b4d5e6f708192a3b4c5d6e7f80", "not_before": "2026-06-01T00:00:00Z",
                  "not_after": "2026-12-10T23:59:59Z", "key_alg": "RSA", "key_size": 2048,
