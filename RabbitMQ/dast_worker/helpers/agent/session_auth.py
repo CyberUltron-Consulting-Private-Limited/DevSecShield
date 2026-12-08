@@ -1659,7 +1659,7 @@ def _origin_init_storage_js(session: CapturedSession) -> str:
         f"    const allowed = {json.dumps(origins)};\n"
         "    if (!allowed.includes(window.location.origin)) return;\n"
         "    const route = ((window.location.pathname || '') + '#' + (window.location.hash || '')).toLowerCase();\n"
-        "    if (route.includes('/login') || route.includes('/signin') || route.includes('/sign-in') || route.includes('/otp')) return;\n"
+        "    if (/(?:^|[#/])(login|signin|sign-in|otp)(?:$|[/?#&])/.test(route)) return;\n"
         "    if (window.sessionStorage.length > 0) return;\n"
         f"    {body}\n"
         "  } catch (e) {}\n"

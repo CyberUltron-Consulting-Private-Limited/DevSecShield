@@ -2422,7 +2422,7 @@ def test_storage_state_init_js_and_url_redaction():
     assert '"http://[::1]:8080"' in v6_js
     assert "sessionStorage.setItem" in v6_js
     assert "localStorage.setItem" not in v6_js
-    assert "route.includes('/login')" in v6_js
+    assert "login|signin|sign-in|otp" in v6_js
 
     # URL sanitization & repr hide query and fragment secrets
     assert _sanitize_url_for_log("https://app.example.com/#/dashboard?token=SECRET123") == "https://app.example.com/#/dashboard"
@@ -2528,7 +2528,7 @@ def test_expired_storage_logout_clear_fails_fast_and_json_verify_still_discovers
 
 def test_establish_session_verifies_spa_whose_root_always_redirects_to_login(monkeypatch):
     """Playwright E2E: SPA where '/' unconditionally redirects to '/#/login' (like Flutter CholaOne)
-    still verifies cleanly via captured post_login_url + synchronous add_init_script storage injection,
+    still verifies cleanly via captured post_login_url + native storage_state pre-boot seeding,
     and discover_authenticated_urls seeds from the verified authenticated route.
     """
     pytest.importorskip("playwright.sync_api")
@@ -2549,7 +2549,7 @@ function render() {
     return;
   }
   if (hash === '#/dashboard') {
-    // Synchronous boot-time storage check (fails if add_init_script didn't seed pre-boot)
+    // Synchronous boot-time storage check (fails if storage_state didn't seed pre-boot)
     if (window.localStorage.getItem('flutter.LoggedIn') !== 'true') {
       window.location.hash = '#/login';
       return;
