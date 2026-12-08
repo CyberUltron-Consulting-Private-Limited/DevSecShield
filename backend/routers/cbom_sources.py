@@ -24,7 +24,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from sqlalchemy import String, cast, func, or_, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlmodel import Session, select
 
 from backend.new_models import (
@@ -291,6 +291,11 @@ def _list_nodes(engine, team_id: int) -> dict:
 async def list_nodes(team_id: TeamId, Authorization: AuthHeader = None):
     engine, _user = await authorize(team_id, Authorization)
     return _ok(await _run("list nodes", team_id, _list_nodes, engine, team_id))
+
+
+# PR #558 review M2: a value longer than its column (a name whose lower-case form grows, "İ" -> "i̇") is refused as
+# invalid input; ``common.source_name`` refuses the known case before it gets here
+_DATA_ERROR = "A value is longer than this field can hold; shorten the name or the setting and save again"
 
 
 def _raise_if_name_taken(exc: IntegrityError, name: str) -> None:
@@ -650,6 +655,9 @@ def _create_source(engine, team_id: int, user_id: int, body: SourceCreate) -> di
         session.add(source)
         try:
             session.flush()
+        except DataError:  # PR #558 review M2: a value the column cannot hold is the request's fault, never a 500
+            session.rollback()
+            raise HTTPException(status_code=422, detail=_DATA_ERROR) from None
         except IntegrityError:
             session.rollback()
             if body.kind == "ct_logs":
@@ -909,6 +917,9 @@ def _update_source(engine, team_id: int, user_id: int, source_id: int, body: Sou
             session.add(source)
             try:
                 session.flush()
+            except DataError:  # PR #558 review M2
+                session.rollback()
+                raise HTTPException(status_code=422, detail=_DATA_ERROR) from None
             except IntegrityError:
                 session.rollback()
                 raise HTTPException(status_code=409, detail=f"A {spec.label.lower()} named {body.name} already exists") from None
