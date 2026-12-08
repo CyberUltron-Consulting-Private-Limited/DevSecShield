@@ -81,3 +81,18 @@ export function deleteScheduleText(s: Pick<CbomSchedule, "name">): { title: stri
   return { title: `Delete schedule "${s.name}"?`,
     description: `"${s.name}" will no longer run. Runs it already started, and their results, are kept.` };
 }
+
+/** What a schedule scans, as the list shows it (staging QA stg4 N3: the list never said which sources a schedule
+ * covers). ``label``: "1 source" / "N sources", or "All sources (legacy)" for a schedule saved before it had to name its
+ * sources; ``names``: the named sources the team still has (an id the team no longer has reads "deleted source #id"),
+ * for the hover title and the expanded list. */
+export function scheduleSourcesSummary(
+  s: Pick<CbomSchedule, "source_ids">,
+  sources: { id: number; name: string }[] | undefined,
+): { label: string; names: string[]; legacy: boolean } {
+  const ids = s.source_ids ?? [];
+  if (ids.length === 0) return { label: "All sources (legacy)", names: [], legacy: true };
+  const byId = new Map((sources ?? []).map((src) => [src.id, src.name]));
+  const names = ids.map((id) => byId.get(id) ?? (sources ? `deleted source #${id}` : `source #${id}`));
+  return { label: ids.length === 1 ? "1 source" : `${ids.length} sources`, names, legacy: false };
+}

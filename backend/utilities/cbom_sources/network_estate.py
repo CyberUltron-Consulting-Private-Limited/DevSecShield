@@ -22,6 +22,8 @@ was not complete gets its grade marked provisional (``*``).
 """
 from __future__ import annotations
 
+import json
+import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -90,7 +92,9 @@ RUBRIC = (
           "subject alternative names (or, without them, its common name) do not cover. The letter it would have "
           "is shown beside it.")),
     ("T", ("Certificate not trusted: the leaf is expired or self-signed, the chain ends at a CA the scan node's trust "
-          "store does not hold, or a certificate in the chain is signed with SHA-1 (2009n). The letter it would have "
+          "store does not hold or at a root the server sends itself that is not a root of the pinned public bundle (Mozilla "
+          "roots via certifi, its version recorded with each grade), or a "
+          "certificate in the chain is signed with SHA-1 (2009n). The letter it would have "
           "is shown beside it. An endpoint that would get D, E or F keeps that letter, with the trust issues among its "
           "reasons (T and M are for servers that are otherwise well configured). 'trust not checked (if trusted: X)': "
           "the endpoint presented a certificate but the collector recorded no chain-trust result, so the grade is "
@@ -173,7 +177,9 @@ class Grade:
         """The grade as the run API and the endpoint dialog show it (the same object D7 prints)."""
         return {"grade": self.text, "letter": self.letter, "score": self.score, "provisional": self.provisional,
                 "if_trusted": self.untrusted_letter or None, "caps": list(self.caps), "warnings": list(self.warnings),
-                "trust_checked": self.trust_checked, "c_or_worse": self.c_or_worse, "model": GRADE_MODEL}
+                "trust_checked": self.trust_checked, "c_or_worse": self.c_or_worse, "model": GRADE_MODEL,
+                # the pinned public roots a sent root was judged against (PR #557 review m3, #528)
+                "trust_bundle": trust_bundle()}
 
 
 GRADE_MODEL = "ssllabs-2009r"  # the guide version the rubric follows (RUBRIC)
@@ -322,7 +328,69 @@ def weak_reason_label(reason: Any) -> str:
     return by_label.get(text.casefold(), text.replace("_", " "))
 
 
-def stored_weak_suites(rows: Any) -> list[dict[str, Any]]:
+_AEAD = re.compile(r"_GCM_|_CCM(_8)?$|_CCM(_8)?_|CHACHA20_POLY1305|-GCM-|-CCM|CHACHA20-POLY1305")
+
+
+def dh_group_bits(facts: Mapping[str, Any]) -> int | None:
+    """The finite-field DH group size the probe recorded (``dh_bits``, an ffdheNNNN group or the OpenSSL
+    ``Server Temp Key`` "DH, 2048 bits"), or None."""
+    raw = facts.get("dh_bits")
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+        return raw
+    match = _FFDHE.match(norm_group(facts.get("negotiated_group") or "").casefold())
+    if match:
+        return int(match.group(1))
+    parts = [p.strip() for p in str(facts.get("server_temp_key") or "").split(",") if p.strip()]
+    if parts and parts[0].casefold() in ("dh", "dhe", "ffdh"):
+        return next((int(m.group(1)) for p in parts if (m := _BITS.search(p.casefold()))), None)
+    return None
+
+
+def dhe_suite_acceptable(suite: Any, dh_bits: int | None) -> bool:
+    """A finite-field DHE suite with an AEAD cipher (GCM, CCM, ChaCha20-Poly1305) over a group of at least 2048 bits
+    is not weak (Mozilla Server Side TLS "Intermediate" lists DHE-RSA-AES128/256-GCM and DHE-RSA-CHACHA20-POLY1305
+    with ffdhe2048; staging QA stg4 N4: MySQL's five DHE-2048 AEAD suites were listed as weak)."""
+    upper = str(suite or "").upper()
+    return bool(dh_bits and dh_bits >= EPHEMERAL_KX_FLOOR and ("DHE" in upper or "EDH" in upper)
+                and "ECDHE" not in upper and _AEAD.search(upper))
+
+
+def weak_classes(facts: Mapping[str, Any]) -> dict[str, list[str]]:
+    """The probe's weak classes (``weak_ciphers_accepted``) without the DHE AEAD suites over a group of at least
+    2048 bits (``dhe_suite_acceptable``): the one reading of the probe's classes every view prints."""
+    raw = facts.get("weak_ciphers_accepted") if isinstance(facts.get("weak_ciphers_accepted"), Mapping) else {}
+    bits = dh_group_bits(facts)
+    out: dict[str, list[str]] = {}
+    for reason, suites in raw.items():
+        kept = [str(s) for s in suites if s and not (str(reason) == "dhe" and dhe_suite_acceptable(s, bits))] \
+            if isinstance(suites, (list, tuple)) else []
+        if kept:
+            out[str(reason)] = kept
+    return out
+
+
+# a name rule's reason says more than the probe's generic "obsolete" class: a suite RC4 names is "RC4", never
+# "obsolete; RC4" (staging QA stg4 N4: one suite, two reason texts)
+_NAMED_REASONS = frozenset(reason for reason, _test in _WEAK_RULES)
+
+
+def one_reason_text(reasons: Iterable[Any]) -> list[str]:
+    """The reasons of one weak suite, each printed once (``weak_reason_label``), the generic "obsolete" class dropped
+    when a name rule names the reason."""
+    out: list[str] = []
+    seen: set[str] = set()
+    items = [str(r) for r in reasons if str(r)]
+    named = any(r in _NAMED_REASONS for r in items)
+    for reason in items:
+        label = weak_reason_label(reason)
+        if (named and label == "obsolete") or label.casefold() in seen:
+            continue
+        seen.add(label.casefold())
+        out.append(reason)
+    return out
+
+
+def stored_weak_suites(rows: Any, dh_bits: int | None = None) -> list[dict[str, Any]]:
     """The weak-suite rows a stored ``net`` block lists, with the pre-Q4-01 generic reason re-tested per suite.
 
     Code-scan facts stored before the per-suite fix carried ``"weak cipher suite"`` on EVERY suite of a declared list
@@ -334,8 +402,10 @@ def stored_weak_suites(rows: Any) -> list[dict[str, Any]]:
             if row:
                 out.append({"suite": str(row), "reasons": []})
             continue
-        reasons = [str(r) for r in row.get("reasons") or () if str(r)]
+        reasons = one_reason_text(row.get("reasons") or ())
         suite = str(row.get("suite") or "")
+        if reasons and set(reasons) <= {"dhe", WEAK_CLASS_LABELS["dhe"]} and dhe_suite_acceptable(suite, dh_bits):
+            continue
         if reasons and set(reasons) == {LEGACY_WEAK_REASON} and suite:
             # a legacy row may hold a whole colon-joined list as one "suite" (review m5): one row per weak suite
             for part in dict.fromkeys(p for p in re.split(r"[,:\s]+", suite) if p):
@@ -344,7 +414,24 @@ def stored_weak_suites(rows: Any) -> list[dict[str, Any]]:
                     out.append({**row, "suite": part, "reasons": why})
             continue
         out.append({**row, "reasons": reasons})
-    return out
+    # one row per suite: a suite stored once per probe class (the roll-up's net block) reads as one row, its reasons
+    # printed once each (staging QA stg4 N4)
+    merged: dict[str, dict[str, Any]] = {}
+    for row in out:
+        key = str(row.get("suite") or "")
+        if key in merged:
+            merged[key]["reasons"] = one_reason_text([*merged[key]["reasons"], *row["reasons"]])
+        else:
+            merged[key] = row
+    return list(merged.values())
+
+
+def net_weak_suites(net: Any) -> list[dict[str, Any]]:
+    """``stored_weak_suites`` of a posture fact's ``net`` block, with the DH group size it records (``dh_bits``)."""
+    net = net if isinstance(net, Mapping) else {}
+    raw = net.get("dh_bits")
+    bits = int(raw) if isinstance(raw, (int, str)) and not isinstance(raw, bool) and str(raw).isdigit() else None
+    return stored_weak_suites(net.get("weak_suites"), bits)
 
 
 def _chain_facts(chain: Sequence[Any] | None) -> list[Mapping[str, Any]]:
@@ -360,16 +447,21 @@ def chain_issues(chain: Sequence[Any] | None) -> dict[str, bool]:
     """What the served chain says about trust (the certificate rows at ``host:port#chain[i]``, CB-17 link facts):
     ``incomplete`` (classify's CHAIN_INCOMPLETE rule: an issuer neither served nor trusted with a served certificate
     above it, or a lone leaf naming an AIA issuer), ``untrusted`` (the top of the chain is issued by a CA the node's
-    trust store does not hold and it is not a gap), ``sha1`` (a served certificate other than a self-signed root is
+    trust store does not hold and it is not a gap, or a self-signed root the server sent that is not a public root:
+    ``sent_root_untrusted``), ``sha1`` (a served certificate other than a self-signed root is
     signed with SHA-1), ``md5`` (MD5 / MD2 signature)."""
     facts = _chain_facts(chain)
-    incomplete = untrusted = sha1 = md5 = False
+    incomplete = untrusted = sha1 = md5 = unchecked = False
     for f in facts:
         sig = str(f.get("sig_alg") or "").upper().replace("-", "")
         if "MD5" in sig or "MD2" in sig:
             md5 = True
         elif "SHA1" in sig and not f.get("self_signed"):
             sha1 = True
+        if sent_root_untrusted(f, len(facts)):
+            untrusted = True
+        if sent_root_unchecked(f, len(facts)):
+            unchecked = True
         if f.get("chain_issuer") != "missing":
             continue
         gap = f.get("chain_top") is False
@@ -378,7 +470,63 @@ def chain_issues(chain: Sequence[Any] | None) -> dict[str, bool]:
             incomplete = True
         elif f.get("chain_top") is True:
             untrusted = True
-    return {"incomplete": incomplete, "untrusted": untrusted and not incomplete, "sha1": sha1, "md5": md5}
+    return {"incomplete": incomplete, "untrusted": untrusted and not incomplete, "sha1": sha1, "md5": md5,
+            "root_unchecked": unchecked and not untrusted}
+
+
+# The public trust anchors a root the server sends itself is judged against (staging QA stg4 N2). A pinned snapshot
+# in the repo (``data/public_root_spkis.json``), never the installed certifi: a dependency bump must not silently
+# re-grade stored runs (PR #557 review m3, the #528 rule). Its ``version`` is in every grade record
+# (``trust_bundle``) and in the run results cache key; changing the roots means regenerating the file with a new
+# version.
+PUBLIC_ROOTS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "public_root_spkis.json")
+_PUBLIC_ROOTS: tuple[str, frozenset[str]] | None = None
+
+
+def _load_public_roots() -> tuple[str, frozenset[str]]:
+    global _PUBLIC_ROOTS
+    if _PUBLIC_ROOTS is None:
+        try:
+            with open(PUBLIC_ROOTS_PATH, encoding="utf-8") as fh:
+                doc = json.load(fh)
+            _PUBLIC_ROOTS = (str(doc["version"]), frozenset(str(v).casefold() for v in doc["spki_sha256"]))
+        except (OSError, ValueError, KeyError, TypeError):  # no snapshot: nothing is publicly trusted, and it says so
+            _PUBLIC_ROOTS = ("none", frozenset())
+    return _PUBLIC_ROOTS
+
+
+def public_root_spkis() -> frozenset[str]:
+    """SHA-256 of the SubjectPublicKeyInfo of every root in the pinned public bundle (``PUBLIC_ROOTS_PATH``), the same
+    digest the scan node records as ``spki_sha256``."""
+    return _load_public_roots()[1]
+
+
+def trust_bundle() -> str:
+    """The pinned public bundle's identity (``mozilla-certifi-<version>``): part of every grade's inputs."""
+    return _load_public_roots()[0]
+
+
+def _sent_root(f: Mapping[str, Any], served: int) -> bool:
+    return served >= 2 and f.get("chain_issuer") == "self" and f.get("chain_top") is True and f.get("is_ca") is True
+
+
+def sent_root_untrusted(f: Mapping[str, Any], served: int) -> bool:
+    """A self-signed CA certificate the server sent itself at the top of a chain (``chain_issuer`` self,
+    ``chain_top``) is trusted only if that root is a trust anchor (staging QA stg4 N2: MySQL sending its private lab
+    root graded A while PostgreSQL from the same CA, which does not send it, graded T). The scan node records no trust
+    result for a sent root, so it is trusted only when its key is a root of the pinned public bundle; a lone
+    self-signed leaf is the "self-signed leaf certificate" rule instead. A sent root without its key digest (an older
+    collector row) is not judged here: ``sent_root_unchecked``."""
+    if not _sent_root(f, served):
+        return False
+    spki = str(f.get("spki_sha256") or "").casefold()
+    return bool(spki) and spki not in public_root_spkis()
+
+
+def sent_root_unchecked(f: Mapping[str, Any], served: int) -> bool:
+    """A sent root whose key digest was not recorded: its trust cannot be judged (PR #557 review nit: "trust not
+    checked", never T)."""
+    return _sent_root(f, served) and not str(f.get("spki_sha256") or "").strip()
 
 
 def _names_cover(name: str, leaf: Mapping[str, Any]) -> bool | None:
@@ -600,6 +748,9 @@ def grade_tls(facts: Mapping[str, Any], as_of: Any = None, chain: Sequence[Any] 
     # staging QA stg3 Q4-05: the endpoint presented a certificate, but no served certificate carries the chain-trust
     # link facts (an older collector, or one that reads the certificate without judging trust): never graded as if
     # trusted, so one endpoint reads the same in every team ("trust not checked", the letter "if trusted" beside it)
+    if issues.get("root_unchecked") and letter not in ("D", "E", "F"):
+        return Grade("T", score, provisional, tuple(caps + [TRUST_ROOT_NOT_CHECKED]), untrusted_letter=letter,
+                     warnings=tuple(warnings), trust_checked=False)
     if chain is not None and (leaf or chain) and letter not in ("D", "E", "F") \
             and not any("chain_issuer" in f for f in _chain_facts(chain)):
         return Grade("T", score, provisional, tuple(caps + [TRUST_NOT_CHECKED]), untrusted_letter=letter,
@@ -608,6 +759,8 @@ def grade_tls(facts: Mapping[str, Any], as_of: Any = None, chain: Sequence[Any] 
 
 
 TRUST_NOT_CHECKED = "trust not checked: the collector recorded no chain-trust result for the served certificate"
+TRUST_ROOT_NOT_CHECKED = ("trust not checked: the server sends its root certificate, and the collector recorded no key "
+                          "digest to compare with the public roots")
 
 
 def _expired(not_after: Any, as_of: Any) -> bool:
@@ -829,7 +982,7 @@ class TlsEndpoint:
         return self.observed.key
 
 
-_CHAIN_FACTS = ("chain_issuer", "chain_top", "is_ca", "self_signed", "sig_alg", "aia_ca_issuers")
+_CHAIN_FACTS = ("chain_issuer", "chain_top", "is_ca", "self_signed", "sig_alg", "aia_ca_issuers", "spki_sha256")
 
 
 def chain_index(certs: Sequence[Any]) -> dict[str, tuple[ChainCert, ...]]:
@@ -922,7 +1075,7 @@ def tls_net(endpoint: TlsEndpoint, evidence: str) -> dict[str, Any]:
     def label(name: str) -> str:
         return name.replace("TLSv", "TLS ") if name.startswith("TLSv") else name
 
-    weak_map = facts.get("weak_ciphers_accepted") if isinstance(facts.get("weak_ciphers_accepted"), Mapping) else {}
+    weak_map = weak_classes(facts)
     # the probe's weak classes and the name rules the grade caps on (RC4, 3DES, NULL, EXPORT, anon), one row per suite
     reasons: dict[str, list[str]] = {}
     for reason, suites in sorted(weak_map.items()):
@@ -932,7 +1085,7 @@ def tls_net(endpoint: TlsEndpoint, evidence: str) -> dict[str, Any]:
         for suite in suites:
             if reason not in reasons.setdefault(suite, []):
                 reasons[suite].append(reason)
-    weak = [{"suite": suite, "reasons": why} for suite, why in reasons.items()]
+    weak = [{"suite": suite, "reasons": one_reason_text(why)} for suite, why in reasons.items()]
     leaf = facts.get("leaf") if isinstance(facts.get("leaf"), Mapping) else {}
     scsv = facts.get("fallback_scsv")
     downgrade = "" if scsv is None else ("TLS_FALLBACK_SCSV supported" if scsv else "TLS_FALLBACK_SCSV not supported")

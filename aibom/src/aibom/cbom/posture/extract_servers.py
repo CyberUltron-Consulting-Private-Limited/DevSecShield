@@ -280,9 +280,9 @@ def _nginx(
     doc = parse_nginx(text, path=path)
     if doc is None:
         return ()
-    groups: dict[tuple[str, str], list[Directive]] = {}
+    groups: dict[tuple[str, str, int], list[Directive]] = {}
     for entry in doc.entries:
-        unit = _nginx_unit(entry.parent)
+        unit = _nginx_unit(entry.parent, entry.scope)
         if unit is None:
             continue
         groups.setdefault(unit, []).append(entry)
@@ -290,7 +290,7 @@ def _nginx(
     counts = {"http": 0, "stream": 0}
     saw_stream = False
     inherited = [entry for entry in doc.entries if entry.parent == "http"]
-    for (lane, _unit), entries in groups.items():
+    for (lane, _unit, _block), entries in groups.items():
         if lane == "stream":
             saw_stream = True
         counts[lane] += 1
@@ -338,19 +338,46 @@ def _nginx_http_defaults(inherited: list[Directive], path: str) -> EncryptionFac
     )
 
 
-def _nginx_unit(parent: str | None) -> tuple[str, str] | None:
+def _nginx_unit(
+    parent: str | None, scope: tuple[int, ...] = ()
+) -> tuple[str, str, int] | None:
+    """The server block a directive belongs to: its label path and its block id, so
+    two sibling ``server {}`` blocks are two units (QA stg4 N1)."""
     if not parent:
         return None
     parts = parent.split(".")
     lane = "stream" if parts[0].split(" ", 1)[0] == "stream" else "http"
     acc: list[str] = []
-    for part in parts:
+    for depth, part in enumerate(parts):
         acc.append(part)
         if part.split(" ", 1)[0] == "server":
-            return lane, ".".join(acc)
+            block = scope[depth] if depth < len(scope) else 0
+            return lane, ".".join(acc), block
     if lane == "stream":
-        return "stream", "stream"
+        return "stream", "stream", 0
     return None
+
+
+# A server block inherits every http-level directive it does not set itself
+# (nginx merges each module's settings level by level). These are never inherited.
+_NGINX_NOT_INHERITED = frozenset(
+    {"include", "listen", "server_name", "return", "rewrite", "root"}
+)
+
+
+def _nginx_effective(
+    entries: list[Directive], inherited: list[Directive] | None
+) -> list[Directive]:
+    if not inherited:
+        return entries
+    own = {item.name.casefold() for item in entries}
+    extra = [
+        item
+        for item in inherited
+        if item.name.casefold() not in own
+        and item.name.casefold() not in _NGINX_NOT_INHERITED
+    ]
+    return [*entries, *extra]
 
 
 def _nginx_fact(
@@ -361,6 +388,8 @@ def _nginx_fact(
     inherited: list[Directive] | None = None,
     nginx_floor: str | None = None,
 ) -> EncryptionFact:
+    if lane != "stream":
+        entries = _nginx_effective(entries, inherited)
     plaintext, tls, listen = _listen_flags(entries)
     redirect = any(_nginx_redirect(item) for item in entries)
     passthrough = lane == "stream" or _flag_on(entries, "ssl_preread")
@@ -628,23 +657,58 @@ def _apache(
     doc = parse_apache(text, path=path)
     if doc is None:
         return ()
-    groups: dict[str, list[Directive]] = {}
+    groups: dict[tuple[str, tuple[int, ...]], list[Directive]] = {}
     for entry in doc.entries:
         parent = entry.parent or ""
-        key = parent if parent.startswith("virtualhost") else ""
-        groups.setdefault(key, []).append(entry)
+        hosted = parent.startswith("virtualhost")
+        # Two <VirtualHost *:443> blocks share a label but not a block id (N1).
+        unit = (parent, entry.scope) if hosted else ("", ())
+        groups.setdefault(unit, []).append(entry)
     facts: list[EncryptionFact] = []
     vhosts = 0
-    for key, entries in groups.items():
+    main = groups.get(("", ()), [])
+    for (key, _scope), entries in groups.items():
         if key == "" and not any(item.name in _APACHE_MAIN for item in entries):
             continue
         if key:
             vhosts += 1
             address = f"apache.virtualhost[{vhosts}]"
+            entries = _apache_effective(entries, main)
         else:
             address = "apache.main[1]"
         facts.append(_apache_fact(entries, path, address, key, pinned_floor))
     return tuple(facts)
+
+
+# mod_ssl settings httpd merges from the main server into a VirtualHost that does
+# not set them (PR #557 review m1, as nginx's http-level settings reach a server)
+_APACHE_INHERITED = frozenset(
+    {
+        "sslciphersuite",
+        "sslprotocol",
+        "sslhonorcipherorder",
+        "sslopensslconfcmd",
+        "sslcompression",
+        "sslsessiontickets",
+        "sslproxyciphersuite",
+        "sslproxyprotocol",
+        "sslproxyverify",
+        "sslproxycheckpeername",
+        "sslproxycheckpeercn",
+    }
+)
+
+
+def _apache_effective(
+    entries: list[Directive], main: list[Directive]
+) -> list[Directive]:
+    own = {item.name for item in entries}
+    extra = [
+        item
+        for item in main
+        if item.name in _APACHE_INHERITED and item.name not in own
+    ]
+    return [*entries, *extra] if extra else entries
 
 
 def _apache_fact(

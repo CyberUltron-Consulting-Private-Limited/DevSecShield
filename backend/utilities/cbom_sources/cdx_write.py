@@ -5,7 +5,8 @@ platform knows (``Links``). D11 / audit A-14: "linked to applications and owners
 ``Links`` (built while the components stream past, so the document is still never held):
 * a certificate ``dependsOn`` its signature algorithm and subject public key (``signatureAlgorithmRef`` /
   ``subjectPublicKeyRef``), a key or other related material ``dependsOn`` its algorithm (``algorithmRef``), a protocol
-  ``dependsOn`` the algorithms its cipher suites reference and its ``cryptoRefArray``: the uses relation of
+  ``dependsOn`` the algorithms its cipher suites reference and its ``cryptoRefArray``, a resource (an encrypted bucket
+  or database, a certificate profile or CA) ``dependsOn`` its algorithm (``zs:algorithm_ref``): the uses relation of
   CycloneDX 1.6; a protocol also ``provides`` the algorithms of the cipher suites it offers (CycloneDX 1.6
   ``dependencies[].provides``: the endpoint implements them; staging QA stg3 Q4-02);
 * every application a component names (``zs:application``, the C5 metadata of the source that collected it, or of
@@ -50,6 +51,15 @@ def _provides(crypto: Any) -> list[str]:
     return out
 
 
+def _resource_uses(comp: dict[str, Any]) -> list[str]:
+    """A resource's algorithm (``zs:algorithm_ref``: an encrypted bucket or database, a certificate profile or CA,
+    staging QA stg4 Q4-02): the resource ``dependsOn`` the algorithm component named for its algorithm."""
+    if "cryptoProperties" in comp:
+        return []
+    return [str(p["value"]) for p in comp.get("properties") or []
+            if isinstance(p, dict) and p.get("name") == "zs:algorithm_ref" and p.get("value")]
+
+
 def application_ref(name: str) -> str:
     return "zs-application-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:16]
 
@@ -68,7 +78,7 @@ class Links:
             ref = comp.get("bom-ref")
             if isinstance(ref, str):
                 self.refs.add(ref)
-                uses = _uses(comp.get("cryptoProperties"))
+                uses = _uses(comp.get("cryptoProperties")) + _resource_uses(comp)
                 if uses:
                     self.uses[ref] = uses
                 provides = _provides(comp.get("cryptoProperties"))

@@ -510,8 +510,11 @@ export default function NetworkTab({ teamId, onNavigate }: { teamId: number; onN
                   // Staging QA B6-3: the table used to be min-w-max (695 px) inside a 496/576 px card at 1440/1920 px, so
                   // the last-test badge was cut and Actions sat off-screen. It now fits the card: fixed column shares,
                   // the mode under the range (no column of its own), node names and the badge wrap, and Actions stays
-                  // pinned on the right when a phone-width card still has to scroll.
-                  <ScrollArea className="w-full border rounded-lg">
+                  // pinned on the right when a phone-width card still has to scroll. Staging QA stg4 N5: inside the Radix
+                  // ScrollArea (its horizontal bar was a child of the viewport, not of the root) the 420 px table was
+                  // clipped at 390 px with no bar to drag, so Test / Delete could not be reached; a native
+                  // overflow-x-auto box scrolls like the appliances table.
+                  <div className="w-full overflow-x-auto border rounded-lg" data-testid="network-ranges-scroll">
                     <div className="min-w-[420px]">
                       <Table className="table-fixed" data-testid="network-ranges-table">
                         <colgroup>
@@ -601,8 +604,7 @@ export default function NetworkTab({ teamId, onNavigate }: { teamId: number; onN
                         </TableBody>
                       </Table>
                     </div>
-                    <ScrollBar orientation="horizontal" />
-                  </ScrollArea>
+                  </div>
                 )
               )}
               {addingRange && (
