@@ -7,6 +7,8 @@
  * pre-staging QA 3 (fix/cbom-crypto-qa3): the KPI tiles moved to a "Scan summary" at the top (N16) and the CNSA 2.0
  * card labels its prefer-by and exclusively-by years (N15); nothing else changed. Regenerated for staging QA round 3
  * (lane q2, m-Q2-11): the header's Signature button saves the ES256 detached .sig, an "HMAC record" button follows it.
+ * Regenerated for staging QA round 4 (lane q2, m4-6), twice, byte-identical: the "HMAC record" button is outlined with
+ * the download icon like its neighbours; nothing else changed.
  * Run (frontend/): npx --yes tsx@4.23.15 components/cbom/results/views/codeModeUnchanged.test.ts
  */
 import assert from "node:assert/strict";
