@@ -156,7 +156,7 @@ class CapturedSession:
     # Login-flow credentials (OTP / MPIN / TOTP) for post-establish error scrubbing.
     credential_secrets: list[str] = field(default_factory=list, repr=False)
     verified: bool = False
-    verify_url: str | None = None
+    verify_url: str | None = field(default=None, repr=False)
     post_login_url: str | None = field(default=None, repr=False)
 
     def secret_values(self) -> list[str]:
@@ -1415,7 +1415,7 @@ def login_with_otp_form(
             state_update_writer.write_progress_percentage(8)
         except Exception:
             pass
-    safe_post_route = _route_key(post_login_url) if post_login_url else ""
+    safe_post_route = _sanitize_url_for_log(post_login_url) if post_login_url else ""
     console.print(
         f"OTP login completed (cookies={'yes' if session.cookie_header else 'no'}, "
         f"headers={list(session.extra_headers.keys())}, localStorage_keys={len(session.local_storage)}, "
@@ -1423,6 +1423,22 @@ def login_with_otp_form(
         style="bold green",
     )
     return session
+
+
+def _sanitize_url_for_log(url: str) -> str:
+    """Return scheme://netloc/path[#safe-route] with query strings and fragment params stripped."""
+    if not url:
+        return ""
+    parsed = urllib.parse.urlparse(url)
+    base = urllib.parse.urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
+    frag = (parsed.fragment or "").strip()
+    if frag:
+        # Strip SPA query params inside hash routes (e.g. #/dashboard?token=SECRET) and
+        # drop OAuth/token key=value fragments (e.g. #access_token=SECRET).
+        frag_route = frag.split("?", 1)[0].split("&", 1)[0]
+        if frag_route and "=" not in frag_route:
+            return f"{base}#{frag_route}"
+    return base
 
 
 def _route_key(url: str) -> str:
@@ -1562,24 +1578,89 @@ def _pin_auth_login_cdn(egress: ScanEgress) -> None:
         pass
 
 
-def _origin_init_storage_js(session: CapturedSession) -> str:
-    """Origin-scoped init script populating localStorage/sessionStorage before page scripts run.
-
-    Guards on normalized window.location.origin so third-party iframes never receive target
-    storage, and seeds only when storage is empty so subsequent in-app mutations (e.g.
-    single-tab lock tokens or refreshed CSRF tokens) are never overwritten on reload.
-    """
-    body = session.storage_init_js()
-    if not body:
+def _format_origin(scheme: str, host: str, port: int) -> str:
+    """Format a normalized (scheme, host, port) tuple into a browser window.location.origin string."""
+    if scheme not in ("http", "https") or not host:
         return ""
+    host_fmt = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    default_port = 443 if scheme == "https" else 80
+    return f"{scheme}://{host_fmt}" if port == default_port else f"{scheme}://{host_fmt}:{port}"
+
+
+def _allowed_storage_origins(session: CapturedSession) -> list[str]:
+    """Browser origins permitted to receive session storage (exact origin + HTTP->HTTPS upgrade)."""
     scheme, host, port = _normalized_origin_tuple(session.origin)
-    default_port = 443 if scheme == "https" else (80 if scheme == "http" else 0)
-    expected_origin = f"{scheme}://{host}" if port == default_port else f"{scheme}://{host}:{port}"
+    primary = _format_origin(scheme, host, port)
+    if not primary:
+        return []
+    origins = [primary]
+    # Permit HTTP -> HTTPS upgrade on same host (e.g. Session Import given http:// that 301s to https://),
+    # while NEVER allowing HTTPS -> HTTP downgrade.
+    if scheme == "http" and port == 80:
+        upgraded = _format_origin("https", host, 443)
+        if upgraded and upgraded not in origins:
+            origins.append(upgraded)
+    return origins
+
+
+def _allowed_origin_keys(target_url: str, session_origin: str | None) -> set[tuple[str, str, int]]:
+    """Origin tuples permitted for target_url, including same-host HTTP -> HTTPS upgrade."""
+    t_key = _normalized_origin_tuple(target_url)
+    keys = {t_key}
+    if session_origin:
+        s_key = _normalized_origin_tuple(session_origin)
+        if s_key == t_key:
+            keys.add(s_key)
+        elif t_key[0] == "http" and s_key[0] == "https" and t_key[1] and s_key[1] == t_key[1]:
+            keys.add(s_key)
+    return keys
+
+
+def _playwright_storage_state(session: CapturedSession) -> dict[str, Any] | None:
+    """Build native Playwright storage_state for one-shot Chromium localStorage seeding.
+
+    Unlike context.add_init_script(), Playwright storage_state writes localStorage directly
+    into the browser origin's storage database before first navigation — so secrets are never
+    injected into third-party iframe JS contexts, and an app logout calling localStorage.clear()
+    is never undone on subsequent redirects.
+    """
+    if not session.local_storage:
+        return None
+    origins = _allowed_storage_origins(session)
+    if not origins:
+        return None
+    items = [{"name": str(k), "value": str(v)} for k, v in session.local_storage.items()]
+    return {
+        "cookies": [],
+        "origins": [{"origin": o, "localStorage": items} for o in origins],
+    }
+
+
+def _origin_init_storage_js(session: CapturedSession) -> str:
+    """Origin-scoped init script for sessionStorage only (localStorage uses native storage_state).
+
+    Guards on exact normalized window.location.origin (including IPv6 brackets and HTTP->HTTPS
+    upgrade), skips login routes, and runs only when sessionStorage is empty so logout/clear
+    and in-app state updates are never overwritten.
+    """
+    if not session.session_storage:
+        return ""
+    origins = _allowed_storage_origins(session)
+    if not origins:
+        return ""
+    lines = [
+        f"window.sessionStorage.setItem({json.dumps(str(k))}, {json.dumps(str(v))});"
+        for k, v in session.session_storage.items()
+    ]
+    body = "\n    ".join(lines)
     return (
         "(() => {\n"
         "  try {\n"
-        f"    if (window.location.origin !== {json.dumps(expected_origin)}) return;\n"
-        "    if (window.localStorage.length > 0 || window.sessionStorage.length > 0) return;\n"
+        f"    const allowed = {json.dumps(origins)};\n"
+        "    if (!allowed.includes(window.location.origin)) return;\n"
+        "    const route = ((window.location.pathname || '') + '#' + (window.location.hash || '')).toLowerCase();\n"
+        "    if (route.includes('/login') || route.includes('/signin') || route.includes('/sign-in') || route.includes('/otp')) return;\n"
+        "    if (window.sessionStorage.length > 0) return;\n"
         f"    {body}\n"
         "  } catch (e) {}\n"
         "})();\n"
@@ -1596,26 +1677,34 @@ def _select_session_check_url(
     Precedence:
       1. Explicit auth.session_check_url (always honoured verbatim).
       2. Captured session.post_login_url when target_url is the bare origin/root
-         entry point or the same path without a hash route while post_login_url
-         landed on a same-origin SPA hash route (e.g. ``/#/dashboard``). Many SPAs
-         (including Flutter web shells) unconditionally redirect ``/`` to ``/#/login``
-         via their splash screen even when authenticated.
+         entry point (with no query string) or the same path without a query/hash
+         while post_login_url landed on a same-origin (or HTTP->HTTPS upgraded)
+         SPA hash route (e.g. ``/#/dashboard``). Many SPAs (including Flutter web
+         shells) unconditionally redirect ``/`` to ``/#/login`` via their splash
+         screen even when authenticated.
       3. target_url.
     """
     explicit = (auth.session_check_url or "").strip()
     if explicit:
         return explicit
     post_login = (session.post_login_url or "").strip()
+    allowed_keys = _allowed_origin_keys(target_url, session.origin)
     if (
         post_login
-        and _normalized_origin_tuple(post_login) == _normalized_origin_tuple(target_url)
+        and _normalized_origin_tuple(post_login) in allowed_keys
         and not _is_login_redirect(target_url, post_login, auth.login_url)
     ):
         p_target = urllib.parse.urlparse(target_url)
         p_post = urllib.parse.urlparse(post_login)
-        target_is_root = (p_target.path or "").rstrip("/") == "" and not (p_target.fragment or "").strip()
+        has_target_query = bool((p_target.query or "").strip())
+        target_is_root = (
+            (p_target.path or "").rstrip("/") == ""
+            and not has_target_query
+            and not (p_target.fragment or "").strip()
+        )
         post_is_hash_child = (
             bool((p_post.fragment or "").strip())
+            and not has_target_query
             and not (p_target.fragment or "").strip()
             and (p_post.path or "").rstrip("/") == (p_target.path or "").rstrip("/")
         )
@@ -1636,23 +1725,27 @@ def _verify_session_browser(
     from playwright.sync_api import sync_playwright
 
     timeout_ms = max(10_000, int(timeout_seconds) * 1000)
+    safe_check_url = _sanitize_url_for_log(check_url)
     found_indicator = False
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(**_launch_browser_kwargs(egress_proxy, p.chromium))
             try:
-                context = browser.new_context(
-                    ignore_https_errors=False,
-                    user_agent=_USER_AGENT,
-                )
+                ctx_kwargs: dict[str, Any] = {
+                    "ignore_https_errors": False,
+                    "user_agent": _USER_AGENT,
+                }
+                storage_state = _playwright_storage_state(session)
+                if storage_state is not None:
+                    ctx_kwargs["storage_state"] = storage_state
+                context = browser.new_context(**ctx_kwargs)
                 _install_same_origin_headers(context, session.origin, session.extra_headers)
                 pw_cookies = session.playwright_cookies()
                 if pw_cookies:
                     context.add_cookies(pw_cookies)
                 init_js = _origin_init_storage_js(session)
                 if init_js:
-                    # Inject storage synchronously before any page/SPA script boots so
-                    # splash/tab-lock scripts never race against empty storage.
+                    # Seed sessionStorage synchronously before any page/SPA script boots.
                     context.add_init_script(init_js)
                 page = context.new_page()
                 page.set_default_timeout(timeout_ms)
@@ -1699,20 +1792,21 @@ def _verify_session_browser(
     except Exception as exc:
         safe_msg = session.scrub_auth_error(str(exc))[:200]
         raise DastAuthError(
-            f"Session verification failed in browser for {check_url}: {type(exc).__name__}: {safe_msg}"
+            f"Session verification failed in browser for {safe_check_url}: {type(exc).__name__}: {safe_msg}"
         ) from None
 
+    safe_final_url = _sanitize_url_for_log(final_url)
     if status_code in (401, 403):
         raise DastAuthError(
-            f"Session verification failed (HTTP {status_code}) on {check_url}: session cookie/token is expired or rejected."
+            f"Session verification failed (HTTP {status_code}) on {safe_check_url}: session cookie/token is expired or rejected."
         )
     if _is_login_redirect(check_url, final_url, login_url):
         raise DastAuthError(
-            f"Session verification failed: {check_url} redirected to login ({final_url}). Session is expired or invalid."
+            f"Session verification failed: {safe_check_url} redirected to login ({safe_final_url}). Session is expired or invalid."
         )
     if indicator and not found_indicator:
         raise DastAuthError(
-            f"Session verification failed: expected logged-in text {indicator!r} was not found on {check_url}."
+            f"Session verification failed: expected logged-in text {indicator!r} was not found on {safe_check_url}."
         )
 
 
@@ -1731,6 +1825,7 @@ def verify_session(
             "Session verification failed: no cookie, Authorization header, or browser storage is available to verify."
         )
     check_url = _select_session_check_url(target_url, auth, session)
+    safe_check_url = _sanitize_url_for_log(check_url)
     indicator = (auth.logged_in_indicator or "").strip() or None
     if not indicator:
         raise DastAuthError(
@@ -1757,20 +1852,21 @@ def verify_session(
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
             raise DastAuthError(
-                f"Session verification failed (HTTP {exc.code}) on {check_url}: session cookie or token is expired or invalid."
+                f"Session verification failed (HTTP {exc.code}) on {safe_check_url}: session cookie or token is expired or invalid."
             ) from None
-        raise DastAuthError(f"Session verification failed (HTTP {exc.code}) on {check_url}") from None
+        raise DastAuthError(f"Session verification failed (HTTP {exc.code}) on {safe_check_url}") from None
     except Exception as exc:
         safe_msg = session.scrub_auth_error(str(exc))[:200]
-        raise DastAuthError(f"Session verification could not reach {check_url}: {safe_msg}") from None
+        raise DastAuthError(f"Session verification could not reach {safe_check_url}: {safe_msg}") from None
 
+    safe_final_url = _sanitize_url_for_log(final_url)
     if status_code in (401, 403):
         raise DastAuthError(
-            f"Session verification failed (HTTP {status_code}) on {check_url}: session cookie or token is expired or invalid."
+            f"Session verification failed (HTTP {status_code}) on {safe_check_url}: session cookie or token is expired or invalid."
         )
     if _is_login_redirect(check_url, final_url, auth.login_url):
         raise DastAuthError(
-            f"Session verification failed: {check_url} redirected to login ({final_url}). Capture a fresh session and try again."
+            f"Session verification failed: {safe_check_url} redirected to login ({safe_final_url}). Capture a fresh session and try again."
         )
     if indicator and indicator.lower() not in body.lower():
         # SPA pages may render indicator only after JS runs; try browser once if proxy available
@@ -1780,7 +1876,7 @@ def verify_session(
             )
         else:
             raise DastAuthError(
-                f"Session verification failed: expected logged-in text {indicator!r} was not found on {check_url}."
+                f"Session verification failed: expected logged-in text {indicator!r} was not found on {safe_check_url}."
             )
 
     session.verified = True
@@ -1852,19 +1948,34 @@ def discover_authenticated_urls(
     try:
         from playwright.sync_api import sync_playwright
 
-        base_origin_key = _normalized_origin_tuple(target_url)
-        start_url = (session.verify_url or session.post_login_url or target_url).strip() or target_url
-        if _normalized_origin_tuple(start_url) != base_origin_key:
+        allowed_keys = _allowed_origin_keys(target_url, session.origin)
+        # Prefer post_login_url over verify_url so a JSON session_check_url (e.g. /api/me)
+        # doesn't shadow an HTML dashboard; fall back to target_url if start_url yields 0 links.
+        start_url = (session.post_login_url or session.verify_url or target_url).strip() or target_url
+        if _normalized_origin_tuple(start_url) not in allowed_keys:
             start_url = target_url
         timeout_ms = max(8_000, int(timeout_seconds) * 1000)
         raw_links: list[str] = []
+        base_for_join = start_url
+        _extract_links_js = """() => {
+            const urls = [];
+            document.querySelectorAll('a[href], form[action]').forEach(el => {
+                const attr = el.getAttribute('href') || el.getAttribute('action');
+                if (attr) urls.push(attr);
+            });
+            return urls;
+        }"""
         with sync_playwright() as p:
             browser = p.chromium.launch(**_launch_browser_kwargs(egress_proxy, p.chromium))
             try:
-                context = browser.new_context(
-                    ignore_https_errors=False,
-                    user_agent=_USER_AGENT,
-                )
+                ctx_kwargs: dict[str, Any] = {
+                    "ignore_https_errors": False,
+                    "user_agent": _USER_AGENT,
+                }
+                storage_state = _playwright_storage_state(session)
+                if storage_state is not None:
+                    ctx_kwargs["storage_state"] = storage_state
+                context = browser.new_context(**ctx_kwargs)
                 _install_same_origin_headers(context, session.origin, session.extra_headers)
                 pw_cookies = session.playwright_cookies()
                 if pw_cookies:
@@ -1879,24 +1990,26 @@ def discover_authenticated_urls(
                     page.wait_for_load_state("networkidle", timeout=6_000)
                 except Exception:
                     page.wait_for_timeout(800)
-                raw_links = page.evaluate(
-                    """() => {
-                        const urls = [];
-                        document.querySelectorAll('a[href], form[action]').forEach(el => {
-                            const attr = el.getAttribute('href') || el.getAttribute('action');
-                            if (attr) urls.push(attr);
-                        });
-                        return urls;
-                    }"""
-                ) or []
+                raw_links = page.evaluate(_extract_links_js) or []
+                base_for_join = page.url or start_url
+                # If start_url (e.g. a JSON session_check_url like /api/me) had no HTML links,
+                # retry once on target_url within the same authenticated context.
+                if not raw_links and start_url != target_url:
+                    page.goto(target_url, wait_until="domcontentloaded", timeout=timeout_ms)
+                    try:
+                        page.wait_for_load_state("networkidle", timeout=6_000)
+                    except Exception:
+                        page.wait_for_timeout(800)
+                    raw_links = page.evaluate(_extract_links_js) or []
+                    base_for_join = page.url or target_url
             finally:
                 browser.close()
         out: list[str] = []
         seen: set[str] = set()
         for href in raw_links:
-            full = urllib.parse.urljoin(target_url, str(href).strip())
+            full = urllib.parse.urljoin(base_for_join, str(href).strip())
             parsed = urllib.parse.urlparse(full)
-            if parsed.scheme not in ("http", "https") or _normalized_origin_tuple(full) != base_origin_key:
+            if parsed.scheme not in ("http", "https") or _normalized_origin_tuple(full) not in allowed_keys:
                 continue
             clean = parsed._replace(fragment="").geturl()
             if clean not in seen:

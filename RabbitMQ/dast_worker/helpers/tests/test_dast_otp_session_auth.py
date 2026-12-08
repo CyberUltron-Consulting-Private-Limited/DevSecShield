@@ -2354,6 +2354,12 @@ def test_select_session_check_url_prefers_post_login_for_spa_root():
     )
     assert _select_session_check_url("https://app.example.com/admin", base_auth, protected_sess) == "https://app.example.com/admin"
 
+    # Query-routed protected target is NEVER silently bypassed
+    assert _select_session_check_url("https://www.cholaone.com/?page=admin", base_auth, sess) == "https://www.cholaone.com/?page=admin"
+
+    # HTTP -> HTTPS upgrade during login still promotes post_login_url
+    assert _select_session_check_url("http://www.cholaone.com/", base_auth, sess) == "https://www.cholaone.com/#/dashboard"
+
     # Cross-origin or login-page post_login_url is rejected
     xorig = CapturedSession(
         origin="https://www.cholaone.com",
@@ -2370,23 +2376,154 @@ def test_select_session_check_url_prefers_post_login_for_spa_root():
     assert _select_session_check_url("https://www.cholaone.com/", base_auth, on_login) == "https://www.cholaone.com/"
 
 
-def test_origin_init_storage_js_guards_origin_and_empty_storage():
-    """Origin-scoped init script guards on exact origin and skips once storage is populated."""
-    from helpers.agent.session_auth import _origin_init_storage_js
+def test_storage_state_init_js_and_url_redaction():
+    """localStorage uses native storage_state; sessionStorage uses origin+route-guarded init script;
+    IPv6 & HTTP->HTTPS upgrades are handled cleanly; URLs/repr never leak query or fragment tokens."""
+    from helpers.agent.session_auth import (
+        _origin_init_storage_js,
+        _playwright_storage_state,
+        _sanitize_url_for_log,
+    )
 
     empty = CapturedSession(origin="https://www.cholaone.com")
+    assert _playwright_storage_state(empty) is None
     assert _origin_init_storage_js(empty) == ""
 
-    populated = CapturedSession(
+    # localStorage goes to native storage_state (never shipped to third-party iframe JS contexts)
+    ls_only = CapturedSession(
         origin="https://www.cholaone.com:443",
         local_storage={"flutter.LoggedIn": "true"},
+    )
+    state = _playwright_storage_state(ls_only)
+    assert state == {
+        "cookies": [],
+        "origins": [
+            {
+                "origin": "https://www.cholaone.com",
+                "localStorage": [{"name": "flutter.LoggedIn", "value": "true"}],
+            }
+        ],
+    }
+    assert _origin_init_storage_js(ls_only) == ""
+
+    # HTTP origin allows HTTPS upgrade; HTTPS never downgrades to HTTP
+    http_sess = CapturedSession(origin="http://app.example.com", local_storage={"k": "v"})
+    http_origins = [o["origin"] for o in _playwright_storage_state(http_sess)["origins"]]
+    assert http_origins == ["http://app.example.com", "https://app.example.com"]
+
+    # IPv6 literal hosts stay bracketed
+    v6_sess = CapturedSession(
+        origin="http://[::1]:8080",
+        local_storage={"k": "v"},
         session_storage={"sid": "abc"},
     )
-    js = _origin_init_storage_js(populated)
-    assert 'window.location.origin !== "https://www.cholaone.com"' in js
-    assert "window.localStorage.length > 0 || window.sessionStorage.length > 0" in js
-    assert "flutter.LoggedIn" in js
-    assert "sessionStorage.setItem" in js
+    assert _playwright_storage_state(v6_sess)["origins"][0]["origin"] == "http://[::1]:8080"
+    v6_js = _origin_init_storage_js(v6_sess)
+    assert '"http://[::1]:8080"' in v6_js
+    assert "sessionStorage.setItem" in v6_js
+    assert "localStorage.setItem" not in v6_js
+    assert "route.includes('/login')" in v6_js
+
+    # URL sanitization & repr hide query and fragment secrets
+    assert _sanitize_url_for_log("https://app.example.com/#/dashboard?token=SECRET123") == "https://app.example.com/#/dashboard"
+    assert _sanitize_url_for_log("https://app.example.com/#access_token=SECRET123") == "https://app.example.com/"
+    assert _sanitize_url_for_log("https://app.example.com/cb?code=SECRET123") == "https://app.example.com/cb"
+    s = CapturedSession(
+        origin="https://app.example.com",
+        verify_url="https://app.example.com/#/dashboard?token=SECRET_VERIFY",
+        post_login_url="https://app.example.com/#/dashboard?token=SECRET_POST",
+    )
+    assert "SECRET_VERIFY" not in repr(s)
+    assert "SECRET_POST" not in repr(s)
+
+
+def test_expired_storage_logout_clear_fails_fast_and_json_verify_still_discovers_links(monkeypatch):
+    """Playwright E2E:
+    1) Expired localStorage that triggers localStorage.clear() + redirect to /login fails fast
+       with DastAuthError (never re-injected into a redirect loop).
+    2) When verify_url is a JSON API endpoint (/api/me), discover_authenticated_urls falls back
+       to target_url and discovers HTML links.
+    """
+    pytest.importorskip("playwright.sync_api")
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from helpers.agent.session_auth import _verify_session_browser, discover_authenticated_urls
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/api/me":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"user":"alice","status":"ok"}')
+                return
+            if self.path == "/login":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                # If localStorage were mistakenly re-injected on /login, this would bounce back to /dashboard!
+                self.wfile.write(b"""<!doctype html><html><body><script>
+                  if (localStorage.getItem('tok')) { window.location.href = '/dashboard'; }
+                </script><h1>Sign In</h1></body></html>""")
+                return
+            if self.path == "/dashboard":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                # App detects expired token, clears storage, redirects to /login
+                self.wfile.write(b"""<!doctype html><html><body><script>
+                  if (localStorage.getItem('tok') === 'expired') {
+                    localStorage.clear();
+                    window.location.href = '/login';
+                  }
+                </script><h1>Dashboard</h1></body></html>""")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b'<!doctype html><html><body><a href="/reports">Reports</a></body></html>')
+
+        def log_message(self, *args):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    egress = ScanEgress([f"http://127.0.0.1:{port}/"])
+    proxy = EgressProxy(egress)
+    try:
+        expired_sess = CapturedSession(
+            origin=f"http://127.0.0.1:{port}",
+            local_storage={"tok": "expired"},
+        )
+        with pytest.raises(DastAuthError, match="redirected to login"):
+            _verify_session_browser(
+                expired_sess,
+                f"http://127.0.0.1:{port}/dashboard",
+                f"http://127.0.0.1:{port}/login",
+                "Welcome",
+                egress_proxy=proxy.url,
+                timeout_seconds=10,
+            )
+
+        json_sess = CapturedSession(
+            origin=f"http://127.0.0.1:{port}",
+            cookie_header="sid=ok",
+            verify_url=f"http://127.0.0.1:{port}/api/me",
+        )
+        urls = discover_authenticated_urls(
+            f"http://127.0.0.1:{port}/",
+            json_sess,
+            egress_proxy=proxy.url,
+            timeout_seconds=10,
+        )
+        assert f"http://127.0.0.1:{port}/reports" in urls
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_establish_session_verifies_spa_whose_root_always_redirects_to_login(monkeypatch):
@@ -2395,7 +2532,7 @@ def test_establish_session_verifies_spa_whose_root_always_redirects_to_login(mon
     and discover_authenticated_urls seeds from the verified authenticated route.
     """
     pytest.importorskip("playwright.sync_api")
-    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import threading
     from helpers.agent.session_auth import discover_authenticated_urls, establish_session
 
@@ -2455,7 +2592,7 @@ render();
         def log_message(self, *args):
             pass
 
-    srv = HTTPServer(("127.0.0.1", 0), _Handler)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     port = srv.server_address[1]
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
