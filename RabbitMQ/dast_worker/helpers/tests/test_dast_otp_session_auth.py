@@ -2060,5 +2060,261 @@ def test_otp_login_missing_verify_without_auto_submit_fails_closed(monkeypatch: 
         srv.server_close()
 
 
+def test_otp_diag_summary_scrubs_secrets() -> None:
+    """Diagnostic summary must never leak submitted OTP codes or bearer tokens."""
+    from helpers.agent.session_auth import _otp_diag_summary
+
+    class _FakePage:
+        url = "https://www.cholaone.com/#/otp?otp=898596"
+
+        def locator(self, _sel: str) -> object:
+            class _L:
+                first = None
+
+                def count(self) -> int:
+                    return 0
+
+            loc = _L()
+            loc.first = loc
+            return loc
+
+        def evaluate(self, _js: str) -> list[str]:
+            return ["Invalid OTP 898596", "Bearer super-secret-jwt", "OK"]
+
+    summary = _otp_diag_summary(
+        _FakePage(),
+        otp_xpath="//input[@id='otp']",
+        submit_xpath="//button[@id='verify']",
+        secrets=["898596", "Bearer super-secret-jwt"],
+    )
+    assert "898596" not in summary
+    assert "super-secret-jwt" not in summary
+    assert "OK" in summary
+
+
+def test_otp_login_async_auto_submit_with_loading_modal_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Playwright: CholaOne-style async auto-submit detaches Verify for 1.5s while verifying."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+    import time as _time
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def do_GET(self) -> None:
+            html = """<!doctype html><html><body>
+            <div id="app">
+              <input id="mobile" aria-label="Mobile" />
+              <button id="send" onclick="showOtp()">Get OTP</button>
+              <div id="otp-wrap" style="display:none">
+                <input id="otp" aria-label="Enter OTP" />
+                <button id="verify" role="button">Verify</button>
+              </div>
+            </div>
+            <script>
+              function showOtp() {
+                window.location.hash = '#/otp';
+                document.getElementById('otp-wrap').style.display = 'block';
+                document.getElementById('otp').addEventListener('input', function(e) {
+                  if (e.target.value === '654321') {
+                    // Immediately unmount Verify and show "Verifying OTP..." modal (CholaOne behavior)
+                    const v = document.getElementById('verify');
+                    if (v) v.remove();
+                    const modal = document.createElement('div');
+                    modal.setAttribute('role', 'dialog');
+                    modal.textContent = 'Verifying OTP...';
+                    document.body.appendChild(modal);
+                    // Complete async /auth/login -> /userCheck -> /dashboard after 1.5s
+                    setTimeout(function() {
+                      modal.remove();
+                      document.cookie = 'chola_sid=async_ok_777; path=/';
+                      window.localStorage.setItem('flutter.LoggedIn', 'true');
+                      window.location.hash = '#/dashboard';
+                      document.getElementById('app').innerHTML = '<h1>Welcome Customer</h1>';
+                    }, 1500);
+                  }
+                });
+              }
+            </script></body></html>"""
+            body = html.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = HTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    egress = ScanEgress([f"http://127.0.0.1:{port}/"])
+    proxy = EgressProxy(egress)
+    try:
+        auth = AuthRequirements(
+            auth_type="otp_form",
+            login_url=f"http://127.0.0.1:{port}/#/login",
+            username="7011554991",
+            xpath_of_username_field="//input[@id='mobile']",
+            xpath_of_send_otp_button="//button[@id='send']",
+            xpath_of_otp_field="//input[@id='otp']",
+            xpath_of_submit_button="//*[@role='button' and contains(., 'Verify')]",
+            otp_source="static",
+            otp_code="654321",
+            logged_in_indicator="Welcome Customer",
+        )
+        t0 = _time.monotonic()
+        session = login_with_otp_form(
+            f"http://127.0.0.1:{port}/",
+            auth,
+            egress_proxy=proxy.url,
+            timeout_seconds=15,
+        )
+        elapsed = _time.monotonic() - t0
+        assert "chola_sid=async_ok_777" in session.cookie_header
+        assert session.local_storage.get("flutter.LoggedIn") == "true"
+        # Must NOT burn 20s waiting on the detached Verify button!
+        assert elapsed < 10.0, f"Async auto-submit took too long: {elapsed:.1f}s"
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_otp_login_async_auto_submit_rejected_retries_attempt_2(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Playwright: interactive Attempt 1 rejected on auto-submit with error modal retries Attempt 2 cleanly."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def do_GET(self) -> None:
+            html = """<!doctype html><html><body>
+            <div id="app">
+              <input id="mobile" aria-label="Mobile" />
+              <button id="send" onclick="showOtp()">Get OTP</button>
+              <div id="otp-wrap" style="display:none">
+                <input id="otp" aria-label="Enter OTP" />
+                <button id="verify" role="button">Verify</button>
+              </div>
+            </div>
+            <script>
+              function showOtp() {
+                window.location.hash = '#/otp';
+                document.getElementById('otp-wrap').style.display = 'block';
+                document.getElementById('otp').addEventListener('input', function(e) {
+                  const val = e.target.value;
+                  if (val.length !== 6) return;
+                  const v = document.getElementById('verify');
+                  if (v) v.style.display = 'none';
+                  if (val === '111111') {
+                    // Reject Attempt 1 and show error modal while Verify stays hidden
+                    const modal = document.createElement('div');
+                    modal.id = 'err-modal';
+                    modal.setAttribute('role', 'dialog');
+                    modal.innerHTML = '<span>Invalid OTP</span><button id="err-ok" role="button">OK</button>';
+                    document.body.appendChild(modal);
+                    document.getElementById('err-ok').addEventListener('click', function() {
+                      modal.remove();
+                      document.getElementById('otp').value = '';
+                      if (v) v.style.display = 'inline-block';
+                    });
+                  } else if (val === '222222') {
+                    setTimeout(function() {
+                      document.cookie = 'chola_sid=retry_ok_888; path=/';
+                      window.localStorage.setItem('flutter.LoggedIn', 'true');
+                      window.location.hash = '#/dashboard';
+                      document.getElementById('app').innerHTML = '<h1>Welcome Customer</h1>';
+                    }, 600);
+                  }
+                });
+              }
+            </script></body></html>"""
+            body = html.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class _FakeOtpStore:
+        def __init__(self) -> None:
+            self.attempts: list[int] = []
+            self.results: list[tuple[str, str, str]] = []
+            self._codes = ["111111", "222222"]
+
+        def has_existing_challenge(self, scan_id: object, task_id: object) -> bool:
+            return False
+
+        def create_challenge(self, **kwargs: object) -> dict[str, object]:
+            att = int(kwargs.get("attempt", 1))
+            self.attempts.append(att)
+            return {
+                "challenge_id": f"chg-{att}",
+                "status": "pending",
+                "attempt": att,
+                "max_attempts": int(kwargs.get("max_attempts", 2)),
+                "prompt_hint": str(kwargs.get("prompt_hint", "")),
+            }
+
+        def wait_for_otp(self, challenge_id: str, **kwargs: object) -> str:
+            idx = 0 if challenge_id == "chg-1" else 1
+            return self._codes[idx]
+
+        def mark_result(self, challenge_id: str, status: str, reason: str = "") -> None:
+            self.results.append((challenge_id, status, reason))
+
+    srv = HTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    egress = ScanEgress([f"http://127.0.0.1:{port}/"])
+    proxy = EgressProxy(egress)
+    store = _FakeOtpStore()
+    try:
+        auth = AuthRequirements(
+            auth_type="otp_form",
+            login_url=f"http://127.0.0.1:{port}/#/login",
+            username="7011554991",
+            xpath_of_username_field="//input[@id='mobile']",
+            xpath_of_send_otp_button="//button[@id='send']",
+            xpath_of_otp_field="//input[@id='otp']",
+            xpath_of_submit_button="//*[@role='button' and contains(., 'Verify')]",
+            otp_source="interactive",
+            logged_in_indicator="Welcome Customer",
+        )
+        session = login_with_otp_form(
+            f"http://127.0.0.1:{port}/",
+            auth,
+            egress_proxy=proxy.url,
+            timeout_seconds=5,
+            otp_store=store,
+            scan_id=999,
+            team_id=2,
+            task_id="task-retry-test",
+            interactive_timeout_seconds=15,
+        )
+        assert store.attempts == [1, 2]
+        assert ("chg-1", "failed", "OTP not accepted") in store.results
+        assert "chola_sid=retry_ok_888" in session.cookie_header
+        assert session.local_storage.get("flutter.LoggedIn") == "true"
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
 
 
