@@ -1812,4 +1812,253 @@ def test_page_has_logged_in_indicator_skips_missing_flutter_selectors_fast() -> 
     assert inner_text_calls == [("body", 500), ("html", 500)]
 
 
+def test_click_locator_resilient_bounds_timeouts_and_skips_detached() -> None:
+    """Detached controls exit immediately; attached controls pass bounded timeouts to bounding_box & evaluate."""
+
+    class _DetachedLoc:
+        def count(self) -> int:
+            return 0
+
+        def bounding_box(self, timeout: int | None = None) -> dict[str, float]:
+            raise AssertionError("must not wait on detached locator")
+
+    assert _click_locator_resilient(_DetachedLoc(), budget_ms=10_000) is False
+
+    seen_timeouts: dict[str, int | None] = {}
+
+    class _BoundedLoc:
+        def count(self) -> int:
+            return 1
+
+        def bounding_box(self, timeout: int | None = None) -> dict[str, float]:
+            seen_timeouts["bounding_box"] = timeout
+            return {"x": -1.0, "y": -1.0, "width": 1.0, "height": 1.0}
+
+        def click(self, *args: object, **kwargs: object) -> None:
+            raise TimeoutError("click failed")
+
+        def evaluate(self, _script: str, timeout: int | None = None) -> None:
+            seen_timeouts["evaluate"] = timeout
+
+    assert _click_locator_resilient(_BoundedLoc(), budget_ms=10_000) is True
+    assert seen_timeouts == {"bounding_box": 2_000, "evaluate": 2_000}
+
+
+def test_otp_auto_submitted_detects_navigation_indicator_and_rejects_still_on_login() -> None:
+    from helpers.agent.session_auth import _otp_auto_submitted
+
+    class _FakeLoc:
+        def __init__(self, n: int) -> None:
+            self._n = n
+
+        @property
+        def first(self):
+            return self
+
+        def count(self) -> int:
+            return self._n
+
+    class _FakePage:
+        def __init__(self, url: str, html: str, counts: dict[str, int]) -> None:
+            self.url = url
+            self._html = html
+            self._counts = counts
+
+        def content(self) -> str:
+            return self._html
+
+        def locator(self, sel: str) -> _FakeLoc:
+            return _FakeLoc(self._counts.get(sel, 0))
+
+        def inner_text(self, _sel: str, timeout: int | None = None) -> str:
+            return self._html
+
+        def get_by_text(self, _t: str, exact: bool = False) -> _FakeLoc:
+            return _FakeLoc(0)
+
+        def evaluate(self, _js: str) -> object:
+            return {}
+
+    class _FakeCtx:
+        def __init__(self, cookies: list[dict[str, str]]) -> None:
+            self._cookies = cookies
+
+        def cookies(self, _origins: list[str]) -> list[dict[str, str]]:
+            return self._cookies
+
+    # Case 1: navigated off #/login to #/home after 6th digit (CholaOne auto-submit)
+    p_nav = _FakePage("https://app.example.com/#/home", "<html>Dashboard</html>", {})
+    assert _otp_auto_submitted(
+        p_nav,
+        _FakeCtx([]),
+        origin="https://app.example.com",
+        target_url="https://app.example.com/",
+        login_url="https://app.example.com/#/login",
+        pre_otp_url="https://app.example.com/#/login",
+        indicator="Welcome",
+        pre_cookies="",
+        pre_ls={},
+        pre_headers={},
+        observed_auth_headers={},
+        otp_xpath="//input[@id='otp']",
+        submit_xpath="//button[@id='verify']",
+    ) is True
+
+    # Case 2: still on #/login with no state change and no indicator -> NOT auto-submitted
+    p_stay = _FakePage("https://app.example.com/#/login", "<html>Enter OTP</html>", {"xpath=//input[@id='otp']": 1})
+    assert _otp_auto_submitted(
+        p_stay,
+        _FakeCtx([]),
+        origin="https://app.example.com",
+        target_url="https://app.example.com/",
+        login_url="https://app.example.com/#/login",
+        pre_otp_url="https://app.example.com/#/login",
+        indicator="Welcome",
+        pre_cookies="",
+        pre_ls={},
+        pre_headers={},
+        observed_auth_headers={},
+        otp_xpath="//input[@id='otp']",
+        submit_xpath="//button[@id='verify']",
+    ) is False
+
+
+def test_otp_login_auto_submit_detaches_verify_button_and_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Playwright: typing the 6th OTP digit auto-submits and detaches Verify (CholaOne flow)."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def do_GET(self) -> None:
+            html = """<!doctype html><html><body>
+            <div id="app">
+              <input id="mobile" aria-label="Mobile" />
+              <button id="send" onclick="showOtp()">Get OTP</button>
+              <div id="otp-wrap" style="display:none">
+                <input id="otp" aria-label="Enter OTP" />
+                <button id="verify" role="button">Verify</button>
+              </div>
+            </div>
+            <script>
+              function showOtp() {
+                document.getElementById('otp-wrap').style.display = 'block';
+                document.getElementById('otp').addEventListener('input', function(e) {
+                  if (e.target.value === '202089') {
+                    // Auto-submit on 6th digit: remove Verify immediately and switch to dashboard!
+                    document.cookie = 'chola_sid=auto_ok_999; path=/';
+                    window.localStorage.setItem('flutter.token', 'tok_auto_999');
+                    window.location.hash = '#/home';
+                    document.getElementById('app').innerHTML = '<h1>Welcome Customer</h1>';
+                  }
+                });
+              }
+            </script></body></html>"""
+            body = html.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = HTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    egress = ScanEgress([f"http://127.0.0.1:{port}/"])
+    proxy = EgressProxy(egress)
+    try:
+        auth = AuthRequirements(
+            auth_type="otp_form",
+            login_url=f"http://127.0.0.1:{port}/#/login",
+            username="7011554991",
+            xpath_of_username_field="//input[@id='mobile']",
+            xpath_of_send_otp_button="//button[@id='send']",
+            xpath_of_otp_field="//input[@id='otp']",
+            xpath_of_submit_button="//*[@role='button' and contains(., 'Verify')]",
+            otp_source="static",
+            otp_code="202089",
+            logged_in_indicator="Welcome Customer",
+        )
+        session = login_with_otp_form(
+            f"http://127.0.0.1:{port}/",
+            auth,
+            egress_proxy=proxy.url,
+            timeout_seconds=15,
+        )
+        assert "chola_sid=auto_ok_999" in session.cookie_header
+        assert session.local_storage.get("flutter.token") == "tok_auto_999"
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_otp_login_missing_verify_without_auto_submit_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Negative control: if Verify is missing and form did NOT auto-submit, raise DastAuthError."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    if not _chromium_available(playwright, monkeypatch):
+        pytest.skip("Playwright Chromium browser binary unavailable in this environment")
+
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def do_GET(self) -> None:
+            html = """<!doctype html><html><body>
+              <input id="mobile" />
+              <button id="send" onclick="document.getElementById('otp').style.display='block'">Get OTP</button>
+              <input id="otp" style="display:none" />
+            </body></html>"""
+            body = html.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = HTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    egress = ScanEgress([f"http://127.0.0.1:{port}/"])
+    proxy = EgressProxy(egress)
+    try:
+        auth = AuthRequirements(
+            auth_type="otp_form",
+            login_url=f"http://127.0.0.1:{port}/login",
+            username="7011554991",
+            xpath_of_username_field="//input[@id='mobile']",
+            xpath_of_send_otp_button="//button[@id='send']",
+            xpath_of_otp_field="//input[@id='otp']",
+            xpath_of_submit_button="//*[@role='button' and contains(., 'Verify')]",
+            otp_source="static",
+            otp_code="202089",
+            logged_in_indicator="Welcome Customer",
+        )
+        with pytest.raises(DastAuthError):
+            login_with_otp_form(
+                f"http://127.0.0.1:{port}/",
+                auth,
+                egress_proxy=proxy.url,
+                timeout_seconds=10,
+            )
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+
 
