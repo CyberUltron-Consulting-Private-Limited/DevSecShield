@@ -181,3 +181,76 @@ def test_the_estimate_checks_the_upload():
     src = (WORKER / "helpers/tools/ai_bom_agent/main.py").read_text()
     body = src[src.index("def estimate_credits_required"):]
     assert "check_upload(str(self.ai_bom_json_file))" in body.split("credits_from_llm_enrichment = 0.01")[0]
+
+
+# --------------------------------------------------------------------------- review 6235087631 of #556
+def test_two_uploads_of_one_flat_zip_name_the_model_alike(tmp_path):
+    """m1: a nameless root card in a flat upload is named after the upload's file, never the extraction folder."""
+    from aibom.integrations.devsecshield import scan_to_devsecshield
+
+    repo = tmp_path / "src-repo"
+    repo.mkdir()
+    (repo / "README.md").write_text("---\nlicense: apache-2.0\npipeline_tag: fill-mask\n---\nNo heading first.\n")
+    (repo / "model.safetensors").write_bytes(b"\7" * 128)
+    archive = _zip(repo, tmp_path / "qa4-q3-repo-flat.zip", "")
+    names = set()
+    for i in range(2):
+        dest = _extract(archive, tmp_path / f"repo_x{i}")
+        name = ARCHIVE.hoist_single_root(dest) or ARCHIVE.upload_stem("qa4-q3-repo-flat.zip")
+        run = scan_to_devsecshield(str(dest), level=4, name=name)
+        names.add(tuple((r["component_name"], r["bom_ref"]) for r in run["results"] if r["component_kind"] == "model"))
+    assert names == {(("qa4-q3-repo-flat", "model-qa4-q3-repo-flat"),)}
+    assert ARCHIVE.upload_stem("C:\\Users\\me\\repo.tar.gz") == "repo"
+    assert ARCHIVE.upload_stem(None) is None
+
+
+def test_a_lone_source_folder_is_kept_and_litter_never_collides(tmp_path):
+    """n2: a zip of ``src/`` alone keeps ``src/`` in its locations; the folder's own ``.DS_Store`` / ``__MACOSX`` move
+    up whole once the top-level litter is gone."""
+    src_only = tmp_path / "srconly"
+    (src_only / "src").mkdir(parents=True)
+    (src_only / "src" / "app.py").write_text("x = 1\n")
+    assert ARCHIVE.hoist_single_root(src_only) is None
+    repo_src = tmp_path / "reposrc"
+    (repo_src / "src").mkdir(parents=True)
+    (repo_src / "src" / "README.md").write_text("# a repository named src\n")
+    assert ARCHIVE.hoist_single_root(repo_src) == "src"
+    mac = tmp_path / "mac2"
+    (mac / "repo" / "__MACOSX").mkdir(parents=True)
+    (mac / "repo" / "__MACOSX" / "inner").write_text("inner")
+    (mac / "repo" / ".DS_Store").write_text("inner-ds")
+    (mac / "__MACOSX").mkdir()
+    (mac / "__MACOSX" / "outer").write_text("outer")
+    (mac / ".DS_Store").write_text("outer-ds")
+    assert ARCHIVE.hoist_single_root(mac) == "repo"
+    assert (mac / ".DS_Store").read_text() == "inner-ds"
+    assert sorted(p.name for p in (mac / "__MACOSX").iterdir()) == ["inner"]
+
+
+def test_a_failed_hoist_leaves_no_extracted_upload(tmp_path, monkeypatch):
+    """n2: if moving the folder up fails, the agent deletes the extracted upload before it raises."""
+    pytest.importorskip("langchain_core")
+    from helpers.tools.ai_bom_agent import main as aibom_main
+
+    extracted = tmp_path / "x"
+    (extracted / "repo").mkdir(parents=True)
+    (extracted / "repo" / "README.md").write_text("x")
+    monkeypatch.setattr(aibom_main, "get_directory_from_zip_context", lambda _zip: str(extracted))
+
+    def boom(_d):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(aibom_main, "hoist_single_root", boom)
+    with pytest.raises(ValueError, match="disk full"):
+        aibom_main.AIBOMAgent(zip_context=object())
+    assert not extracted.exists()
+
+
+def test_the_zip_context_carries_the_upload_name():
+    pytest.importorskip("git")
+    pytest.importorskip("langchain_core")
+    from helpers.context.scan_context import validate_dict_with_zip_context
+
+    ctx = validate_dict_with_zip_context({"bucket_name": "b", "object_name": "o", "upload_name": "r.zip"})
+    assert ctx.upload_name == "r.zip"
+    assert validate_dict_with_zip_context({"bucket_name": "b", "object_name": "o"}).upload_name is None

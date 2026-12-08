@@ -15,7 +15,7 @@ from helpers.tools.ai_bom_agent.summary_manager import AIBOMSummaryManager, Fina
 from helpers.tools.ai_bom_agent.parser import parse_detections_to_strings, generate_cyclonedx_aibom, ai_bom_json_to_string
 from helpers.tools.ai_bom_agent.ai_rules import MODEL_FILE_EXTENSIONS, LANGUAGE_EXTENSIONS
 from helpers.context.progress_writer import StateUpdateWriter
-from helpers.context.archive_root import hoist_single_root, repo_name_of
+from helpers.context.archive_root import hoist_single_root, repo_name_of, upload_stem
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 
 console = Console()
@@ -42,8 +42,14 @@ class AIBOMAgent(BaseAgent):
             elif zip_context:
                 directory = get_directory_from_zip_context(zip_context)
                 # a GitHub "Download ZIP" wraps the repository in one folder: scan from the repository's root
-                # (QA staging round 4, q3 N1), so the flat and the wrapped upload of one repository scan the same
-                self.repo_name = hoist_single_root(directory)
+                # (QA staging round 4, q3 N1), so the flat and the wrapped upload of one repository scan the same;
+                # a flat upload is named after its file, never the random extraction directory (review m1)
+                try:
+                    self.repo_name = hoist_single_root(directory) or upload_stem(
+                        getattr(zip_context, "upload_name", None))
+                except Exception:
+                    shutil.rmtree(directory, ignore_errors=True)  # never leave the extracted upload behind
+                    raise
             elif aibom_file_context:
                 file = get_file_from_file_context(aibom_file_context)
 
