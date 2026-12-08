@@ -427,12 +427,18 @@ async def get_scan(
 
         # Authoritative live OTP challenge status overlay from MongoDB (never returns otp_value):
         # always query the latest challenge for (scan_id, team_id) so Attempt 2 is never masked by cached Attempt 1.
-        if type == "dast" and str(SCAN_STATUS or "").lower() == "started":
+        scan_status_lower = str(SCAN_STATUS or "").lower()
+        if type == "dast" and scan_status_lower in ("pending", "started", "failure"):
             from backend.utilities.dast.otp_challenge import get_live_otp_challenge
 
             live_challenge = get_live_otp_challenge(mongo_db, scan_id=scan_id, team_id=team_id)
             if live_challenge is not None:
-                if live_challenge.get("status") in ("waiting", "submitted", "consumed"):
+                allowed_statuses = (
+                    ("waiting", "submitted", "consumed", "expired", "failed")
+                    if scan_status_lower in ("pending", "started")
+                    else ("expired", "failed")
+                )
+                if live_challenge.get("status") in allowed_statuses:
                     base_info = dict(SCAN_INFO) if isinstance(SCAN_INFO, dict) else {}
                     base_info["otp_challenge"] = live_challenge
                     SCAN_INFO = base_info
@@ -440,6 +446,15 @@ async def get_scan(
                     base_info = dict(SCAN_INFO)
                     base_info.pop("otp_challenge", None)
                     SCAN_INFO = base_info
+        elif (
+            type == "dast"
+            and scan_status_lower in ("success", "cancelled")
+            and isinstance(SCAN_INFO, dict)
+            and "otp_challenge" in SCAN_INFO
+        ):
+            base_info = dict(SCAN_INFO)
+            base_info.pop("otp_challenge", None)
+            SCAN_INFO = base_info
 
         # STEP [ 3 ] : =================== Fetching messages if scan is completed ======================
         MESSAGES = get_messages_from_scan(
@@ -1576,7 +1591,11 @@ async def submit_dast_scan_otp(
     body: SubmitDastOtpRequest,
     Authorization: Annotated[str | None, Header()] = None,
 ):
-    from backend.utilities.dast.otp_challenge import clean_otp_submission, submit_otp_challenge
+    from backend.utilities.dast.otp_challenge import (
+        clean_otp_submission,
+        get_live_otp_challenge,
+        submit_otp_challenge,
+    )
 
     engine = get_db()
     mongo_db = get_mongo_client_db()
@@ -1605,7 +1624,19 @@ async def submit_dast_scan_otp(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Only the scan owner or a team admin can submit an OTP for this scan",
                 ) from None
-        if str(scan.scan_status or "").lower() != "started":
+        scan_status_lower = str(scan.scan_status or "").lower()
+        if scan_status_lower not in ("started", "pending"):
+            return JSONResponse(
+                status_code=status.HTTP_409_CONFLICT,
+                content={
+                    "detail": "This scan is not currently waiting for an OTP.",
+                    "code": "otp_not_waiting",
+                },
+            )
+
+    if scan_status_lower == "pending":
+        live_challenge = get_live_otp_challenge(mongo_db, scan_id=scan_id, team_id=team_id)
+        if live_challenge is None:
             return JSONResponse(
                 status_code=status.HTTP_409_CONFLICT,
                 content={

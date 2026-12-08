@@ -21,17 +21,139 @@ PATTERNS = [
     (re.compile(r'(input_value=).*?(, input_type=)', re.S), r'\1[REDACTED]\2'),
     (re.compile(r'(password.*?[:=]\s*["\']?)([^\s"\']+)', re.I), r'\1[REDACTED]'),
     (re.compile(r'eyJ[a-zA-Z0-9_-]*\.eyJ[a-zA-Z0-9_-]*\.[a-zA-Z0-9_-]*'), '[JWT_REDACTED]'),
-    (re.compile(r'(secret.*?[:=]\s*["\']?)([^\s"\']{8,})', re.I), r'\1[REDACTED]'),
-    (re.compile(r'(\b(?:otp_code|otp_value|otp|mpin|totp_secret)\s*[:=]\s*["\']?)([^\s"\',}]+)', re.I), r'\1[REDACTED]'),
-    (re.compile(r'(\b(?:session_cookie|auth_header_value)\s*[:=]\s*["\']?)([^\r\n"\']+)', re.I), r'\1[REDACTED]'),
-    (re.compile(r'(\b(?:Cookie|Authorization)\s*:\s*)([^\r\n"\'\\}]+)', re.I), r'\1[REDACTED]'),
-    (re.compile(r'(\b(?:local_storage_json|session_storage_json)\s*[:=]\s*["\']?)(\{[^}]*\})', re.I), r'\1[REDACTED]'),
+    # Spaced Base32 / otpauth TOTP secrets (quoted or unquoted up to delimiter "', }, newline) must run before generic secret.
+    (re.compile(r'(\b(?:totp_secret)(?:\\?["\'])?\s*[:=]\s*(?:\\?["\'])?)([^\r\n"\',}\\]+)', re.IGNORECASE), r'\1[REDACTED]'),
+    (re.compile(r'(secret.*?[:=]\s*["\']?)([^\s"\',}]{8,})', re.IGNORECASE), r'\1[REDACTED]'),
+    (re.compile(r'(\b(?:otp_code|otp_value|otp|mpin)["\']?\s*[:=]\s*["\']?)([^\s"\',}]+)', re.IGNORECASE), r'\1[REDACTED]'),
+    (re.compile(r'(\b(?:session_cookie|auth_header_value)["\']?\s*[:=]\s*["\']?)([^\r\n"\']+)', re.IGNORECASE), r'\1[REDACTED]'),
+    (re.compile(r'(\b(?:Cookie|Authorization)\s*:\s*)([^\r\n"\'\\}]+)', re.IGNORECASE), r'\1[REDACTED]'),
 ]
+
+_STORAGE_JSON_KEY_RE = re.compile(
+    r'(\b(?:local_storage_json|session_storage_json)(?:\\?["\'])?\s*[:=]\s*)',
+    re.IGNORECASE,
+)
 
 UNREDACTABLE = "[log message withheld: it could not be redacted]"
 
 
+def _scan_balanced_braces(text: str, start: int) -> int:
+    """Return index just past the matching '}' for text[start] == '{', or end of line if truncated."""
+    depth = 0
+    in_str: str | None = None
+    escaped = False
+    n = len(text)
+    i = start
+    while i < n:
+        ch = text[i]
+        if in_str is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_str:
+                in_str = None
+        else:
+            if ch in ('"', "'"):
+                in_str = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+        i += 1
+    eol = n
+    for sep in ("\r", "\n"):
+        idx = text.find(sep, start)
+        if idx != -1 and idx < eol:
+            eol = idx
+    return eol
+
+
+def _scan_quoted_value(text: str, start: int) -> tuple[int, int]:
+    """For text[start] in ('"', "'"), return (content_end, next_pos) respecting backslash escapes."""
+    quote = text[start]
+    n = len(text)
+    i = start + 1
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            return i, i + 1
+        if ch in ("\r", "\n"):
+            return i, i
+        i += 1
+    return n, n
+
+
+def _redact_storage_json(text: str) -> str:
+    """Redact local_storage_json / session_storage_json values including nested or escaped braces."""
+    if "storage_json" not in text.lower():
+        return text
+    out: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        m = _STORAGE_JSON_KEY_RE.search(text, pos)
+        if m is None:
+            out.append(text[pos:])
+            break
+        val_start = m.end()
+        out.append(text[pos:val_start])
+        if val_start >= n:
+            pos = n
+            break
+        ch = text[val_start]
+        if ch == "{":
+            end = _scan_balanced_braces(text, val_start)
+            out.append("[REDACTED]")
+            pos = end
+        elif ch in ('"', "'"):
+            content_end, next_pos = _scan_quoted_value(text, val_start)
+            if content_end > val_start + 1:
+                out.append(ch)
+                out.append("[REDACTED]")
+                if next_pos > content_end:
+                    out.append(ch)
+            else:
+                out.append(text[val_start:next_pos])
+            pos = next_pos
+        elif text[val_start : val_start + 2] in ('\\"', "\\'"):
+            esc_quote = text[val_start : val_start + 2]
+            i = val_start + 2
+            found = -1
+            while i < n:
+                if text[i] in ("\r", "\n"):
+                    break
+                if text[i : i + 2] == esc_quote:
+                    bs = 0
+                    j = i - 1
+                    while j >= val_start + 2 and text[j] == "\\":
+                        bs += 1
+                        j -= 1
+                    if bs % 2 == 0:
+                        found = i
+                        break
+                i += 1
+            if found != -1:
+                out.append(esc_quote)
+                out.append("[REDACTED]")
+                out.append(esc_quote)
+                pos = found + 2
+            else:
+                out.append(esc_quote)
+                out.append("[REDACTED]")
+                pos = i
+        else:
+            pos = val_start
+    return "".join(out)
+
+
 def redact(text: str) -> str:
+    text = _redact_storage_json(text)
     for pattern, replacement in PATTERNS:
         text = pattern.sub(replacement, text)
     return text

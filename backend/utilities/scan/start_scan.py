@@ -12,6 +12,7 @@ from backend.new_models import Scan , scan_types
 from backend.utilities.db.schemas import StartScanPayload
 from backend.utilities.scan.format_input import format_input_for_scan
 from backend.utilities.db.metadata import get_scan_metadata_for_type
+from backend.utilities.log_redaction import redact
 console = Console()
 
 # The worker task and queue of each scan type's run. Every task here must honour the withdrawal mark the backend
@@ -127,8 +128,8 @@ async def start_scan_and_update_db(
     
     
     except HTTPException as e:
-        console.print(f"HTTPException in start_scan_and_update_db: {e}",style="bold red")
+        console.print(f"HTTPException in start_scan_and_update_db: {redact(str(e))}", style="bold red", markup=False)
         raise e
     except Exception as e:
-        console.print(f"Error in start_scan_and_update_db: {e}",style="bold red")
+        console.print(f"Error in start_scan_and_update_db: {redact(str(e))}", style="bold red", markup=False)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error in starting scan , please try again later")

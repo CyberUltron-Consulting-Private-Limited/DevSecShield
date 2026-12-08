@@ -15,6 +15,7 @@ from backend.new_models import Scan
 import backend.utilities.celery.task_reprs  # noqa: F401  (redacts every sent task's argsrepr / kwargsrepr, #44)
 from backend.utilities.celery.create_findings import create_findings_in_mongo_db
 from backend.get_db import get_mongo_client_db
+from backend.utilities.log_redaction import redact
 from backend.utilities.scan import claim_token
 from backend.utilities.team import credit_ledger
 console = Console()
@@ -61,7 +62,7 @@ def get_celery_app():
     
 
     except Exception as e:
-        console.print(f"Error in getting celery app: {e}" ,style="dim red")
+        console.print(f"Error in getting celery app: {redact(str(e))}", style="dim red", markup=False)
         if isinstance(e,HTTPException):
             raise e
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error in getting celery app, please try again later")
@@ -172,8 +173,6 @@ def get_status_and_update_db(
                 # Capture a SANITIZED, concise error summary so the cause is not lost.
                 # Prefer the task's exception (async_result.result); fall back to the traceback.
                 # We deliberately avoid persisting the full traceback (file paths / internals).
-                from backend.utilities.log_redaction import redact as _redact_error
-
                 raw_error = None
                 from_traceback = False
                 try:
@@ -194,7 +193,7 @@ def get_status_and_update_db(
                     first_line = non_empty_lines[-1] if from_traceback else non_empty_lines[0]
                 else:
                     first_line = error_message.strip() or "Scan failed"
-                first_line = _redact_error(first_line)
+                first_line = redact(first_line)
                 flipped = session.execute(
                     update(table)
                     .where(table.id == scan_id, this_task,
@@ -272,7 +271,7 @@ def get_status_and_update_db(
                         session.rollback()
                     except Exception:
                         pass
-                    console.print(f"DAST inflight clear skipped for scan {scan_id}: {inflight_err}", style="dim yellow")
+                    console.print(f"DAST inflight clear skipped for scan {scan_id}: {redact(str(inflight_err))}", style="dim yellow", markup=False)
 
             session.refresh(scan)
             SCAN_OBJECT = scan
@@ -288,7 +287,7 @@ def get_status_and_update_db(
                 from backend.utilities.integrations.jira_ticketing import auto_create_tickets_for_successful_scan
                 auto_create_tickets_for_successful_scan(scan_id, engine)
             except Exception as jira_err:
-                console.print(f"Auto-Jira skipped for scan {scan_id}: {jira_err}", style="yellow")
+                console.print(f"Auto-Jira skipped for scan {scan_id}: {redact(str(jira_err))}", style="yellow", markup=False)
             if SCAN_OBJECT is not None and SCAN_OBJECT.scan_type == "cbom":
                 # drift against the previous scan of the same repository and branch; findings it no longer has are
                 # marked fixed and their Jira tickets closed (runs once: only the poll that ingested gets here)
@@ -302,7 +301,7 @@ def get_status_and_update_db(
         return (SCAN_STATUS , SCAN_DATA , SCAN_OBJECT)
 
     except Exception as e:
-        console.print(f"{e}" ,style="dim red")
+        console.print(f"{redact(str(e))}", style="dim red", markup=False)
         if isinstance(e,HTTPException):
             raise e
         if isinstance(e,psycopg2.Error):

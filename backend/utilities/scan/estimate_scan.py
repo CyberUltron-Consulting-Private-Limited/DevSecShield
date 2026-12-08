@@ -17,6 +17,7 @@ from backend.new_models import Scan , scan_types
 from backend.utilities.db.schemas import StartScanPayload
 from backend.utilities.scan.format_input import format_input_for_scan
 from backend.utilities.db.metadata import get_scan_metadata_for_type
+from backend.utilities.log_redaction import redact
 from celery import Celery
 console = Console()
 
@@ -93,8 +94,6 @@ def _mcp_failure(text: str) -> HTTPException:
 
 def _dast_estimation_failure(err: object, text: str) -> HTTPException | None:
     """Map worker DastAuthError / DastSsrfError (deserialized by Celery as dynamic exception classes) to 400."""
-    from backend.utilities.log_redaction import redact
-
     exc_name = type(err).__name__ if err is not None else ""
     lowered = text.lower()
     if exc_name in ("DastAuthError", "DastSsrfError") or any(
@@ -192,7 +191,7 @@ async def poll_for_estimated_credits (
     except HTTPException:
         raise
     except Exception as e:
-        console.print(f"Error in polling for result of task: {e}",style="bold red")
+        console.print(f"Error in polling for result of task: {redact(str(e))}", style="bold red", markup=False)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error in polling for result of task, please try again later")
 
 
@@ -249,7 +248,7 @@ async def estimate_credits(
         credits_consumed = round(credits_consumed, 2)
         return credits_consumed
     except Exception as e:
-        console.print(f"Error in estimating credits for {scan_type} scan: {e}",style="bold red")
+        console.print(f"Error in estimating credits for {scan_type} scan: {redact(str(e))}", style="bold red", markup=False)
         if isinstance(e,HTTPException):
             raise e
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error in estimating credits for scan , please try again later")
