@@ -19,6 +19,74 @@ console = Console()
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
 _NUL = "\x00"
+SOURCE_NAME_MAX = 64
+SOURCE_NAME_ERROR = ("use 1-64 letters (any script: Latin, Devanagari, Tamil ...), digits, spaces, dots, dashes or "
+                     "underscores, starting with a letter or digit")
+SOURCE_NAME_MARKS = 4  # combining marks on one base character (PR #558 review M3: no Zalgo stacks)
+_NAME_PUNCT = frozenset(" ._-")
+_JOINERS = frozenset("\u200c\u200d")  # ZWNJ / ZWJ: Indic half forms, chillus, Persian ZWNJ need them
+# Unicode Default_Ignorable_Code_Point (DerivedCoreProperties.txt): characters that render as nothing (variation
+# selectors, the combining grapheme joiner, Hangul fillers, Khmer inherent vowels, tags, bidi controls ...). The
+# frontend (sourceName.ts) holds the same ranges; contracts/cbom/source_names.json pins both (PR #558 review M3)
+_DEFAULT_IGNORABLE = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
+                      (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164),
+                      (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
+                      (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
+# the scripts whose spelling uses ZWJ / ZWNJ (Arabic, Syriac, Thaana, NKo, the Indic and Brahmic scripts, Tibetan,
+# Myanmar, Khmer, Mongolian, Javanese ...): a joiner stands only between two letters or marks of these
+_JOINER_SCRIPTS = ((0x0600, 0x07FF), (0x0860, 0x08FF), (0x0900, 0x0DFF), (0x0F00, 0x0FFF), (0x1000, 0x109F),
+                   (0x1780, 0x18AF), (0x1CD0, 0x1CFF), (0xA8E0, 0xA8FF), (0xA980, 0xA9DF), (0xAA60, 0xAA7F),
+                   (0xFB50, 0xFDFF), (0xFE70, 0xFEFE), (0x10A00, 0x10A5F), (0x11000, 0x1147F))
+
+
+def _in(ranges: tuple[tuple[int, int], ...], ch: str) -> bool:
+    code = ord(ch)
+    return any(lo <= code <= hi for lo, hi in ranges)
+
+
+def source_name(value: str) -> str | None:
+    """A CBOM Sources source's name, NFC-composed, or None when it is not one (staging QA round 4 R3-08: a name in an
+    Indian script such as "भुगतान-கட்டண" was refused). Letters of any script, with the safety of ``NAME_RE``:
+
+    * 1-64 characters, and its lower-case form (``name_lower``, VARCHAR(64)) at most 64 too ("İ" lowers to two);
+    * the first a letter or a decimal digit; the others letters, combining marks (at most 4 on one base), decimal
+      digits, space, dot, dash or underscore;
+    * no default-ignorable character (variation selectors, fillers, bidi controls ...: a name never looks like another
+      or like nothing), except ZWJ / ZWNJ between two letters or marks of a script that spells with them;
+    * at least one visible letter or digit.
+
+    So a name is safe in a log line, a CSV cell, a PDF and a header value, and two names that look the same differ in
+    a visible character (a homoglyph from another script is not checked). ``contracts/cbom/source_names.json`` holds
+    the cases the frontend's ``sourceName.ts`` must decide the same way (PR #558 review M2 / M3)."""
+    import unicodedata
+
+    if not isinstance(value, str):
+        return None
+    text = unicodedata.normalize("NFC", value)
+    if not 1 <= len(text) <= SOURCE_NAME_MAX or len(text.lower()) > SOURCE_NAME_MAX:
+        return None
+    cats = [unicodedata.category(ch) for ch in text]
+    visible = marks = 0
+    for i, ch in enumerate(text):
+        cat = cats[i]
+        if ch in _JOINERS:
+            if not (0 < i < len(text) - 1 and cats[i - 1][0] in "LM" and cats[i + 1][0] in "LM"
+                    and _in(_JOINER_SCRIPTS, text[i - 1]) and _in(_JOINER_SCRIPTS, text[i + 1])):
+                return None
+            continue
+        if _in(_DEFAULT_IGNORABLE, ch):
+            return None
+        if i == 0:
+            ok = cat[0] == "L" or cat == "Nd"
+        else:
+            ok = cat[0] in ("L", "M") or cat == "Nd" or ch in _NAME_PUNCT
+        if not ok:
+            return None
+        marks = marks + 1 if cat[0] == "M" else 0
+        if marks > SOURCE_NAME_MARKS:
+            return None
+        visible += cat[0] == "L" or cat == "Nd"
+    return text if visible else None
 
 
 # A coverage row that does not mark a scope as unread: the asset is listed and described, and only a fact added to it

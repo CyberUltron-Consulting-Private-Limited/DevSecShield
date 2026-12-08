@@ -92,6 +92,26 @@ def _assets_text(posture: dict[str, Any]) -> str:
     return f"{rows} ({distinct} distinct: a certificate read at several places counted once)"
 
 
+def _quantum_text(posture: dict[str, Any]) -> str:
+    """Staging QA round 4 N4-01: the quantum-vulnerable rows (the results card's, the list row's and the filter's
+    basis, ``run_quantum.with_quantum``), the distinct count (the readiness basis) beside it when they differ."""
+    distinct = int((posture.get("pqc_classes") or {}).get("quantum-vulnerable", 0) or 0)
+    rows = int(posture.get("quantum_vulnerable_rows", distinct) or 0)
+    if rows == distinct:
+        return str(rows)
+    return f"{rows} ({distinct} distinct: a certificate read at several places counted once)"
+
+
+# Staging QA round 4 N4-03: the top-risk number is the posture's PRIORITY (a ranking), not the asset's 0-10 risk score
+# the findings list and the asset page show: the column says so and the formula is printed under the table (the run
+# page's Top risks says the same words, TopRisksSummary.tsx PRIORITY_FORMULA)
+PRIORITY_FORMULA = ("Priority = impact weight (Critical 10, High 7, Medium 4, Low 1) x business criticality (0.5 to 2) "
+                    "x internet exposure (1.5 internet-facing, else 1), from the run posture: it ranks the top risks. "
+                    "It is not the asset's 0-10 risk score that the findings list shows.")
+# keep the "Top risks" heading with its table's header and first row (N4-04: the heading stood alone at a page foot)
+TOP_RISKS_KEEP = 1.6 * inch
+
+
 def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture: dict[str, Any],
                   heatmap: dict[str, Any], head: dict[str, Any], findings: list[dict[str, Any]],
                   vex_states: dict[str, int],
@@ -150,7 +170,8 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
         ["Metric", "Value"],
         [["PQC readiness", readiness],
          ["Harvest-now-decrypt-later assets", str(posture.get("hndl_assets", 0))],
-         *[[PQC_LABEL.get(k, k), str(v)] for k, v in (posture.get("pqc_classes") or {}).items()],
+         *[[PQC_LABEL.get(k, k), _quantum_text(posture) if k == "quantum-vulnerable" else str(v)]
+           for k, v in (posture.get("pqc_classes") or {}).items()],
          *[[f"Exposure: {k}", str(v)] for k, v in (posture.get("exposure") or {}).items()],
          ["Mosca (X + Y > Z)", str(mosca.get("verdict") or mosca.get("note") or "—")]],
         [3.2 * inch, 3.9 * inch],
@@ -230,6 +251,7 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
         story.append(_p("No certificate with an expiry date was collected.", styles, "muted"))
 
     # top risks
+    story.append(CondPageBreak(TOP_RISKS_KEEP))
     story.append(Paragraph("Top risks", styles["heading"]))
     top = posture.get("top_risks") or []
     hidden = 0
@@ -238,12 +260,12 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
         hidden, top = len(top) - len(kept), kept
     if top:
         story.append(styled_data_table(
-            ["Score", "Severity", "Asset", "Where", "Exposure"],
+            ["Priority", "Severity", "Asset", "Where", "Exposure"],
             [[str(r.get("score")), count_label(r.get("impact") or "low"), _p(r.get("finding") or r.get("name"), styles),
               _p(r.get("location"), styles, "mono_cell"), _p(f"{r.get('exposure')} · {r.get('criticality')}", styles)]
              for r in top],
-            styles=styles, severity_col=1, col_widths=[0.65 * inch, 0.85 * inch, 2.5 * inch, 1.9 * inch, 1.2 * inch]))
-        story.append(_p("Score = impact weight x business criticality x internet exposure (posture).", styles, "muted"))
+            styles=styles, severity_col=1, col_widths=[0.8 * inch, 0.85 * inch, 2.35 * inch, 1.9 * inch, 1.2 * inch]))
+        story.append(_p(PRIORITY_FORMULA, styles, "muted"))
         if hidden:
             story.append(_p(f"{hidden} more top risk(s) are outside the selected severities.", styles, "muted"))
     elif hidden:

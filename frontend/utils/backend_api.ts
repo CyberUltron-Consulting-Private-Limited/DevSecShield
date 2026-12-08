@@ -2280,7 +2280,11 @@ export interface CbomScanDashboardData {
     total_informational?: number
     quantum_readiness_judged?: boolean
     total_weak_algorithms: number
+    /** a Sources run: the quantum-vulnerable asset rows, on the basis of total_crypto_assets (the list row, the chip and
+     * ?quantum=true count the same rows; staging QA round 4 N4-01) */
     total_quantum_vulnerable: number
+    /** a Sources run: the distinct quantum-vulnerable assets (a certificate at several places once: the readiness basis) */
+    distinct_quantum_vulnerable?: number
     total_certificates: number
     total_keys: number
     /** null on a Sources run whose readiness posture withholds (quantum_readiness_status says why): never 0 % */
@@ -4765,6 +4769,9 @@ export interface CbomRunPosture {
     assets: number
     /** the run's asset rows, coverage aside: the one count the list row and the header show (pre-staging QA 3 N10) */
     asset_rows?: number
+    /** the quantum-vulnerable asset rows (``run_quantum.with_quantum``: the list row's count; staging QA round 4 N4-01);
+     * ``pqc_classes["quantum-vulnerable"]`` is the distinct count the readiness reads */
+    quantum_vulnerable_rows?: number
     /** what since-deleted sources read in this run: listed, counted in no figure (pre-staging QA 3 Q101) */
     deleted_sources?: { name: string; assets: number }[]
     pqc_classes: Record<CbomPqcClass, number>
