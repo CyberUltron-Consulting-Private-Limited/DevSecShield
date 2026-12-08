@@ -15,6 +15,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from backend.utilities.compliance.sbom_identity import parse_pkg
 from backend.utilities.compliance.sbom_minimum_elements import declared_licence, flat_graph, has_hash
+from backend.utilities.compliance.sbom_supplier import counts_as_supplier, distro_supplier
 from backend.utilities.compliance import sbom_advisory, sbom_registry
 from backend.utilities.compliance.spdx_license import licence_choice, sanitize_licenses
 
@@ -119,7 +120,6 @@ def _syft_locations(comp: dict[str, Any]) -> list[str]:
 
 
 # registry / ecosystem labels: distributors, never a component's supplier
-_REGISTRY_NAMES = frozenset(v.lower() for v in _PURL_SUPPLIER.values()) | {"maven central", "pypi.org", "npmjs"}
 
 
 def _github_org(purl: str) -> str | None:
@@ -362,28 +362,38 @@ def _party_name(value: Any) -> str:
     return text
 
 
+def _maintainer(comp: dict[str, Any]) -> str:
+    """A package's maintainer as an inventory tool records it (Syft: ``syft:metadata:maintainer``)."""
+    for prop in comp.get("properties") or []:
+        if isinstance(prop, dict) and str(prop.get("name") or "").lower().endswith(":maintainer"):
+            return _party_name(str(prop.get("value") or "")).split("<", 1)[0].strip()
+    return ""
+
+
 def _supplier(comp: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Who supplies the component (NTIA "supplier name"): its publisher, the owner of a GitHub Action, an npm scope or
-    a Maven group. A registry (PyPI, npm, GitHub) distributes packages, it does not supply them: a package whose
-    supplier is not known gets none, never the registry's name (staging QA round 3, m-Q2-15)."""
+    """Who supplies the component (NTIA "supplier name", one rule: ``sbom_supplier``): its declared supplier,
+    publisher or maintainer, the owner of a GitHub Action, the distribution of a deb / apk / rpm package, an npm scope
+    or a Maven group. A language registry (PyPI, npm, GitHub for a non-GitHub Action) only hosts packages: never the
+    supplier (staging QA round 3, m-Q2-15; review 6235148256 of #559, ruling (a))."""
     purl = str(comp.get("purl") or "")
     org = _github_org(purl)
     if org:
         return {"name": "GitHub" if org.lower() in {"actions", "github"} else org}
     existing = comp.get("supplier")
-    if isinstance(existing, dict) and str(existing.get("name") or "").strip():
-        name = str(existing["name"]).strip()
-        if name.lower() not in {"actions", "github"} and name.lower() not in _REGISTRY_NAMES:
-            return copy.deepcopy(existing)
-    if isinstance(existing, str) and _party_name(existing) and _party_name(existing).lower() not in _REGISTRY_NAMES:
+    if isinstance(existing, dict) and counts_as_supplier(_party_name(existing), purl):
+        return copy.deepcopy(existing)
+    if isinstance(existing, str) and counts_as_supplier(_party_name(existing), purl):
         return {"name": _party_name(existing)}
-    pub = _party_name(comp.get("publisher"))
-    if pub:
-        return {"name": pub}
+    for declared in (_party_name(comp.get("publisher")), _maintainer(comp)):
+        if counts_as_supplier(declared, purl):
+            return {"name": declared}
     if isinstance(row, dict):
         s = _party_name(row.get("supplier"))
-        if s and s.lower() not in _REGISTRY_NAMES:
+        if counts_as_supplier(s, purl):
             return {"name": s}
+    distro = distro_supplier(purl)
+    if distro:
+        return {"name": distro}
     if not purl.startswith("pkg:"):
         return None
     body = purl[4:].split("@", 1)[0].split("?", 1)[0]

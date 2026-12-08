@@ -347,3 +347,37 @@ def test_m4_9_one_purl_per_package_and_advisory_id_cves() -> None:
                "description": "pyjwt 2.8.0 matches CVE-2025-45768: ... bypassing the CVE-2022-29217 guard"}
     cves = [c["id"] for e in explain(finding, team=None) for c in e["cves"]]
     assert "CVE-2025-45768" in cves and "CVE-2022-29217" not in cves
+
+
+# ------------------------------------------------------------------------ review 6235148256, ruling (a)
+def test_ruling_a_a_distribution_supplies_its_packages_in_one_rule() -> None:
+    """The served file, the element table and NTIA-1 / CERT-In T5 / SEBI agree: a deb / apk package's supplier is the
+    distribution its purl names (or its declared supplier); a language registry is never one."""
+    from aibom.sbom import compliance as engine
+
+    from backend.utilities.compliance import sbom_supplier
+    from backend.utilities.compliance.sbom_cyclonedx import _supplier
+
+    assert set(engine.REGISTRY_NAMES) == set(sbom_supplier.REGISTRY_NAMES)
+    assert set(engine.DISTRO_TYPES) == set(sbom_supplier.DISTRO_TYPES)
+    assert _supplier({"purl": "pkg:deb/debian/openssl@3.0.11-1~deb12u2?arch=amd64"}, None) == {"name": "debian"}
+    assert _supplier({"purl": "pkg:apk/alpine/musl@1.2.4-r4"}, None) == {"name": "alpine"}
+    assert _supplier({"purl": "pkg:rpm/redhat/openssl@3.0.7", "supplier": {"name": "Red Hat, Inc."}},
+                     None) == {"name": "Red Hat, Inc."}
+    assert _supplier({"purl": "pkg:deb/debian/tzdata@2023c-5", "properties": [
+        {"name": "syft:metadata:maintainer", "value": "GNU Libc Maintainers <debian-glibc@lists.debian.org>"}]},
+        None) == {"name": "GNU Libc Maintainers"}
+    for registry in ("pkg:pypi/requests@2.31.0", "pkg:npm/lodash@4.17.21"):
+        assert _supplier({"purl": registry, "supplier": {"name": "PyPI"}}, None) is None
+
+    for name, count in (("debian12.cdx.json", 5), ("alpine319.cdx.json", 4)):
+        doc = json.loads((FIXTURES / name).read_text())
+        data = {"results": [], "sbom_json": {**doc, "metadata": {**doc["metadata"], "properties": [
+            {"name": "dss:registry", "value": "off"}]}}}
+        served = bom_dict_from_scan_data("sbom_sca", data)
+        element = next(r for r in minimum_elements(served)["rows"] if r["ntia"] == "NTIA-1")
+        assert element["present"] == count, (name, element)
+        verdicts = sbom_compliance_model.current(data, served)
+        assert _count(_req(verdicts, "ntia_minimum_elements", "NTIA-1")["evidence"]) == (count, element["total"])
+        lacking = element["total"] - count
+        assert _count(_req(verdicts, "cert_in_sbom", "T5-Component-Supplier")["evidence"])[0] == lacking

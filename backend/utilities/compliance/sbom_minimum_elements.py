@@ -14,19 +14,14 @@ from typing import Any, Callable
 _UNKNOWN_LICENCE = {"", "noassertion", "none", "unknown", "not_declared", "licenseref-not-declared"}
 
 
-# Package registries distribute components; they are not a component's supplier (staging QA round 3, m-Q2-15). The
-# same rule as the engine's NTIA-1 / CERT-In supplier check (aibom.sbom.compliance.REGISTRY_NAMES), so the element
-# table and the framework verdicts count the same components.
-_REGISTRIES = frozenset({"pypi", "pypi.org", "npm", "npmjs", "maven", "maven central", "nuget", "crates.io", "go",
-                         "rubygems", "hex", "packagist", "debian", "alpine", "rpm", "github"})
-
-
+# One supplier rule with the served SBOM and the engine's verdicts (sbom_supplier): a language registry is never a
+# supplier, a distribution is the supplier of its deb / apk / rpm packages (review 6235148256 of #559, ruling (a)).
 def _supplier(c: dict[str, Any]) -> bool:
+    from backend.utilities.compliance.sbom_supplier import counts_as_supplier
+
     sup = c.get("supplier")
     name = (str(sup.get("name") or "").strip() if isinstance(sup, dict) else "") or str(c.get("publisher") or "").strip()
-    if name.lower() == "github":  # GitHub supplies its own Actions only
-        return str(c.get("purl") or "").partition("pkg:github/")[2].split("/", 1)[0].lower() in {"actions", "github"}
-    return bool(name) and name.lower() not in _REGISTRIES
+    return counts_as_supplier(name, str(c.get("purl") or ""))
 
 
 def _unique_id(c: dict[str, Any]) -> bool:

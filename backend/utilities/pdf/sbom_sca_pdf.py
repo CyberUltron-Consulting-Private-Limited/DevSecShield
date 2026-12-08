@@ -424,7 +424,7 @@ def _append_sbom_elements_section(story: List[Any], raw: Dict[str, Any], styles:
              for r in report["rows"]]
     cells = [[Paragraph(escape_html(c), styles["table_cell"]) for c in row] for row in lines]
     story.append(styled_data_table(["Element", "NTIA", "CERT-In field", "Present", "Status"], cells, styles=styles,
-                                   col_widths=[2.4 * inch, 0.6 * inch, 1.9 * inch, 0.6 * inch, 1.4 * inch]))
+                                   col_widths=[2.25 * inch, 0.65 * inch, 1.9 * inch, 0.75 * inch, 1.35 * inch]))
     results = _framework_results(raw, bom)
     # the frameworks that bind the team, as the SBOM page shows them (bom_applicability; every one without a profile)
     from backend.utilities.compliance.bom_applicability import pdf_view
