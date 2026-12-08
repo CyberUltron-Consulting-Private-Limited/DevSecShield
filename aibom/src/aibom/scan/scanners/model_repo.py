@@ -44,11 +44,17 @@ from aibom.scan.parsers.config_json import parse_config
 from aibom.scan.parsers.dataset_card import parse_dataset_card
 from aibom.scan.parsers.frontmatter import split_frontmatter
 from aibom.scan.parsers.model_card import (
-    HF_CARD_KEYS,
     ParsedModelCard,
     parse_model_card,
+    readme_is_model_card,
+    ref_slug,
 )
-from aibom.scan.parsers.model_file import find_model_files, model_file_ref, sha256_hash
+from aibom.scan.parsers.model_file import (
+    MODEL_FILE_SUFFIXES,
+    find_model_files,
+    model_file_ref,
+    sha256_hash,
+)
 from aibom.scan.registry import ScanContext, Scanner, register
 from aibom.scan.safe_files import is_regular_file, read_text
 
@@ -69,19 +75,20 @@ def _markdown_files(root: Path) -> list[Path]:
 def _find_model_card(root: Path) -> Path | None:
     """The folder's model card: ``MODEL_CARD.md`` / ``modelcard.md``, else a
     Hugging Face style ``README.md`` whose front matter is model-card metadata
-    (``license:``, ``library_name:``, ``pipeline_tag:`` …; QA staging round 4, q3
-    N3). A README with no such front matter is the project's README."""
+    (``scan/parsers/model_card.readme_is_model_card``: a model-specific key, or
+    ``license`` / ``name`` beside weights in this folder; never a Space or dataset
+    card; review 6235087631 of #556, M1). Any other README is the project's."""
     files = _markdown_files(root)
     for p in files:
         if p.name.lower() in _MODEL_CARD_NAMES:
             return p
     for p in files:
-        if p.name.lower() == "readme.md" and _hf_front_matter(p):
+        if p.name.lower() == "readme.md" and _readme_card(p):
             return p
     return None
 
 
-def _hf_front_matter(path: Path) -> bool:
+def _readme_card(path: Path) -> bool:
     text = read_text(path)
     if not text:
         return False
@@ -89,7 +96,15 @@ def _hf_front_matter(path: Path) -> bool:
         fm, _body = split_frontmatter(text)
     except yaml.YAMLError:
         return False
-    return bool(HF_CARD_KEYS.intersection(fm))
+    if not fm:
+        return False
+    home = path.parent
+    # weights directly in the README's own folder (not below it)
+    has_weights = any(
+        p.suffix.lower() in MODEL_FILE_SUFFIXES and is_regular_file(p)
+        for p in home.iterdir()
+    )
+    return readme_is_model_card(fm, has_weights)
 
 
 def _model_homes(root: Path) -> list[Path]:
@@ -332,10 +347,12 @@ class ModelRepoScanner(Scanner):
         if card is None:
             return
         if ctx.has_ref(card.bom_ref):
-            # two folders' cards name one model: the second keeps its folder in its ref
-            card.bom_ref = f"{card.bom_ref}-{home.relative_to(root).as_posix()}"
-            if ctx.has_ref(card.bom_ref):
-                return
+            # two folders' cards name one model (or two names slug alike): the second
+            # keeps its folder in its ref, then a number; refs stay slugs (M2)
+            base = f"{card.bom_ref}-{ref_slug(home.relative_to(root).as_posix())}"
+            card.bom_ref, n = base, 2
+            while ctx.has_ref(card.bom_ref):
+                card.bom_ref, n = f"{base}-{n}", n + 1
 
         config_params = parse_config(home / "config.json")
         weights = own_weight_files(root, card_path)
@@ -355,7 +372,10 @@ class ModelRepoScanner(Scanner):
             )
             ctx.properties = _bom_properties(card)
         else:
-            ctx.properties.update(_bom_properties(card))
+            # a sub-folder card adds BOM-level facts the root card did not state; it
+            # never overrides them (review 6235087631 of #556, n3)
+            for key, value in _bom_properties(card).items():
+                ctx.properties.setdefault(key, value)
 
         # Link the model to each of ITS weight files (emitted as its own component by
         # the model-file scanner, which runs first) via a depends_on edge; a vendored

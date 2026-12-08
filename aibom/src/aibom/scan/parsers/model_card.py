@@ -9,6 +9,7 @@ stays the single place that assembles Pydantic components.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -152,20 +153,54 @@ def _application(raw: Any) -> MetadataComponent | None:
     )
 
 
-#: Hugging Face model-card metadata keys (the Hub's ``README.md`` front matter): a
-#: README whose front matter has one of them is a model card
-HF_CARD_KEYS = frozenset(
+#: Hugging Face model-card metadata keys that only a model card has (the Hub's
+#: ``README.md`` front matter): a README with one of them is a model card
+HF_MODEL_KEYS = frozenset(
+    {"library_name", "pipeline_tag", "base_model", "model-index", "model_name"}
+)
+#: generic keys: a README with only these is a model card only when its own folder
+#: holds a weight file (review 6235087631 of #556, M1)
+HF_GENERIC_KEYS = frozenset({"license", "license_name", "name"})
+#: keys of a Hugging Face Space or dataset card: such a README is never a model card
+#: (a Space's ``title / sdk / app_file / license`` README is an application's)
+HF_NOT_MODEL_KEYS = frozenset(
     {
-        "library_name",
-        "pipeline_tag",
-        "base_model",
-        "model-index",
-        "model_name",
-        "license",
-        "license_name",
-        "name",
+        "sdk",
+        "sdk_version",
+        "app_file",
+        "app_port",
+        "python_version",
+        "task_categories",
+        "task_ids",
+        "pretty_name",
+        "dataset_info",
+        "configs",
+        "size_categories",
+        "source_datasets",
+        "annotations_creators",
     }
 )
+
+
+def readme_is_model_card(fm: dict[str, Any], has_weights: bool) -> bool:
+    """Whether a ``README.md`` front matter ``fm`` is a model card: a model-specific
+    key, or a generic one (``license`` / ``name``) beside weights in the README's own
+    folder; never a Space or dataset card. The repository root gets no special pass."""
+    keys = set(fm)
+    if keys & HF_NOT_MODEL_KEYS:
+        return False
+    if keys & HF_MODEL_KEYS:
+        return True
+    return has_weights and bool(keys & HF_GENERIC_KEYS)
+
+
+_SLUG = re.compile(r"[^a-z0-9._-]+")
+
+
+def ref_slug(text: str) -> str:
+    """A bom-ref fragment from a display name: lower case, ``[a-z0-9._-]`` only (any
+    other run is ``-``), so SPDX turns it into a valid IRI (review 6235087631, M2)."""
+    return _SLUG.sub("-", text.lower()).strip("-") or "unnamed"
 
 
 def card_name(fm: dict[str, Any], body: str) -> str | None:
@@ -218,7 +253,7 @@ def parse_model_card(
     regulatory = regulatory if isinstance(regulatory, dict) else {}
 
     return ParsedModelCard(
-        bom_ref=_opt_str(fm.get("bom_ref")) or f"model-{name.lower()}",
+        bom_ref=_opt_str(fm.get("bom_ref")) or f"model-{ref_slug(name)}",
         name=name,
         version=_opt_str(fm.get("version")),
         publisher=_opt_str(fm.get("publisher")),
@@ -247,4 +282,13 @@ def parse_model_card(
     )
 
 
-__all__ = ["HF_CARD_KEYS", "ParsedModelCard", "card_name", "parse_model_card"]
+__all__ = [
+    "HF_GENERIC_KEYS",
+    "HF_MODEL_KEYS",
+    "HF_NOT_MODEL_KEYS",
+    "ParsedModelCard",
+    "card_name",
+    "parse_model_card",
+    "readme_is_model_card",
+    "ref_slug",
+]

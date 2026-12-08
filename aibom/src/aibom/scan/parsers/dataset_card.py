@@ -13,6 +13,7 @@ from typing import Any
 from aibom.model.component import DatasetComponent
 from aibom.scan.parsers.frontmatter import split_frontmatter
 from aibom.scan.parsers.licenses import license_choice
+from aibom.scan.parsers.model_card import ref_slug
 from aibom.scan.safe_files import read_text
 
 
@@ -54,7 +55,7 @@ def parse_dataset_card(path: Path) -> DatasetComponent | None:
         licenses = [license_choice(lic)]
 
     return DatasetComponent(
-        bom_ref=_opt_str(fm.get("bom_ref")) or f"dataset-{name.lower()}",
+        bom_ref=_opt_str(fm.get("bom_ref")) or f"dataset-{ref_slug(name)}",
         name=name,
         version=_opt_str(fm.get("version")),
         licenses=licenses,
