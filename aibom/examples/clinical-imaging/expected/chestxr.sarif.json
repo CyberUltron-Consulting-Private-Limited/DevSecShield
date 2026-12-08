@@ -92,7 +92,13 @@
                   "name": "model-chestxr-cnn",
                   "fullyQualifiedName": "model-chestxr-cnn"
                 }
-              ]
+              ],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "MODEL_CARD.md",
+                  "uriBaseId": "%SRCROOT%"
+                }
+              }
             }
           ]
         },
@@ -110,7 +116,13 @@
                   "name": "model-chestxr-cnn",
                   "fullyQualifiedName": "model-chestxr-cnn"
                 }
-              ]
+              ],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "MODEL_CARD.md",
+                  "uriBaseId": "%SRCROOT%"
+                }
+              }
             }
           ]
         }

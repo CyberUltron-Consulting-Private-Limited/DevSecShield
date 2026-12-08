@@ -17,6 +17,7 @@ from backend.new_models import Scan , scan_types
 from backend.utilities.db.schemas import StartScanPayload
 from backend.utilities.scan.format_input import format_input_for_scan
 from backend.utilities.db.metadata import get_scan_metadata_for_type
+from backend.utilities.log_redaction import redact
 from celery import Celery
 console = Console()
 
@@ -93,8 +94,6 @@ def _mcp_failure(text: str) -> HTTPException:
 
 def _dast_estimation_failure(err: object, text: str) -> HTTPException | None:
     """Map worker DastAuthError / DastSsrfError (deserialized by Celery as dynamic exception classes) to 400."""
-    from backend.utilities.log_redaction import redact
-
     exc_name = type(err).__name__ if err is not None else ""
     lowered = text.lower()
     if exc_name in ("DastAuthError", "DastSsrfError") or any(
@@ -151,6 +150,13 @@ def _estimation_failure(task_result, scan_type: str | None = None) -> HTTPExcept
     clone = _clone_failure(text)
     if clone is not None:
         return clone
+    # an uploaded AI BOM the import refuses (above its caps, not CycloneDX, not JSON) is refused at the estimate with
+    # the worker's sentence, before any credit is charged (QA staging round 4, q3 N6)
+    if scan_type == "ai_bom" and any(token in lowered for token in (
+            "the uploaded ai bom is too large to import", "is not a cyclonedx json ai bom",
+            "the uploaded file is not valid json")):
+        sentence = text[text.lower().find("the uploaded"):] if "the uploaded" in lowered else text
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=sentence[:600])
     return HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail="Credit estimation failed, please try again later",
@@ -185,7 +191,7 @@ async def poll_for_estimated_credits (
     except HTTPException:
         raise
     except Exception as e:
-        console.print(f"Error in polling for result of task: {e}",style="bold red")
+        console.print(f"Error in polling for result of task: {redact(str(e))}", style="bold red", markup=False)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error in polling for result of task, please try again later")
 
 
@@ -242,7 +248,7 @@ async def estimate_credits(
         credits_consumed = round(credits_consumed, 2)
         return credits_consumed
     except Exception as e:
-        console.print(f"Error in estimating credits for {scan_type} scan: {e}",style="bold red")
+        console.print(f"Error in estimating credits for {scan_type} scan: {redact(str(e))}", style="bold red", markup=False)
         if isinstance(e,HTTPException):
             raise e
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error in estimating credits for scan , please try again later")

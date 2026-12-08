@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from backend.utilities.pdf.percent import pct_text
 from typing import Any
 
 from reportlab.lib import colors
@@ -67,7 +68,7 @@ def _framework_name(key: str) -> str:
 
 def _coverage(fw: dict[str, Any]) -> str:
     cov = fw.get("coverage")
-    return "n/a" if cov is None else f"{round(float(cov) * 100)}%"
+    return pct_text(cov)
 
 
 def _keep_heading(story: list, heading: Any, lead: list[Any], table: Table, rows: int) -> None:

@@ -2,7 +2,8 @@
 
 ``GET /{team_id}/cbom/register`` lists one row per estate asset key with its current grade, worst first (Q1 .. Q4,
 then Q0, then no grade), keyset-paged by ``after``, filtered by grade, reason, kind, source, application, family,
-exposure, type or presence; ``…/register/summary`` gives the distribution, Q0 by reason, the algorithm family x grade
+exposure, type or presence, and by ``scope`` (``current`` by default: the rows ``…/summary`` totals, an asset only
+deleted sources read left out; ``removed``: only those; ``all``: both, each row flagged); ``…/register/summary`` gives the distribution, Q0 by reason, the algorithm family x grade
 counts, closures per week and what is still to re-grade; ``…/register/items/{key}`` one row with its observations
 and Q0 history; ``…/register.csv`` the filtered register, streamed (UTF-8 with a byte order mark, RFC 4180, with the per-asset
 detail columns that ``?detail=true`` adds to the list).
@@ -73,6 +74,11 @@ async def register_q0(team_id: TeamId,
 
 # ----------------------------------------------------------------------------- the register (CB-23 PR-B)
 GradeQ = Query(default=None, pattern="^(Q0|Q1|Q2|Q3|Q4|none)$")
+# staging QA round 4 N4-02: the register's population by default (the rows the summary totals and D12 prints);
+# ``removed`` lists the rows only deleted sources read (D12 section G), ``all`` both, each row flagged
+ScopeQ = Query(default="current", pattern="^(current|removed|all)$",
+               description="current (default): the register's population, as the summary totals it; removed: only "
+                           "the assets only deleted sources read (removed from scope); all: both, flagged")
 TextQ = Query(default=None, max_length=255)
 
 
@@ -114,6 +120,7 @@ async def register_list(team_id: TeamId, grade: str | None = GradeQ, reason: str
                         exposure: str | None = Query(default=None, max_length=16),
                         type: str | None = Query(default=None, max_length=32),
                         presence: str | None = Query(default=None, pattern="^(present|not_read)$"),
+                        scope: str = ScopeQ,
                         after: str | None = Query(default=None, max_length=512),
                         limit: int = Query(default=100, ge=1, le=RISK.LIMIT_MAX),
                         detail: bool = Query(default=False, description="SOW D12: the CSV's per-asset columns "
@@ -122,7 +129,7 @@ async def register_list(team_id: TeamId, grade: str | None = GradeQ, reason: str
                         Authorization: AuthHeader = None):
     engine, _user = await authorize(team_id, Authorization)
     filters = _filters(grade=grade, reason=reason, kind=kind, source=source, application=application, family=family,
-                       exposure=exposure, type=type, presence=presence)
+                       exposure=exposure, type=type, presence=presence, scope=scope)
     return JSONResponse(await _call("list", team_id, _list, engine, team_id, filters, after, limit, detail),
                         headers=PRIVATE)
 
@@ -174,10 +181,12 @@ async def register_csv(team_id: TeamId, grade: str | None = GradeQ, reason: str 
                        source: str | None = TextQ, application: str | None = Query(default=None, max_length=128),
                        family: str | None = Query(default=None, max_length=32),
                        exposure: str | None = Query(default=None, max_length=16),
-                       type: str | None = Query(default=None, max_length=32), Authorization: AuthHeader = None):
+                       type: str | None = Query(default=None, max_length=32), scope: str = ScopeQ,
+                       Authorization: AuthHeader = None):
     engine, _user = await authorize(team_id, Authorization)
     filters = _filters(grade=grade, reason=reason, source=source, application=application, family=family,
-                       exposure=exposure, type=type)
-    name = f"quantum-risk-register-team{team_id}-{utcnow().date().isoformat()}.csv"
+                       exposure=exposure, type=type, scope=scope)
+    part = "" if scope == "current" else f"-{scope}"
+    name = f"quantum-risk-register{part}-team{team_id}-{utcnow().date().isoformat()}.csv"
     return StreamingResponse(RISK.csv_rows(engine, team_id, filters), media_type="text/csv; charset=utf-8",
                              headers={**PRIVATE, "Content-Disposition": f'attachment; filename="{name}"'})

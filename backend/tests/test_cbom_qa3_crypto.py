@@ -140,7 +140,7 @@ def test_run_cbom_describes_every_algorithm_and_links_keys_and_suites(api, world
     assert sha["oid"] == "2.16.840.1.101.3.4.2.1" and sha["algorithmProperties"]["nistQuantumSecurityLevel"] == 2
     # key -> algorithm (uses): the KMS key specs through algid
     keys = [c for c in doc["components"] if c["bom-ref"].startswith("zs-asset-")
-            and c["cryptoProperties"]["assetType"] == "related-crypto-material"]
+            and (c.get("cryptoProperties") or {}).get("assetType") == "related-crypto-material"]
     assert len(keys) == 2
     for key in keys:
         ref = key["cryptoProperties"]["relatedCryptoMaterialProperties"]["algorithmRef"]
@@ -149,11 +149,17 @@ def test_run_cbom_describes_every_algorithm_and_links_keys_and_suites(api, world
     assert rsa["oid"] == "1.2.840.113549.1.1.1"
     assert rsa["algorithmProperties"]["classicalSecurityLevel"] == 112
     assert rsa["algorithmProperties"]["nistQuantumSecurityLevel"] == 0
-    # storage and disk encryption: the cipher they state
-    bucket = named["payments-ledger"]["algorithmProperties"]
+    # storage and disk encryption: the resource (a data component, staging QA stg4 Q4-02) uses the cipher it states
+    def used(name: str) -> dict:
+        comp = next(c for c in doc["components"] if c["name"] == name)
+        ref = next(p["value"] for p in comp["properties"] if p["name"] == "zs:algorithm_ref")
+        assert comp["type"] == "data" and deps[comp["bom-ref"]] == [ref]
+        return by_ref[ref]["cryptoProperties"]
+
+    bucket = used("payments-ledger")["algorithmProperties"]
     assert (bucket["primitive"], bucket["classicalSecurityLevel"], bucket["nistQuantumSecurityLevel"]) == (
         "block-cipher", 256, 5)
-    disk = named["data_crypt"]["algorithmProperties"]
+    disk = used("data_crypt")["algorithmProperties"]
     assert (disk["primitive"], disk["mode"], disk["classicalSecurityLevel"]) == ("block-cipher", "other", 256)
     # every algorithm the document names carries a primitive other than "other" and a quantum level; a strength
     # wherever the name or the asset pins the size (a suite's ECDHE or RSA has no size of its own: none invented)
@@ -296,6 +302,12 @@ def test_two_key_tdea_is_80_bits_and_xts_parameter_set_matches_its_strength():
         location="/dev/sdb1", facts={"cipher": "aes-xts-plain64"}, finding=None, finding_codes=[], impact="Info",
         quantum_vulnerable=False, collection=None)
     view = {"impact": "Info", "finding": None, "finding_codes": [], "as_of_run": None}
-    algo = INV._component(row, "linux", view=view)["cryptoProperties"]["algorithmProperties"]
+    # the volume is a data component (staging QA stg4 Q4-02) that uses the cipher's algorithm component
+    parts = INV.CertificateParts()
+    volume = INV._component(row, "linux", view=view, parts=parts)
+    assert volume["type"] == "data"
+    (cipher,) = parts.components()
+    assert {"name": "zs:algorithm_ref", "value": cipher["bom-ref"]} in volume["properties"]
+    algo = cipher["cryptoProperties"]["algorithmProperties"]
     assert algo["parameterSetIdentifier"] == "256" and algo["classicalSecurityLevel"] == 256
 

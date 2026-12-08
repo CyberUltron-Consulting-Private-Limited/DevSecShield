@@ -1,9 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 import threading
+import urllib.parse
+import urllib.request
+import yaml
 from rich.console import Console
 from helpers.checks.security_headers import SecurityHeadersCheck
-from helpers.crawler.crawler import Crawler
+from helpers.crawler.crawler import Crawler, does_url_match_pattern
 from helpers.agent.BaseTest import BaseTest
 from helpers.schema import FinalVulnResponse, DASTVulnerability
 from helpers.agent.xss_agent import XSSAgent
@@ -17,15 +20,61 @@ from helpers.agent.scan_config import ScanRuntime
 from helpers.agent.session_auth import (
     CapturedSession,
     DastAuthError,
+    build_session_nuclei_template,
     discover_authenticated_urls,
     establish_session,
 )
 from helpers.agent.utils import fetch_authenticated_page, get_auth_login_template
 from helpers.checks.nuclei.run_nuclei import reap_orphan_browsers, set_nuclei_concurrency
 from helpers.net.address_rule import DastSsrfError
-from helpers.net.egress import AUTH_LOGIN_CDN_HOSTS, EgressProxy, ScanEgress
-import urllib.request
+from helpers.net.egress import (
+    AUTH_LOGIN_CDN_HOSTS,
+    AUTH_TRACKING_CDN_HOSTS,
+    EgressProxy,
+    ScanEgress,
+)
 console = Console(markup=False)
+
+
+def _origin_tuple(url: str) -> tuple[str, str, int]:
+    parsed = urllib.parse.urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if parsed.port is not None:
+        port = parsed.port
+    elif scheme == "https":
+        port = 443
+    elif scheme == "http":
+        port = 80
+    else:
+        port = 0
+    return (scheme, host, port)
+
+
+def _session_uses_nuclei_setheader(session: CapturedSession) -> bool:
+    """Return True when Nuclei headless templates for ``session`` emit global ``setheader`` actions.
+
+    Nuclei's ``setheader`` applies to every outbound request (non-origin-scoped), and
+    ``EgressProxy`` is a TCP-level SOCKS5 proxy that cannot strip headers inside TLS.
+    Fails closed (returns True) whenever ``cookie_header`` or ``extra_headers`` are
+    present and template inspection cannot confirm that no ``setheader`` step is emitted.
+    """
+    if not (session.cookie_header or session.extra_headers):
+        return False
+    try:
+        tpl = build_session_nuclei_template(session, session.origin, extract_html=False, placeholder=True)
+        parsed = yaml.safe_load(tpl)
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("headless"), list):
+            return True
+        for block in parsed["headless"]:
+            if not isinstance(block, dict) or not isinstance(block.get("steps"), list):
+                return True
+            for step in block["steps"]:
+                if isinstance(step, dict) and str(step.get("action") or "").strip().lower() == "setheader":
+                    return True
+        return False
+    except Exception:
+        return True
 
 # Checks whose failure is recorded per URL. A check that could not run is not "no findings": when one of them failed
 # on every scanned URL the scan cannot be reported as a clean "Completed" (found on the local stack, round 5: with
@@ -77,6 +126,8 @@ class DASTAgent():
         self.state_update_writer = state_update_writer
         # check -> {url: first error message}; written from the URL worker threads
         self.check_errors: dict[str, dict[str, str]] = {name: {} for name in CHECK_LABELS}
+        # url -> fetch failure reason (exception or empty HTML); written from URL worker threads
+        self.failed_page_fetches: dict[str, str] = {}
         # The scan's network scope, checked again here with the backend's rule and pinned (helpers/net/egress.py):
         # set by run()/estimate_credits(); no scan connection is made without it.
         self.egress: ScanEgress | None = None
@@ -119,7 +170,7 @@ class DASTAgent():
 
     def _fetch_page(self, url: str):
         try:
-            return fetch_authenticated_page(
+            page_content, documents = fetch_authenticated_page(
                 url,
                 self.auth_requirements,
                 timeout_seconds=self.runtime.nuclei_timeout_seconds,
@@ -127,11 +178,21 @@ class DASTAgent():
                 session=self.captured_session,
             )
         except Exception as e:
+            err_msg = self._scrubbed_error_text(e)
             console.print(
-                f"Error fetching page content for {url}: {self._scrubbed_error_text(e)}",
+                f"Error fetching page content for {url}: {err_msg}",
                 style="dim red",
             )
+            self._record_page_fetch_error(url, err_msg or type(e).__name__)
             return "", []
+        if not page_content or not str(page_content).strip():
+            console.print(
+                f"Empty HTML returned when fetching page content for {url}",
+                style="dim red",
+            )
+            self._record_page_fetch_error(url, "empty HTML returned by headless page fetch")
+            return "", documents or []
+        return page_content, documents
 
     def _run_page_analysis(self, url: str, documents) -> list[dict]:
         try:
@@ -155,8 +216,8 @@ class DASTAgent():
 
     def _run_xss(self, url: str, page_content: str, auth_login_template: str) -> list[dict]:
         try:
-            if page_content is None:
-                raise Exception("page content unavailable")
+            if not page_content or not str(page_content).strip():
+                raise RuntimeError("page content unavailable (empty HTML)")
             xss_agent = XSSAgent(
                 target_url=url,
                 page_content=page_content,
@@ -182,8 +243,8 @@ class DASTAgent():
 
     def _run_sqli(self, url: str, page_content: str, auth_login_template: str) -> list[dict]:
         try:
-            if page_content is None:
-                raise Exception("page content unavailable")
+            if not page_content or not str(page_content).strip():
+                raise RuntimeError("page content unavailable (empty HTML)")
             sqli_agent = SQLiAgent(
                 target_url=url,
                 page_content=page_content,
@@ -219,6 +280,17 @@ class DASTAgent():
         with self._errors_lock:
             self.check_errors[check].setdefault(url, msg)
 
+    def _record_page_fetch_error(self, url: str, reason: str) -> None:
+        msg = str(reason or "page fetch failed").replace("\n", " ")
+        if self.captured_session is not None:
+            msg = self.captured_session.scrub_text(msg)
+        with self._errors_lock:
+            self.failed_page_fetches.setdefault(url, msg[:300])
+
+    def _page_fetch_error(self, url: str) -> str | None:
+        with self._errors_lock:
+            return self.failed_page_fetches.get(url)
+
     def _checks_that_never_ran(self) -> list[str]:
         """Checks that failed on every scanned URL."""
         if not self.urls:
@@ -230,6 +302,11 @@ class DASTAgent():
         partial = {name: len(by_url) for name, by_url in self.check_errors.items() if by_url}
         if partial:
             self.metadata["check_errors"] = {"urls_scanned": len(self.urls), "failed_urls_per_check": partial}
+        if self.failed_page_fetches:
+            self.metadata["page_fetch_errors"] = {
+                "urls_scanned": len(self.urls),
+                "failed_urls": len(self.failed_page_fetches),
+            }
         never = self._checks_that_never_ran()
         if never:
             reasons = "; ".join(
@@ -238,6 +315,12 @@ class DASTAgent():
             raise DastChecksDidNotRun(
                 f"The scan could not run its {', '.join(CHECK_LABELS[n] for n in never)} check(s) on any of the "
                 f"{len(self.urls)} URLs, so its results would be incomplete ({reasons[:600]})"
+            )
+        if self.urls and len(self.failed_page_fetches) >= len(self.urls):
+            first_reason = next(iter(self.failed_page_fetches.values()))
+            raise DastChecksDidNotRun(
+                f"The scan could not fetch page HTML on any of the {len(self.urls)} URLs, "
+                f"so its results would be incomplete ({first_reason[:600]})"
             )
 
     def _report_progress(self, completed: int, total: int):
@@ -256,19 +339,31 @@ class DASTAgent():
             found.extend(headers_future.result())
             page_content, documents = page_future.result()
 
-        auth_login_template = ""
-        try:
-            auth_login_template = get_auth_login_template(url, self.auth_requirements, session=self.captured_session)
-        except Exception as e:
-            console.print(f"Error building auth template for {url}: {e}", style="dim red")
+        if not page_content or not str(page_content).strip():
+            reason = self._page_fetch_error(url) or "empty HTML returned by headless page fetch"
+            self._record_page_fetch_error(url, reason)
+            err = RuntimeError(reason)
+            self._record_check_error("page", url, err)
+            self._record_check_error("xss", url, err)
+            self._record_check_error("sqli", url, err)
+            console.print(
+                f"Skipping page analysis, XSS, and SQLi checks for {url}: {reason}",
+                style="dim red",
+            )
+        else:
+            auth_login_template = ""
+            try:
+                auth_login_template = get_auth_login_template(url, self.auth_requirements, session=self.captured_session)
+            except Exception as e:
+                console.print(f"Error building auth template for {url}: {e}", style="dim red")
 
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            page_future = pool.submit(self._run_page_analysis, url, documents)
-            xss_future = pool.submit(self._run_xss, url, page_content or "", auth_login_template)
-            sqli_future = pool.submit(self._run_sqli, url, page_content or "", auth_login_template)
-            found.extend(page_future.result())
-            found.extend(xss_future.result())
-            found.extend(sqli_future.result())
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                page_future = pool.submit(self._run_page_analysis, url, documents)
+                xss_future = pool.submit(self._run_xss, url, page_content, auth_login_template)
+                sqli_future = pool.submit(self._run_sqli, url, page_content, auth_login_template)
+                found.extend(page_future.result())
+                found.extend(xss_future.result())
+                found.extend(sqli_future.result())
 
         if self.runtime.interval_between_requests:
             time.sleep(self.runtime.interval_between_requests)
@@ -333,6 +428,61 @@ class DASTAgent():
         if refused:
             self.metadata["egress"] = refused
 
+    def _allowed_scan_origins(self) -> set[tuple[str, str, int]]:
+        origins: set[tuple[str, str, int]] = set()
+        target_origin = _origin_tuple(self.url)
+        if target_origin[1]:
+            origins.add(target_origin)
+            if target_origin[0] == "http" and target_origin[2] == 80:
+                origins.add(("https", target_origin[1], 443))
+        if self.captured_session is not None and getattr(self.captured_session, "origin", None):
+            sess_origin = _origin_tuple(self.captured_session.origin)
+            if sess_origin[1]:
+                origins.add(sess_origin)
+        return origins
+
+    def _collect_priority_auth_urls(self, seed_urls: list[str] | None) -> list[str]:
+        """Collect in-scope authenticated priority URLs (post_login_url + discovered SPA routes)."""
+        candidates: list[str] = []
+        post_login = (getattr(self.captured_session, "post_login_url", None) or "").strip() if self.captured_session else ""
+        if post_login:
+            candidates.append(post_login)
+        for u in seed_urls or []:
+            s = str(u or "").strip()
+            if s:
+                candidates.append(s)
+        if not candidates:
+            return []
+
+        allowed = self._allowed_scan_origins()
+        kept: list[str] = []
+        for cand in dict.fromkeys(candidates):
+            parsed = urllib.parse.urlparse(cand)
+            if parsed.scheme not in ("http", "https") or _origin_tuple(cand) not in allowed:
+                continue
+            if self.include_url_patterns:
+                if not any(does_url_match_pattern(cand, pat) for pat in self.include_url_patterns):
+                    continue
+            elif self.exclude_url_patterns:
+                if any(does_url_match_pattern(cand, pat) for pat in self.exclude_url_patterns):
+                    continue
+            kept.append(cand)
+        return kept
+
+    def _merge_priority_auth_urls(self, crawled_urls: list[str], priority_urls: list[str]) -> list[str]:
+        """Ensure authenticated SPA/hash routes survive native_crawler and stay prioritized within max_urls."""
+        deduped_crawled = list(dict.fromkeys(crawled_urls))
+        if not priority_urls:
+            return deduped_crawled
+        additional = [str(u).strip() for u in (self.additional_urls_to_scan or []) if u and str(u).strip()]
+        additional_set = set(additional)
+        merged = list(dict.fromkeys([*priority_urls, *deduped_crawled]))
+        if self.max_urls is not None and int(self.max_urls) > 0:
+            non_additional = [u for u in merged if u not in additional_set][: int(self.max_urls)]
+            kept_additional = [u for u in merged if u in additional_set]
+            merged = list(dict.fromkeys([*non_additional, *kept_additional]))
+        return merged
+
     def _run(self):
         # STEP [ 0.5 ] : ----------------------- Establish & Verify Session (OTP / Session Import) --
         auth_type = getattr(self.auth_requirements, "auth_type", None) or "password"
@@ -378,14 +528,20 @@ class DASTAgent():
                 timeout_seconds=min(int(self.runtime.nuclei_timeout_seconds), 30),
             )
 
-        # SECURITY: Unpin third-party auth CDN hosts BEFORE Nuclei runs so Nuclei's non-origin-scoped
-        # setheader (Cookie/Authorization) can never leak session credentials to third-party CDNs.
-        if (
-            self.egress is not None
-            and self.captured_session is not None
-            and (self.captured_session.cookie_header or self.captured_session.extra_headers)
-        ):
-            self.egress.unpin_hosts(AUTH_LOGIN_CDN_HOSTS)
+        priority_auth_urls = self._collect_priority_auth_urls(seed_urls)
+
+        # SECURITY: Unpin third-party auth CDN hosts BEFORE Nuclei runs.
+        # - When Nuclei templates emit non-origin-scoped `setheader` actions (Cookie/Authorization),
+        #   unpin ALL AUTH_LOGIN_CDN_HOSTS (including www.gstatic.com) because EgressProxy is a
+        #   TCP-level SOCKS5 proxy and cannot strip HTTP headers inside TLS.
+        # - When no global `setheader` is emitted (e.g. origin-scoped localStorage/sessionStorage
+        #   only), unpin tracking/consent/Firebase hosts while keeping Flutter CanvasKit/font CDNs
+        #   pinned so Flutter web apps hydrate cleanly without leaking credentials.
+        if self.egress is not None and self.captured_session is not None:
+            if _session_uses_nuclei_setheader(self.captured_session):
+                self.egress.unpin_hosts(AUTH_LOGIN_CDN_HOSTS)
+            else:
+                self.egress.unpin_hosts(AUTH_TRACKING_CDN_HOSTS)
         if self.egress:
             self.egress.set_phase("scan")
 
@@ -397,10 +553,12 @@ class DASTAgent():
             exclude_url_patterns=self.exclude_url_patterns,
             egress=self.egress,
             extra_headers=self.captured_session.http_headers() if self.captured_session else None,
-            seed_urls=seed_urls or None,
+            seed_urls=priority_auth_urls or None,
         )
-        urls = list(dict.fromkeys(crawler.crawl()))
+        urls = self._merge_priority_auth_urls(crawler.crawl(), priority_auth_urls)
         metadata = crawler.metadata
+        if priority_auth_urls and isinstance(metadata, dict):
+            metadata["urls_included"] = list(urls)
         if self.captured_session is not None:
             metadata["auth_type"] = self.auth_requirements.auth_type
             metadata["auth_verified"] = bool(self.captured_session.verified)
@@ -508,6 +666,7 @@ class DASTAgent():
                             max_urls=min(self.max_urls, 50),
                             timeout_seconds=min(int(self.runtime.nuclei_timeout_seconds), 30),
                         )
+                priority_auth_urls = self._collect_priority_auth_urls(seed_urls)
                 crawler = Crawler(
                         url=self.url,
                         max_urls=self.max_urls,
@@ -516,9 +675,9 @@ class DASTAgent():
                         exclude_url_patterns=self.exclude_url_patterns,
                         egress=self.egress,
                         extra_headers=extra_headers,
-                        seed_urls=seed_urls or None,
+                        seed_urls=priority_auth_urls or None,
                 )
-                urls = crawler.crawl()
+                urls = self._merge_priority_auth_urls(crawler.crawl(), priority_auth_urls)
 
             if not len(urls)>0 : 
                 raise Exception("No Urls to crawl") 
@@ -537,3 +696,5 @@ class DASTAgent():
             safe_e = self.captured_session.scrub_auth_error(str(e)) if self.captured_session else str(e)
             console.print(f"Error in estimating credits: {type(e).__name__}: {safe_e[:240]}", style="dim red")
             return -1 
+        finally:
+            reap_orphan_browsers()

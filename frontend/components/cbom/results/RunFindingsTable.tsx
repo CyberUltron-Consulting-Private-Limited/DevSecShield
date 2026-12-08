@@ -53,6 +53,7 @@ import {
 import { InfoTip } from "@/components/ui/info-tip";
 import { ColumnChooser, useColumnPrefs } from "./ColumnChooser";
 import { rowOpenProps, RUN_TABLE_COLUMNS, STICKY_ACTIONS, type RunColumnId } from "./findingTable";
+import { showsBothScales, TWO_SCALES_NOTE } from "./scales";
 
 const IMPACTS: CbomImpact[] = ["Critical", "High", "Medium", "Low"];
 const IMPACT_TONE = { Critical: "red", High: "red", Medium: "amber", Low: "blue" } as const;
@@ -359,6 +360,10 @@ export function RunFindingsTable({
               : hasActiveFilters(filters) ? "No assets match these filters." : effectiveView === "findings" ? "No findings in this run." : "No assets match these filters."}
           </p>
         ) : (
+          <>
+          {showsBothScales(show("impact"), show("qgrade")) && (
+            <p className="text-xs text-zinc-500 dark:text-zinc-400" data-testid="run-results-scales-note">{TWO_SCALES_NOTE}</p>
+          )}
           <ScrollArea className={`w-full rounded-md border border-zinc-200 dark:border-zinc-800 ${VIEWPORT_MAX_H_TABLE} ${TABLE_WRAPPER_VISIBLE}`} data-testid="run-results-scroll">
             <Table className="min-w-max">
               <TableHeader>
@@ -519,6 +524,7 @@ export function RunFindingsTable({
             </Table>
             <ScrollBar orientation="horizontal" />
           </ScrollArea>
+          </>
         )}
 
         {pages > 1 && (

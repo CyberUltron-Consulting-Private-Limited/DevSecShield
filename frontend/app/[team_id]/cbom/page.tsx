@@ -124,6 +124,9 @@ import {
 import { IfAllowed } from "@/components/rbac/team-access";
 import { quantumReadinessBars } from "@/utils/cbomReadiness";
 import { NOT_ASSESSED_TEXT, notAssessedReason, riskScopeNames, riskScopeText, riskTone } from "@/utils/riskPosture";
+import { useListTab } from "@/utils/useListTab";
+
+const LIST_TABS = ["dashboard", "table", "quantum-risk"] as const;
 
 type ScanStatus = "pending" | "started" | "retry" | "failure" | "success" | "partial" | "not_started" | "cancelled";
 
@@ -547,8 +550,16 @@ function CBOMScanListDashboard({ dashboardData }: { dashboardData: CBOMDashboard
             {!dashboardData.top_risks || dashboardData.top_risks.length === 0 ? (
               <p className="text-center text-sm text-zinc-500 py-8">No cryptographic risk data yet</p>
             ) : (
-              <ScrollArea className="h-[280px] w-full">
-                <Table>
+              // staging QA round 4 N4-06: at 390 px the six columns are wider than the card; the table keeps its width
+              // (min-w-max, the header never clipped) and scrolls sideways inside the card, with a horizontal scroll
+              // bar and, on a phone, a line that says so (the inner table container must not clip: the scroll area
+              // scrolls, as on the run page's findings table)
+              <>
+              <p className="mb-1 text-xs text-zinc-500 dark:text-zinc-400 sm:hidden" data-testid="cbom-top-risks-scroll-hint">
+                Scroll sideways for every column →
+              </p>
+              <ScrollArea className="h-[280px] w-full [&_div:has(>table[data-slot=table])]:overflow-visible" data-testid="cbom-top-risks-scroll">
+                <Table className="min-w-max">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Algorithm{/* infotip-shared: the section title's tip explains the columns */}</TableHead>
@@ -586,7 +597,9 @@ function CBOMScanListDashboard({ dashboardData }: { dashboardData: CBOMDashboard
                   </TableBody>
                 </Table>
                 <ScrollBar orientation="vertical" />
+                <ScrollBar orientation="horizontal" />
               </ScrollArea>
+              </>
             )}
           </CardContent>
         </Card>
@@ -638,7 +651,8 @@ export default function CBOMPage() {
 
   // runs_list_error (the backend could not list the runs): rows fall back to sources_runs and a notice says so
   const listed = useMemo(() => rowsFromListResponse(query.data), [query.data]);
-  const [activeTab, setActiveTab] = useState("dashboard");
+  // the Dashboard / Table tab lives in the URL (?tab=table), so Back from a scan's results returns to it (m4-5)
+  const [activeTab, setActiveTab] = useListTab(LIST_TABS, "dashboard");
 
   // Live progress of active runs without re-fetching the list (whose build loads every Sources asset): poll each
   // active run's GET /runs/{id} every 15 s, only while the Table tab is open (and the browser tab is visible:

@@ -35,8 +35,11 @@ export default function DASTPage() {
       const d = q.state.data;
       const st = d?.scan_status;
       if (st !== "pending" && st !== "started") return false;
-      // Poll every 2s during early auth / active live OTP challenge so the OTP card & verification stay snappy.
-      if (st === "started" && (d?.info?.otp_challenge || (d?.info?.current ?? 0) <= 10)) {
+      // Poll every 2s during pending startup, early auth, or active live OTP challenge so the OTP card & verification stay snappy.
+      if (
+        st === "pending" ||
+        (st === "started" && (d?.info?.otp_challenge || (d?.info?.current ?? 0) <= 10))
+      ) {
         return 2_000;
       }
       return 6_000;
@@ -90,7 +93,7 @@ export default function DASTPage() {
   const isInProgress = scan_status === "pending" || scan_status === "started";
   const progress =
     isInProgress && scanInfo?.current != null ? { current: scanInfo.current } : undefined;
-  const otpChallenge = scan_status === "started" ? scanInfo?.otp_challenge : undefined;
+  const otpChallenge = isInProgress ? scanInfo?.otp_challenge : undefined;
   const failureReason = scan_status === "failure" ? scanFailureMessage(query.data) : null;
 
   return (

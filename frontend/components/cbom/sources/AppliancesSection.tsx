@@ -4,6 +4,7 @@
 // commands) and PAN-OS / F5 BIG-IP (API GETs) through a scan node.  Kind "appliance" in
 // backend/utilities/cbom_sources/kinds.py (ApplianceConfig); collector scan_node/zs_scan_node/collectors/appliance.py.
 
+import { isSourceName, SOURCE_NAME_ERROR } from "./sourceName";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CirclePlay, Loader2, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
@@ -188,7 +189,7 @@ function ApplianceForm({
     const hosts = lines(targets);
     const portNumber = Number(port);
     const next: Record<string, string | null> = {
-      name: /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(name.trim()) ? null : "Use letters, digits, spaces, . _ - (64 at most)",
+      name: isSourceName(name.trim()) ? null : SOURCE_NAME_ERROR,
       targets: hosts.length === 0 ? "Enter at least one address" : hosts.find((h) => !HOST_RE.test(h)) ? "One address or host name per line" : null,
       port: port && !(Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535) ? "1 to 65535" : null,
       secret: secret ? null : vendor === "panos" ? "Paste the API key of a read-only admin" : "Enter the read-only account's password",

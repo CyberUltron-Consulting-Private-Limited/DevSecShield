@@ -24,6 +24,8 @@ import contextlib
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from aibom.model.component import (
     InfraComponent,
     MetadataComponent,
@@ -40,10 +42,21 @@ from aibom.model.result import (
 )
 from aibom.scan.parsers.config_json import parse_config
 from aibom.scan.parsers.dataset_card import parse_dataset_card
-from aibom.scan.parsers.model_card import ParsedModelCard, parse_model_card
-from aibom.scan.parsers.model_file import find_model_files, model_file_ref, sha256_hash
+from aibom.scan.parsers.frontmatter import split_frontmatter
+from aibom.scan.parsers.model_card import (
+    ParsedModelCard,
+    parse_model_card,
+    readme_is_model_card,
+    ref_slug,
+)
+from aibom.scan.parsers.model_file import (
+    MODEL_FILE_SUFFIXES,
+    find_model_files,
+    model_file_ref,
+    sha256_hash,
+)
 from aibom.scan.registry import ScanContext, Scanner, register
-from aibom.scan.safe_files import is_regular_file
+from aibom.scan.safe_files import is_regular_file, read_text
 
 _MODEL_CARD_NAMES = {"model_card.md", "modelcard.md"}
 
@@ -60,10 +73,52 @@ def _markdown_files(root: Path) -> list[Path]:
 
 
 def _find_model_card(root: Path) -> Path | None:
-    for p in _markdown_files(root):
+    """The folder's model card: ``MODEL_CARD.md`` / ``modelcard.md``, else a
+    Hugging Face style ``README.md`` whose front matter is model-card metadata
+    (``scan/parsers/model_card.readme_is_model_card``: a model-specific key, or
+    ``license`` / ``name`` beside weights in this folder; never a Space or dataset
+    card; review 6235087631 of #556, M1). Any other README is the project's."""
+    files = _markdown_files(root)
+    for p in files:
         if p.name.lower() in _MODEL_CARD_NAMES:
             return p
+    for p in files:
+        if p.name.lower() == "readme.md" and _readme_card(p):
+            return p
     return None
+
+
+def _readme_card(path: Path) -> bool:
+    text = read_text(path)
+    if not text:
+        return False
+    try:
+        fm, _body = split_frontmatter(text)
+    except yaml.YAMLError:
+        return False
+    if not fm:
+        return False
+    home = path.parent
+    # weights directly in the README's own folder (not below it)
+    has_weights = any(
+        p.suffix.lower() in MODEL_FILE_SUFFIXES and is_regular_file(p)
+        for p in home.iterdir()
+    )
+    return readme_is_model_card(fm, has_weights)
+
+
+def _model_homes(root: Path) -> list[Path]:
+    """The folders that can hold a model's card: the repository root and every
+    folder holding a weight file (a weight-variant folder's parent: ``onnx/``,
+    ``openvino/`` …). Sorted, root first."""
+    homes: set[Path] = set()
+    for wf in find_model_files(root):
+        home = wf.parent
+        if home != root and home.name.lower() in _VARIANT_DIRS:
+            home = home.parent
+        if home != root:
+            homes.add(home)
+    return [root, *sorted(homes)]
 
 
 def _find_dataset_cards(root: Path) -> list[Path]:
@@ -246,8 +301,13 @@ class ModelRepoScanner(Scanner):
     order = 20  # runs after framework producers so depends_on edges can resolve
 
     def matches(self, root: Path) -> bool:
+        # a card can also sit in a folder that holds weights (q3 N3)
         card = _find_model_card(root)
-        return card is not None or is_regular_file(root / "config.json")
+        return (
+            card is not None
+            or is_regular_file(root / "config.json")
+            or bool(find_model_files(root))
+        )
 
     def scan(self, ctx: ScanContext) -> None:
         root = ctx.root
@@ -269,19 +329,53 @@ class ModelRepoScanner(Scanner):
                     ),
                 )
 
-        card_path = _find_model_card(root)
-        card = parse_model_card(card_path) if card_path else None
+        # A model's card sits in its own folder: the repository root's card, and
+        # the card next to the weights of a model kept in a sub-folder (a Hugging
+        # Face model folder: README.md + model.safetensors; QA stg4 q3 N3)
+        for home in _model_homes(root):
+            self._scan_card(ctx, home)
+
+    def _scan_card(self, ctx: ScanContext, home: Path) -> None:
+        root = ctx.root
+        card_path = _find_model_card(home)
+        # a card with no name: names the model after its folder (the repository's
+        # name for the root's card)
+        fallback = ctx.root_name if home == root else home.name
+        if card_path is None:
+            return
+        card = parse_model_card(card_path, fallback)
         if card is None:
             return
+        if ctx.has_ref(card.bom_ref):
+            # two folders' cards name one model (or two names slug alike): the second
+            # keeps its folder in its ref, then a number; refs stay slugs (M2)
+            base = f"{card.bom_ref}-{ref_slug(home.relative_to(root).as_posix())}"
+            card.bom_ref, n = base, 2
+            while ctx.has_ref(card.bom_ref):
+                card.bom_ref, n = f"{base}-{n}", n + 1
 
-        config_params = parse_config(root / "config.json")
+        config_params = parse_config(home / "config.json")
         weights = own_weight_files(root, card_path)
         model = _build_model(card, config_params, weights)
+        # the card the model was read from: its row's location, and the mark of a
+        # model its author documented (never a shadow / unknown model; q3 N4)
+        card_rel = card_path.relative_to(root).as_posix()
+        model.properties = {
+            **(model.properties or {}),
+            "aibom:model_card": card_rel,
+            "discovery:source": card_rel,
+        }
         ctx.add_component(model)
-        ctx.subject = card.application or MetadataComponent(
-            name=card.name, version=card.version
-        )
-        ctx.properties = _bom_properties(card)
+        if home == root:
+            ctx.subject = card.application or MetadataComponent(
+                name=card.name, version=card.version
+            )
+            ctx.properties = _bom_properties(card)
+        else:
+            # a sub-folder card adds BOM-level facts the root card did not state; it
+            # never overrides them (review 6235087631 of #556, n3)
+            for key, value in _bom_properties(card).items():
+                ctx.properties.setdefault(key, value)
 
         # Link the model to each of ITS weight files (emitted as its own component by
         # the model-file scanner, which runs first) via a depends_on edge; a vendored
