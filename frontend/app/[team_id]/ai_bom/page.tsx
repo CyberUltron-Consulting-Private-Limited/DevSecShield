@@ -634,8 +634,9 @@ export default function AIBOMPage() {
       <div className="flex-1 p-8 overflow-auto">
         <div className="max-w-7xl mx-auto">
           {/* Header */}
-          <div className="flex items-center justify-between mb-6">
-            <div>
+          {/* stacked below sm, as the CBOM list (QA stg4 q3 Q3-14: at 390 the title wrapped a word per line) */}
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between mb-6">
+            <div className="min-w-0">
               <h1 className="text-3xl font-bold text-zinc-900 dark:text-white mb-2">AI BOM Scans</h1>
               <p className="text-zinc-600 dark:text-zinc-400">AI Bill of Materials — analyze AI assets, providers, and governance readiness across your codebase.</p>
             </div>

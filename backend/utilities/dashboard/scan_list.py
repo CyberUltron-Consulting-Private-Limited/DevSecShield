@@ -1950,7 +1950,6 @@ def generate_cbom_dashboard_data(scans: list[Scan], sources: Any = None, *, team
 
 
 AI_BOM_RISK_SCORE_FOR_IMPACT = {"critical": 10.0, "high": 7.5, "medium": 5.0, "low": 2.5}
-AI_BOM_MODEL_COMPONENT_TYPES = {"local_model_file", "huggingface_model", "embedding_model"}
 
 
 def _ai_bom_results(scan: Scan) -> list:
@@ -2035,6 +2034,16 @@ def generate_ai_bom_dashboard_data(scans: list[Scan], profile: Any = None) -> di
             continue
         if partial_ai_bom_scan(scan):
             partial_scan_ids.append(scan.id)
+        # governance readiness: the scans' regulatory checks summed, the results card's and the PDF's basis (QA3 N4).
+        # Every scan the tile reads adds its card's counts, one with no AI component too: its organisational checks
+        # still need evidence on its card, so the tile's pass / fail / needs-evidence are the sums of the cards of
+        # ``risk_posture_scope.scan_ids`` (QA stg4 q3 N8: 655 on the tile against 665 on the cards)
+        _ai_bom_compliance = (
+            scan.scan_data.get("ai_bom_compliance")
+            if isinstance(scan.scan_data, dict)
+            else None
+        )
+        team_readiness = add_readiness(team_readiness, readiness(_ai_bom_compliance, profile))
         results = _ai_bom_results(scan)
         if not results:
             continue
@@ -2115,13 +2124,6 @@ def generate_ai_bom_dashboard_data(scans: list[Scan], profile: Any = None) -> di
             })
 
         # Framework FAIL counts from ai_bom_compliance (mirrors single-scan dashboard)
-        _ai_bom_compliance = (
-            scan.scan_data.get("ai_bom_compliance")
-            if isinstance(scan.scan_data, dict)
-            else None
-        )
-        # governance readiness: the scans' regulatory checks summed, the results card's and the PDF's basis (QA3 N4)
-        team_readiness = add_readiness(team_readiness, readiness(_ai_bom_compliance, profile))
         if isinstance(_ai_bom_compliance, dict):
             for _fw_key, _fw in _ai_bom_compliance.items():
                 if _fw_key == "disclaimer" or not isinstance(_fw, dict):

@@ -260,11 +260,12 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
 
     elif scan_type == "ai_bom":
         from backend.utilities.cbom_sources.cbom_rows import display_row
-        from backend.utilities.dashboard.aibom_secret import remask
+        from backend.utilities.dashboard.aibom_secret import remask, restore_secret_row
 
         findings_fetched = get_findings_for_scan_id(scan_id=scan_id)
         for finding in findings_fetched:
-            fd = display_row(finding.get("finding_data", {}))
+            # a key stored before readable names: its label and the rotate / revoke fix (review 6235087631, m2)
+            fd = restore_secret_row(display_row(finding.get("finding_data", {})))
             findings.append({
                 "id": str(finding["_id"]),
                 "jira_issue_key": _jira_issue_key(finding),

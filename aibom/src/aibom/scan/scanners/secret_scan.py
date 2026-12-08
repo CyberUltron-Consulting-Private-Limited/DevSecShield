@@ -75,6 +75,29 @@ _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("huggingface_token", re.compile(r"hf_[A-Za-z0-9]{16,}")),
     ("aws_access_key_id", re.compile(r"AKIA[0-9A-Z]{16}")),
 )
+#: a secret kind -> (what a reader calls it, the provider the credential is for); a
+#: generic assignment names no provider (QA stg4 q3 N5: the page printed
+#: "aws_access_key_id", provider "Not applicable (credential)")
+SECRET_KINDS: dict[str, tuple[str, str | None]] = {
+    "anthropic_api_key": ("Anthropic API key", "anthropic"),
+    "openai_api_key": ("OpenAI API key", "openai"),
+    "huggingface_token": ("Hugging Face access token", "huggingface"),
+    "aws_access_key_id": ("AWS access key ID", "aws"),
+    "generic_credential": ("Hardcoded credential", None),
+}
+#: what to do about a leaked key: it is compromised once committed
+SECRET_FIX = (
+    "Rotate or revoke this credential at its provider now (it is exposed to everyone "
+    "who can read the repository or its history), remove it from the code and from "
+    "the git history (git filter-repo or BFG), and load it at run time from a secret "
+    "manager or an environment variable."
+)
+
+
+def secret_label(kind: str) -> str:
+    return SECRET_KINDS.get(kind, (kind.replace("_", " "), None))[0]
+
+
 # Generic: NAME = "value" / NAME: "value" where NAME hints at a credential.
 _GENERIC_ASSIGN = re.compile(
     r"""(?P<name>[A-Za-z][A-Za-z0-9_]*"""
@@ -255,27 +278,28 @@ class SecretScanner(Scanner):
             # stable across processes (``hash()`` is salted per run)
             digest = int(hashlib.sha256(value.encode()).hexdigest(), 16) % (10**10)
             bom_ref = f"secret-{digest}"
-            comp = SecretComponent(
-                bom_ref=bom_ref,
-                name=info["kind"],
-                properties={
-                    "secret:kind": info["kind"],
-                    "secret:masked": _mask(value),
-                    "discovery:source": info["location"],
-                    # the SARIF result's region (QA stg3 Q3-13)
-                    "discovery:line": str(info["line"]),
-                },
-            )
+            label, provider = SECRET_KINDS.get(info["kind"], (info["kind"], None))
+            props = {
+                "secret:kind": info["kind"],
+                "secret:masked": _mask(value),
+                "discovery:source": info["location"],
+                # the SARIF result's region (QA stg3 Q3-13)
+                "discovery:line": str(info["line"]),
+            }
+            if provider:
+                props["secret:provider"] = provider
+            comp = SecretComponent(bom_ref=bom_ref, name=label, properties=props)
             ctx.add_component(comp)
             ctx.add_flag(
                 "HARDCODED_SECRET",
                 bom_ref,
                 severity="error",  # SARIF error == High impact
                 message=(
-                    f"Hardcoded {info['kind']} detected in {info['location']} "
-                    f"({_mask(value)}); move it to a secret manager / env var."
+                    f"Hardcoded {label} detected in {info['location']} "
+                    f"({_mask(value)}); rotate or revoke it, remove it from the git "
+                    "history and load it from a secret manager."
                 ),
             )
 
 
-__all__ = ["SecretScanner"]
+__all__ = ["SECRET_FIX", "SECRET_KINDS", "SecretScanner", "secret_label"]

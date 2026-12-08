@@ -54,6 +54,7 @@ from aibom.owasp import OWASP_LLM_LABELS as _OWASP_2025_LABELS
 from aibom.owasp import categories_for_component as _owasp_categories
 from aibom.scan.parsers.license_resolver import resolve_license
 from aibom.scan.pipeline import scan_repo
+from aibom.scan.scanners.secret_scan import SECRET_FIX
 
 # --- enum mappings (values mirror worker helpers/context/enums.py) ---------- #
 
@@ -67,6 +68,12 @@ SELF_HOSTED_MODEL_SERVER = "self_hosted_model_server"
 # a model run by a self-hosted model server (an Ollama tag): no weight file in the
 # repository, no hosted vendor product (review 6062066749 of #498, m6)
 SELF_HOSTED_MODEL = "self_hosted_model"
+# a model its author documented with a model card in the repository (MODEL_CARD.md, a
+# Hugging Face README.md): a known, governed model, never a bare weight file or shadow
+# AI (QA staging round 4, q3 N4)
+CARDED_MODEL = "local_model"
+#: the model property naming the card a model was read from (scan/scanners/model_repo)
+MODEL_CARD_PROPERTY = "aibom:model_card"
 _SERVICE_KINDS = ("service", "cloud_service", "endpoint")
 _KIND_TO_AI_TYPE = {
     # a model the scan saw served by a provider is external_provider (see
@@ -128,6 +135,8 @@ _CODE_FIX = {
     "unknown.",
     "UNSANCTIONED_COMPONENT": "Review this component against the AI allowlist; "
     "sanction it or remove it from the deployment.",
+    # a leaked key: rotate / revoke, purge from history, use a secret manager (q3 N5)
+    "HARDCODED_SECRET": SECRET_FIX,
 }
 _DEFAULT_FIX = "Review this AI/ML component and bring it under AI governance."
 
@@ -180,6 +189,9 @@ def _provider(
     (cloud vendor, ``pypi``, ``credential``, or ``local``).
     """
     props = props or {}
+    # a leaked key is for its provider's account (an AWS access key: AWS; q3 N5)
+    if props.get("secret:provider"):
+        return str(props["secret:provider"])
     # where the model runs, as the linker resolved it (Bedrock for an
     # ``anthropic.claude-…`` id, Groq for Llama behind the Groq API): never the
     # vendor's name when another platform serves it (QA round 2, Q2-06)
@@ -266,6 +278,10 @@ def _component_type(
         return "external_provider"
     if kind == "model" and comp is not None and _self_hosted_model(comp, result):
         return SELF_HOSTED_MODEL
+    if kind == "model" and comp is not None and (comp.properties or {}).get(
+        MODEL_CARD_PROPERTY
+    ):
+        return CARDED_MODEL
     if kind in _SERVICE_KINDS and comp is not None and _is_local_server(comp):
         # a self-hosted model server on the machine (Ollama on localhost): inside
         # the trust boundary, never an external provider (#498 round 3 follow-up)
@@ -729,6 +745,7 @@ def run_native_scan(
     progress: ProgressCb | None = None,
     attestations: dict[str, dict[str, str]] | None = None,
     document_id: str | None = None,
+    name: str | None = None,
 ) -> ScanResult:
     """Invoke the engine: scan the target, then run compliance. Lanes intact.
 
@@ -740,7 +757,7 @@ def run_native_scan(
     requirement flips to ``pass_with_evidence`` (the evidence-attachment path).
     """
     _report(progress, 10, "scanning repository for AI components")
-    result = scan_repo(target, level=level, allowlist=allowlist)
+    result = scan_repo(target, level=level, allowlist=allowlist, name=name)
     # the real scan time: every BOM / SPDX / SARIF of this scan carries it
     from aibom.emit.identity import utc_now
 
@@ -762,6 +779,7 @@ def scan_to_devsecshield(
     progress: ProgressCb | None = None,
     attestations: dict[str, dict[str, str]] | None = None,
     document_id: str | None = None,
+    name: str | None = None,
 ) -> dict[str, Any]:
     """One-call entry for the worker: scan + normalize -> locked run-object.
 
@@ -776,6 +794,7 @@ def scan_to_devsecshield(
         progress=progress,
         attestations=attestations,
         document_id=document_id,
+        name=name,
     )
     out = normalize(result, duration_of_scan=time.monotonic() - start)
     _report(progress, 100, "scan complete")

@@ -156,6 +156,10 @@
       },
       "properties": [
         {
+          "name": "aibom:model_card",
+          "value": "MODEL_CARD.md"
+        },
+        {
           "name": "clinical:body_part",
           "value": "chest"
         },
@@ -178,6 +182,10 @@
         {
           "name": "clinical:uses_sensitive_personal_information",
           "value": "yes"
+        },
+        {
+          "name": "discovery:source",
+          "value": "MODEL_CARD.md"
         },
         {
           "name": "regulatory:device_class",

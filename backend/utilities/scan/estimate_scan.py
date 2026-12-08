@@ -151,6 +151,13 @@ def _estimation_failure(task_result, scan_type: str | None = None) -> HTTPExcept
     clone = _clone_failure(text)
     if clone is not None:
         return clone
+    # an uploaded AI BOM the import refuses (above its caps, not CycloneDX, not JSON) is refused at the estimate with
+    # the worker's sentence, before any credit is charged (QA staging round 4, q3 N6)
+    if scan_type == "ai_bom" and any(token in lowered for token in (
+            "the uploaded ai bom is too large to import", "is not a cyclonedx json ai bom",
+            "the uploaded file is not valid json")):
+        sentence = text[text.lower().find("the uploaded"):] if "the uploaded" in lowered else text
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=sentence[:600])
     return HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail="Credit estimation failed, please try again later",

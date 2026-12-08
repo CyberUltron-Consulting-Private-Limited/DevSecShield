@@ -110,6 +110,28 @@ def is_cyclonedx(doc: Any) -> bool:
     return isinstance(doc, dict) and doc.get("bomFormat") == "CycloneDX"
 
 
+NOT_JSON = (
+    "The uploaded file is not valid JSON. Upload the CycloneDX (JSON) AI BOM."
+)
+
+
+def check_upload(path: str) -> dict[str, Any]:
+    """Read an uploaded AI BOM and refuse it, with the reason, when the import would: not JSON, not CycloneDX, or
+    above the import caps (``ValueError``). The estimate calls this before any credit is charged (QA staging round 4,
+    q3 N6: an oversized BOM was refused only after Start, 0.01 credit charged); the import calls it again."""
+    from aibom.integrations.bom_import import check_size
+
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            doc = json.load(fh)
+    except ValueError:
+        raise ValueError(NOT_JSON) from None
+    if not is_cyclonedx(doc):
+        raise ValueError(NOT_CYCLONEDX)
+    check_size(doc)  # an oversized BOM is refused at once, with the limits
+    return doc
+
+
 def import_ai_bom_file(
     path: str,
     llm_review: Callable[[dict[str, Any]], list[Any]] | None = None,
@@ -118,13 +140,9 @@ def import_ai_bom_file(
     """The worker's run-object for an uploaded AI BOM: the engine's import of the file, plus the grounded LLM
     advisories attached to the rows they cite (``advisories``) and ``ai_bom_llm_review`` saying how many were kept
     and dropped. The rows, counts and documents never depend on the LLM."""
-    from aibom.integrations.bom_import import bom_size, check_size, import_to_devsecshield
+    from aibom.integrations.bom_import import bom_size, import_to_devsecshield
 
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        doc = json.load(fh)
-    if not is_cyclonedx(doc):
-        raise ValueError(NOT_CYCLONEDX)
-    check_size(doc)  # an oversized BOM is refused at once, with the limits
+    doc = check_upload(path)
     out = import_to_devsecshield(doc, document_id=document_id)
     review: list[Any] = []
     status = "not_run"
@@ -156,4 +174,4 @@ def import_ai_bom_file(
     return out
 
 
-__all__ = ["GROUNDED_BASIS", "LLM_REVIEW_MAX_NODES", "NOT_CYCLONEDX", "ground_llm_findings", "import_ai_bom_file", "is_cyclonedx"]
+__all__ = ["GROUNDED_BASIS", "LLM_REVIEW_MAX_NODES", "NOT_CYCLONEDX", "NOT_JSON", "check_upload", "ground_llm_findings", "import_ai_bom_file", "is_cyclonedx"]

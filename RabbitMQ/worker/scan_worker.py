@@ -754,20 +754,28 @@ try:
                     scan_binaries=scan_binaries,
                     state_update_writer=state_update_writer,
                 )
-                return scan_to_devsecshield(
-                    str(agent.directory), level=4, progress=_progress,
-                    document_id=document_id,
-                )
+                try:
+                    return scan_to_devsecshield(
+                        str(agent.directory), level=4, progress=_progress,
+                        document_id=document_id, name=agent.repo_name,
+                    )
+                finally:  # the clone is only needed for the scan
+                    agent.clean_up()
             elif zip_context:
+                # the agent extracts the upload and, for a one-folder archive (GitHub "Download ZIP"), moves that
+                # folder's content up: the scan starts at the repository's root (QA staging round 4, q3 N1)
                 agent = AIBOMAgent(
                     zip_context=zip_context,
                     scan_binaries=scan_binaries,
                     state_update_writer=state_update_writer,
                 )
-                return scan_to_devsecshield(
-                    str(agent.directory), level=4, progress=_progress,
-                    document_id=document_id,
-                )
+                try:
+                    return scan_to_devsecshield(
+                        str(agent.directory), level=4, progress=_progress,
+                        document_id=document_id, name=agent.repo_name,
+                    )
+                finally:  # the extracted upload is only needed for the scan
+                    agent.clean_up()
             elif file_context:
                 # An uploaded AI-BOM file: the engine imports it (results, counts, CycloneDX / SPDX / SARIF from the
                 # file; QA stg3 Q3-02); the LLM review only adds advisories grounded in the file's components.

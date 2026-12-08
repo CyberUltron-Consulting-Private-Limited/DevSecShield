@@ -38,7 +38,7 @@ import { handleApiError } from "@/utils/error-handler";
 import { refreshCreditBalance } from "@/utils/creditBalance";
 import { stateAfterError } from "@/utils/scanErrorRecovery";
 import { ScanRequestError } from "@/components/scan-request-error";
-import { scanFailureMessage } from "@/utils/scanFailure";
+import { failsTheSameWayAgain, scanFailureMessage } from "@/utils/scanFailure";
 import { refreshCredits } from "@/utils/creditRefresh";
 import { RerunNotice, RunAgainButton, useRerunPrefill } from "@/components/scan-run-again";
 import { CancelledScanPanel, CancelScanButton } from "@/components/scan-cancel";
@@ -207,7 +207,9 @@ export function AiBomOptionsSidebar({
   const creditsInvalid = estimatedCredits === -1;
   const canRunScan = estimationProcessDone && !creditsInvalid;
 
-  const failureMessage = scanFailureMessage(query.data);
+  // an oversized or unreadable upload fails the same way again: no "Run again" for it (QA stg4 q3 N6)
+  const rerunnable = !failsTheSameWayAgain(query.data);
+  const failureMessage = scanFailureMessage(query.data, { rerunnable });
   useEffect(() => {
     if (query.data?.scan_status === "success") {
       setOptionsSidebarState("done");
@@ -485,10 +487,10 @@ export function AiBomOptionsSidebar({
       {optionsSidebarState === "error" && (
         <div className="p-6 flex flex-col items-center justify-center min-h-[200px] space-y-4">
           <p className="text-red-400 text-center">
-            {query.data?.scan_status === "failure" ? scanFailureMessage(query.data) : (error_message ?? "The request failed. Try again.")}
+            {query.data?.scan_status === "failure" ? failureMessage : (error_message ?? "The request failed. Try again.")}
           </p>
           {query.data?.scan_status === "failure" ? (
-            <RunAgainButton type="ai_bom" teamId={team_id} scan={query.data} />
+            rerunnable ? <RunAgainButton type="ai_bom" teamId={team_id} scan={query.data} /> : null
           ) : (
             <Button
               variant="ghost"

@@ -180,6 +180,9 @@ def clone_repo_from_context(
 class ZipContext(BaseModel):
     bucket_name: str = Field(..., description="The name of the bucket with zip file of the project to scan.")
     object_name: str = Field(..., description="The name of the object with zip file of the project to scan.")
+    # the uploaded archive's file name: a flat upload's repository is named after it, never after the random
+    # extraction directory (AI BOM, review 6235087631 of #556, m1); absent from older backends
+    upload_name: str | None = Field(default=None, description="The uploaded archive's file name.")
 
 
 # SECURITY: Safe zip extraction limits

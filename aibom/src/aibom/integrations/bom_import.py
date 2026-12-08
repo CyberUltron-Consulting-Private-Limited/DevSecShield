@@ -24,9 +24,11 @@ from pathlib import Path
 from typing import Any
 
 from aibom import compliance as _compliance
-from aibom.emit.identity import utc_now
+from aibom.emit.cyclonedx import GENERATED_PROPERTY
+from aibom.emit.identity import TOOL_NAMES, utc_now
 from aibom.integrations.devsecshield import normalize
 from aibom.model.component import (
+    Considerations,
     DatasetComponent,
     FrameworkComponent,
     Hash,
@@ -48,6 +50,7 @@ from aibom.model.result import (
 )
 from aibom.scan.registry import ScanContext
 from aibom.scan.scanners.model_file_scan import WeightFileLicence
+from aibom.scan.scanners.secret_scan import SECRET_KINDS
 from aibom.score.scorer import score_result
 
 #: metadata property naming where the inventory came from (an uploaded file)
@@ -119,7 +122,9 @@ def _props(node: dict[str, Any]) -> dict[str, str]:
     for p in node.get("properties") or []:
         if isinstance(p, dict) and p.get("name") is not None:
             name = str(p["name"])
-            if name == "dss:compliance":  # the platform's per-row control map
+            if name in ("dss:compliance", GENERATED_PROPERTY):
+                # the platform's per-row control map; the generated-parts mark
+                # (read by _model_card, written back by the emitter)
                 continue
             out.setdefault(name, str(p.get("value", "")))
     return out
@@ -139,12 +144,48 @@ def _licenses(node: dict[str, Any]) -> list[dict] | None:
     return out or None
 
 
-def _model_card(node: dict[str, Any]) -> ModelCard:
+def _generated(node: dict[str, Any], ours: bool) -> set[str]:
+    """The parts of a model's entry the platform generated (QA stg4 q3 N2): the
+    ``aibom:generated`` property our emitter writes; in a BOM our tool emitted before
+    that property existed, the considerations of a model referenced in code
+    (``modelref-``), the only ones it ever derived. A third-party BOM states none."""
+    out: set[str] = set()
+    for p in node.get("properties") or []:
+        if isinstance(p, dict) and p.get("name") == GENERATED_PROPERTY:
+            out.update(x.strip() for x in str(p.get("value") or "").split(","))
+    if ours and str(node.get("bom-ref") or "").startswith("modelref-"):
+        out.add(_CONSIDERATIONS)
+    out.discard("")
+    return out
+
+
+_CONSIDERATIONS = "modelCard.considerations"
+_OUT_OF_SCOPE = "Out of scope: "
+
+
+def _derived_considerations(cons: dict[str, Any]) -> Considerations:
+    """Generated considerations, kept as generated: shown and re-emitted, never
+    documented intended use, users or limitations for a check."""
+    limits = [str(t) for t in cons.get("technicalLimitations") or []]
+    return Considerations(
+        use_cases=[str(u) for u in cons.get("useCases") or []],
+        technical_limitations=[t for t in limits if not t.startswith(_OUT_OF_SCOPE)],
+        out_of_scope=[
+            t[len(_OUT_OF_SCOPE):] for t in limits if t.startswith(_OUT_OF_SCOPE)
+        ],
+        derived=True,
+    )
+
+
+def _model_card(node: dict[str, Any], ours: bool = False) -> ModelCard:
     card = node.get("modelCard") if isinstance(node.get("modelCard"), dict) else {}
     params = card.get("modelParameters") or {}
     cons = card.get("considerations") or {}
     approach = params.get("approach") or {}
-    uses = cons.get("useCases") or []
+    generated = _CONSIDERATIONS in _generated(node, ours) and isinstance(cons, dict)
+    # a third-party BOM's use cases are its author's statement of intended use; the
+    # platform's own generated text is not (an export re-imported passed EUAIACT-1)
+    uses = [] if generated else (cons.get("useCases") or [])
     return ModelCard(
         approach_type=approach.get("type") if isinstance(approach, dict) else None,
         task=params.get("task"),
@@ -156,6 +197,7 @@ def _model_card(node: dict[str, Any]) -> ModelCard:
             if isinstance(d, dict) and d.get("ref")
         ],
         intended_use="; ".join(str(u) for u in uses) or None,
+        considerations=_derived_considerations(cons) if generated and cons else None,
     )
 
 
@@ -175,18 +217,24 @@ def _common(node: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _component(node: dict[str, Any]) -> Any:
+def _component(node: dict[str, Any], ours: bool = False) -> Any:
     kind = str(node.get("type") or "")
     common = _common(node)
     props = common["properties"] or {}
     if kind == "machine-learning-model":
         if props.get("model:weight_file") == "true":
             return ModelFileComponent(**common)
-        return ModelComponent(**common, model_card=_model_card(node))
+        return ModelComponent(**common, model_card=_model_card(node, ours))
     if kind in ("library", "framework"):
         return FrameworkComponent(**common)
     if kind == "data":
         if "secret:kind" in props:
+            kind_ = props["secret:kind"]
+            label, provider = SECRET_KINDS.get(kind_, (common["name"], None))
+            if common["name"] == kind_:  # a BOM emitted before the readable names
+                common["name"] = label
+            if provider and "secret:provider" not in props:
+                common["properties"] = {**props, "secret:provider": provider}
             return SecretComponent(**common)
         return DatasetComponent(**common)
     if kind in ("platform", "container", "device", "operating-system"):
@@ -273,8 +321,9 @@ def _graph_flags(ctx: ScanContext) -> None:
                 message=(
                     f"The uploaded AI BOM records a hardcoded {comp.name} "
                     f"({props.get('secret:masked', 'masked')}) at "
-                    f"{props.get('discovery:source', 'an unstated location')}; move "
-                    "it to a secret manager / env var."
+                    f"{props.get('discovery:source', 'an unstated location')}; "
+                    "rotate or revoke it, remove it from the git history and load "
+                    "it from a secret manager."
                 ),
             )
         elif comp.kind == "dataset" and not is_deidentified(comp):
@@ -301,6 +350,18 @@ def _new_node(seen: set[str], node: Any) -> bool:
     return True
 
 
+def _emitted_by_us(doc: dict[str, Any]) -> bool:
+    """The BOM names this platform's AI BOM tool in ``metadata.tools``."""
+    raw = doc.get("metadata")
+    meta: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    tools = meta.get("tools")
+    comps = tools.get("components") if isinstance(tools, dict) else tools
+    return any(
+        isinstance(t, dict) and t.get("name") == TOOL_NAMES["aibom"]
+        for t in comps or []
+    ) if isinstance(comps, list) else False
+
+
 def result_from_cyclonedx(doc: Any) -> ScanResult:
     """Build a scored ScanResult from a CycloneDX JSON BOM (components, services,
     dependencies, metadata properties). Raises :class:`NotACycloneDxBom`."""
@@ -310,9 +371,10 @@ def result_from_cyclonedx(doc: Any) -> ScanResult:
     with tempfile.TemporaryDirectory() as empty:
         ctx = ScanContext(Path(empty))  # no file is read: the graph rules only
         seen: set[str] = set()
+        ours = _emitted_by_us(doc)
         for node in doc.get("components") or []:
             if _new_node(seen, node):
-                ctx.add_component(_component(node))
+                ctx.add_component(_component(node, ours))
         for node in doc.get("services") or []:
             if _new_node(seen, node):
                 ctx.add_component(_service(node))
