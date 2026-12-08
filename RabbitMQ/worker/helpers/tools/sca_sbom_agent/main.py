@@ -47,6 +47,15 @@ GO_STDLIB_NOTE = ("Go standard library advisories (the toolchain named by a go.m
                   "Grype reads module dependencies only")
 
 
+def coverage_note(components: list, extra: str = "") -> str:
+    """The SBOM's coverage note: the Go standard library caveat only when the inventory has Go modules (staging QA
+    round 4 q2 m4-10: it was on every SBOM), then the licence / hash coverage sentence."""
+    has_go = any(isinstance(c, dict) and str(c.get("purl") or "").lower().startswith("pkg:golang/")
+                 for c in components or [])
+    parts = ([GO_STDLIB_NOTE] if has_go else []) + ([extra] if extra else [])
+    return ". ".join(parts)
+
+
 def llm_enrichment_enabled() -> bool:
     """``SBOM_LLM_ENRICHMENT`` (default OFF, review 6028132826 m4): the optional LLM pass (AWS Bedrock only) that adds
     OWASP / compliance mappings and a summary to the Grype findings. It also needs AWS credentials; off, failing or
@@ -179,8 +188,9 @@ class SCASBOMAgent(BaseAgent):
                 self.bom_properties["sbom:grype_db_built"] = db["built"]
             if db.get("schema"):
                 _set_prop(self.sbom_json, "dss:grype_db_schema", db["schema"])
-            extra = getattr(self, "_coverage_extra", "")
-            _set_prop(self.sbom_json, "dss:coverage_note", GO_STDLIB_NOTE + (f". {extra}" if extra else ""))
+            note = coverage_note(self.sbom_json.get("components") or [], getattr(self, "_coverage_extra", ""))
+            if note:
+                _set_prop(self.sbom_json, "dss:coverage_note", note)
         console.print(f"Vulnerabilities (Grype): {len(rows)}", style="bold yellow")
 
     def _enrich(self, rows: list[dict]) -> str:

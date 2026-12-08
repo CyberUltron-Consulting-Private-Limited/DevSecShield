@@ -56,7 +56,8 @@ class ParsedPkg:
 
 
 def _canonical_purl(purl: str) -> str:
-    return (purl or "").strip().split("?", 1)[0]
+    """The package's identity: no qualifiers (``?…``) and no subpath (``#…``)."""
+    return (purl or "").strip().split("#", 1)[0].split("?", 1)[0]
 
 
 def _norm_name(name: str) -> str:

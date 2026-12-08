@@ -196,11 +196,16 @@ def average_risk(severity: dict[str, int]) -> float:
     return round(min(10.0, max(0.0, weighted)) * 10) / 10
 
 
+# the CycloneDX 1.6 ``cryptoProperties.assetType`` values: a row of one of these is a ``cryptographic-asset``
+CRYPTO_ASSET_TYPES = frozenset({"algorithm", "certificate", "protocol", "related-crypto-material"})
+
+
 class CodeRowSummary:
     """Accumulates code-scan rows (one scan, or many for the scan-list dashboard)."""
 
     def __init__(self) -> None:
         self.rows = 0
+        self.asset_rows = 0
         self.findings = 0
         self.severity = {s: 0 for s in SEVERITIES}
         # the findings the risk score counts: test, fixture and example code is listed but not scored (PR #500
@@ -232,6 +237,9 @@ class CodeRowSummary:
                 continue
             row = display_row(raw)  # old rows: library / configuration weaknesses count as weak
             self.rows += 1
+            # a row stored before the engine wrote ``asset_type`` counts as an asset, as it did
+            if "asset_type" not in row or str(row.get("asset_type") or "").lower() in CRYPTO_ASSET_TYPES:
+                self.asset_rows += 1
             algo_type = row.get("algorithm_type") or "other"
             if str(algo_type).lower() in ("unknown", "none", "null", ""):
                 algo_type = "other"
@@ -289,12 +297,13 @@ class CodeRowSummary:
 
     @property
     def crypto_assets(self) -> int:
-        """The "Crypto assets" card of every CBOM view: the rows of the inventory table (findings + informational).
+        """The "Crypto assets" card of every CBOM view: the rows that are CycloneDX cryptographic assets (algorithm,
+        certificate, protocol, related crypto material), the ``cryptographic-asset`` components of the served CBOM.
 
-        Not ``len(cbom_json.components)``: the CycloneDX file also lists the crypto libraries every asset's file
-        imports (clean ones too) and, for an uploaded CBOM, components that are not crypto at all, so that count
-        disagreed with the severity totals beside it and with the scan list."""
-        return self.rows
+        Not every row (staging QA round 4 q2 m-Q2-20: 183 on the page, 179 in the BOM): a configuration-posture
+        fact (a no-op TLS trust manager) and a vulnerable library are findings, not crypto assets. Not
+        ``len(cbom_json.components)`` either: the file also lists libraries and platform facts."""
+        return self.asset_rows
 
     @property
     def readiness_pct(self) -> float | None:

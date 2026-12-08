@@ -3,36 +3,41 @@
 import { useParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
-import { toast } from "@/utils/toast";
 import SbomResults from "@/components/SbomResults";
 import { getSBOMSCAScanData } from "@/utils/backend_api";
+import { isScanGone, scanErrorText } from "@/components/cbom/scanQuery";
+import { queryRetry } from "@/utils/query_client";
 
 export default function SbomResultsPage() {
   const params = useParams();
   const team_id = parseInt((params?.team_id as string) ?? "0", 10);
   const scan_id = parseInt((params?.scan_id as string) ?? "0", 10);
+  const valid = Boolean(team_id && scan_id);
 
-  if (!team_id || !scan_id) {
-    toast.error("Team or scan id not found");
+  // a missing scan (404) or another team's (403) is an answer: not retried, so one toast and an inline message, as
+  // on the CBOM results page (staging QA round 4 q2 m4-4: an endless spinner under three toasts)
+  const query = useQuery({
+    queryKey: ["sbom_sca-conversation-data", team_id, scan_id],
+    queryFn: getSBOMSCAScanData,
+    enabled: valid,
+    retry: (failureCount, error) => !isScanGone(error) && queryRetry(failureCount, error),
+  });
+
+  if (!valid) {
     return (
       <div className="flex h-screen w-full items-center justify-center">
-        <p className="text-zinc-600 dark:text-zinc-400 mb-4">
+        <p className="text-zinc-600 dark:text-zinc-400 mb-4" data-testid="sbom-scan-error">
           Team or scan id not found
         </p>
       </div>
     );
   }
 
-  const query = useQuery({
-    queryKey: ["sbom_sca-conversation-data", team_id, scan_id],
-    queryFn: getSBOMSCAScanData,
-  });
-
   if (query.isError) {
     return (
       <div className="flex h-screen w-full items-center justify-center">
-        <p className="text-zinc-600 dark:text-zinc-400 mb-4">
-          Error fetching SBOM results. Please try again later.
+        <p className="text-zinc-600 dark:text-zinc-400 mb-4" data-testid="sbom-scan-error">
+          {scanErrorText(query.error, "SBOM")}
         </p>
       </div>
     );
