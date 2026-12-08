@@ -24,7 +24,10 @@ import { showErrorToast } from "@/utils/error-handler";
 import { JIRA_ADMIN_ONLY, JIRA_TOKEN_KEPT_HINT, jiraToSave } from "@/utils/jiraSettings";
 import { toast } from "@/utils/toast";
 
+import { detailOf, fieldErrorOf, type FieldError } from "./fieldError";
 import TestTicketButton, { TestTicketLink } from "./TestTicketButton";
+
+const JIRA_FIELDS = ["url", "email", "api_token", "project_key", "issue_type"] as const;
 
 function JiraForm({ teamId, jira }: { teamId: number; jira: JiraIntegration }) {
   const queryClient = useQueryClient();
@@ -35,6 +38,8 @@ function JiraForm({ teamId, jira }: { teamId: number; jira: JiraIntegration }) {
   const [issueType, setIssueType] = useState(jira.issue_type ?? jira.issue_type_default);
   const refresh = () => queryClient.invalidateQueries({ queryKey: integrationKeys.all(teamId) });
   const isAdmin = jira.is_admin;
+  // staging QA stg4 N7: a refused save is shown under the field it names (and in the toast), without "url:"
+  const [fieldError, setFieldError] = useState<FieldError | null>(null);
 
   const save = useMutation({
     mutationFn: () => {
@@ -44,12 +49,25 @@ function JiraForm({ teamId, jira }: { teamId: number; jira: JiraIntegration }) {
       return saveJira(teamId, { ...decision.jira, project_key: project.trim() || null, issue_type: issueType.trim() || null,
                                 expected_version: jira.row_version });
     },
+    onMutate: () => setFieldError(null),
     onSuccess: () => {
       toast.success("Jira saved");
       setToken("");
       refresh();
     },
-    onError: (e) => (e instanceof Error && !("response" in e) ? toast.error(e.message) : showErrorToast(e)),
+    onError: (e) => {
+      if (e instanceof Error && !("response" in e)) {
+        toast.error(e.message);
+        return;
+      }
+      const found = fieldErrorOf(detailOf(e), JIRA_FIELDS);
+      if (found?.field) {
+        setFieldError(found);
+        toast.error(found.message);
+      } else {
+        showErrorToast(e);
+      }
+    },
   });
   const test = useMutation({
     mutationFn: () => testJira(teamId),
@@ -91,26 +109,31 @@ function JiraForm({ teamId, jira }: { teamId: number; jira: JiraIntegration }) {
         {last?.message && <p className="text-xs text-zinc-500">Last test {last.at ? new Date(last.at).toLocaleString() : ""}: {last.message}</p>}
         <TestTicketLink ticket={jira.last_test_ticket} />
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <Field infoId="int.jira.url" label="Jira URL" htmlFor="int-jira-url" required>
+          <Field infoId="int.jira.url" label="Jira URL" htmlFor="int-jira-url" required
+                 error={fieldError?.field === "url" ? fieldError.message : null}>
             <Input id="int-jira-url" type="url" value={url} placeholder="https://bank.atlassian.net" disabled={disabled}
                    onChange={(e) => setUrl(e.target.value)} />
           </Field>
-          <Field infoId="int.jira.email" label="Account email" htmlFor="int-jira-email" required>
+          <Field infoId="int.jira.email" label="Account email" htmlFor="int-jira-email" required
+                 error={fieldError?.field === "email" ? fieldError.message : null}>
             <Input id="int-jira-email" type="email" value={email} placeholder="secops-bot@bank.in" disabled={disabled}
                    onChange={(e) => setEmail(e.target.value)} />
           </Field>
           <Field infoId="int.jira.token" label="API token" htmlFor="int-jira-token" required={!jira.api_token_set}
+                 error={fieldError?.field === "api_token" ? fieldError.message : null}
                  hint={jira.api_token_set ? JIRA_TOKEN_KEPT_HINT : "Encrypted at rest; never shown again."}>
             <Input id="int-jira-token" type="password" autoComplete="new-password" value={token} disabled={disabled}
                    placeholder={jira.api_token_set ? "Saved. Leave blank to keep it" : ""}
                    onChange={(e) => setToken(e.target.value)} />
           </Field>
           <Field infoId="int.jira.project" label="Project for CBOM tickets" htmlFor="int-jira-project"
+                 error={fieldError?.field === "project_key" ? fieldError.message : null}
                  hint="The project key (such as SEC) or the numeric project id.">
             <Input id="int-jira-project" value={project} placeholder="SEC" maxLength={32} disabled={disabled}
                    onChange={(e) => setProject(e.target.value)} />
           </Field>
-          <Field infoId="int.jira.issue_type" label="Issue type" htmlFor="int-jira-issue-type">
+          <Field infoId="int.jira.issue_type" label="Issue type" htmlFor="int-jira-issue-type"
+                 error={fieldError?.field === "issue_type" ? fieldError.message : null}>
             <Input id="int-jira-issue-type" value={issueType} placeholder={jira.issue_type_default} maxLength={64} disabled={disabled}
                    onChange={(e) => setIssueType(e.target.value)} />
           </Field>

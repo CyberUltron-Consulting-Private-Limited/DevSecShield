@@ -26,4 +26,15 @@ exercised in `test_cbom_posture_settings_servers.py`), not from running
 - Address `sshd_config[1]`, line 1, kind `ssh_service`, verdict
   `ENCRYPTED_DECLARED` with transport basis only.
 
+## haproxy.cfg
+
+Added for PR #557 review M1 (2026-12-08): the common frontend that binds `:80`
+and `:443 ssl crt ...` and redirects plaintext with
+`http-request redirect scheme https unless { ssl_fc }`.
+
+- `haproxy.frontend[1]`, line 3 (the TLS bind), verdict `ENCRYPTED_DECLARED`.
+- `haproxy.frontend[1].plaintext`, line 2 (`bind :80`), verdict
+  `ENCRYPTED_DECLARED`: the bind only redirects to https.
+- Posture finding set empty.
+
 No secrets are planted in this tree.
