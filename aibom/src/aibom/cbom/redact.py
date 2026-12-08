@@ -58,6 +58,9 @@ _TOKENS = [
     re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b"),
     re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}\b"),
     re.compile(r"\bsk-[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b"),
+    re.compile(r"\bnpm_[A-Za-z0-9]{30,}\b"),
+    re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}\b"),
     re.compile(r"\beyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}"),
 ]
 _B64_RUN = re.compile(r"[A-Za-z0-9+/]{40,}={0,2}")
@@ -99,52 +102,93 @@ def _is_algorithm_literal(body: str) -> bool:
     return bool(words) and all(w in _ALGO_VOCAB for w in words)
 
 
-# A literal is masked only when it looks like a secret (staging QA round 4 q2 m-Q2-13,
-# q4 N6: every literal on a line that said "token" or "cipher" was masked, so
-# "verify_signature", "jsonwebtoken", package.json keys, test names and an nginx cipher
-# list were unreadable, including the High JWT finding's own evidence): * the value
-# assigned to a secret-named variable, keyword or dict key (``password = "..."``,
-# ``{"api_key": "..."}``); * an argument of a cipher / key / MAC constructor
-# (``AES.new(b"...")``, ``new SecretKeySpec("...")``); * a high-entropy value or a known
-# token format, wherever it is; * on the occurrence line of a hard-coded key / IV / salt
-# row, every value, and that value anywhere in the file. Never: a dict key or subscript,
-# a module name, an algorithm or cipher / protocol list, an identifier.
-_SECRET_NAME = re.compile(
-    r"(secret|passw|pwd|passphrase|token|credential|api_?key|apikey|private_?key|priv_?key|access_?key|"
-    r"signing_?key|key_?bytes|key_?data|key_?material|(^|[_.\-])key($|[_.\-]|\d)|^k$|(^|_)iv($|_)|nonce|salt|seed|"
-    r"bearer|authorization|^auth$|cookie|session_?id|hmac_?key|mac_?key)", re.I)
-_NOT_SECRET_NAME = re.compile(
-    r"(type|_id|kid|keyid|name|path|file|url|uri|len|length|size|bits|alg|algorithm|algorithms|format|header|"
-    r"field|env|var|count|expir\w*|ttl|endpoint|prefix|label|mode|_set|_list|_store)$",
-    re.I,
-)
+# Which literals are masked (staging QA round 4 q2 m-Q2-13 and q4 N6, review
+# 6235148256): on a line that names a secret, a key, a credential, a cipher or a key
+# sink, every value of 6+ characters is masked, as before; only literals in a position
+# that holds no value stay readable: a dict key or subscript that is an identifier
+# ("verify_signature"), a module name ("jsonwebtoken"), an environment variable's name,
+# an algorithm name or a cipher / protocol list ("ECDHE-RSA-AES128-GCM-SHA256:!aNULL")
+# that is not assigned to a secret name. A secret name wins over any suffix
+# ("password_header"). Anywhere, also on other lines: known token formats, URL userinfo
+# ("user:pass@"), webhook secrets, connection-string passwords, command-line passwords
+# and password-like or high-entropy values are masked.
+_SECRET_WORDS = frozenset({
+    "secret", "secrets", "password", "passwords", "passwd", "pwd", "pass",
+    "passphrase", "token", "tokens", "apikey", "key", "keys", "iv", "nonce", "salt",
+    "seed", "credential", "credentials", "creds", "auth", "authorization", "bearer",
+    "cookie", "cookies", "session", "sessionid", "private", "privkey", "privatekey",
+    "hmac", "signer", "signing", "sig", "otp", "pin",
+})
 _ASSIGNED_TO = re.compile(
     r"""["'`]?(?P<name>[A-Za-z_$][\w$.\-]*)["'`]?\s*\]?\s*"""
     r"""(?::=|=>|=|:)\s*(?:b|r|f|br|rb)?$"""
 )
-_KEY_CONSTRUCTOR = re.compile(
-    r"(aes\.new|des3?\.new|arc4\.new|chacha20(_poly1305)?\.new|salsa20\.new|blowfish\.new|hmac\.new|"
-    r"createcipheriv|createdecipheriv|createcipher|createdecipher|createhmac|createsecretkey|secretkeyspec|"
-    r"ivparameterspec|gcmparameterspec|pbekeyspec|fernet|\bmodes\.\w+|\balgorithms\.\w+|newcipher|"
-    r"aes\.newcipher|\.init)\s*\((?:[^()]|\([^()]*\))*$", re.I)
+# lines that hand a value to a key, a credential or a signature
+_SINK = re.compile(
+    r"(aes\.new|des3?\.new|arc4\.new|chacha20(_poly1305)?\.new|salsa20\.new|blowfish\.new|"
+    r"hmac\.new|hmac\.New|createcipheriv|createdecipheriv|createcipher|createdecipher|"
+    r"createhmac|createsecretkey|secretkeyspec|ivparameterspec|gcmparameterspec|pbekeyspec|"
+    r"fernet|\bmodes\.\w+\(|newcipher|jwt\.(?:encode|sign|verify|decode)|jws\.sign|"
+    r"\bgetenv\b|\benviron\b|\bauth\s*=|buffer\.from|\.encode\(\)|\blogin\b|\bsignin\b|"
+    r"\bauthenticate\b|\bconnect\b|\bequals\()", re.I)
 _MODULE_ARG = re.compile(
-    r"(\brequire|\bimport|\bfrom|\bimport_module|\b__import__)\s*\(?\s*$"
+    r"((?<![.\w])(?:require|import|from)|\bimport_module|\b__import__)\s*\(?\s*$"
+)
+_ENV_NAME_ARG = re.compile(
+    r"(\bgetenv|\benviron(?:\.get)?|\bprocess\.env)\s*[\(\[]\s*$"
 )
 _CIPHER_KEYWORDS = re.compile(
-    r"^[!+\-@]?(high|medium|low|default|all|complementofdefault|complementofall|[ae]?null|export\d*|strength|"
-    r"k?e?edh|k?e?ecdh|k?rsa|k?dhe?|ecdsa|psk|srp|dss|anull|enull|tlsv1(\.[0-3])?|sslv[23]|tls1_[0-3]|"
-    r"seclevel=\d)$", re.I)
-
-
+    r"^[!+\-@]?(high|medium|low|default|all|complementofdefault|complementofall|[ae]?null|"
+    r"export\d*|strength|k?e?edh|k?e?ecdh|k?rsa|k?dhe?|ecdsa|psk|srp|dss|anull|enull|"
+    r"tlsv1(\.[0-3])?|sslv[23]|tls1_[0-3]|seclevel=\d)$", re.I)
+_IDENT = re.compile(r"^[A-Za-z_$][\w$.\-]*$")
 _DECLARED = re.compile(
     r"\b(?:func|def|class|interface|struct|type|fn|function|enum|record)\s+$"
 )
+# user:pass@ in a URL (also "redis://:pass@" and an f-string's "{user}:pass@")
+_USERINFO = re.compile(r"(?P<head>[A-Za-z][\w+.\-]*://[^\s/@\"'`:]*:)(?P<secret>[^\s@/\"'`]+)(?=@)")
+_WEBHOOK = re.compile(
+    r"(?P<head>hooks\.slack\.com/(?:services|workflows|triggers)/(?:[^/\s\"'`]+/){1,3}"
+    r"|discord(?:app)?\.com/api/webhooks/\d+/"
+    r"|webhook\.office\.com/webhookb2/[^\s\"'`]*?/IncomingWebhook/[^/\s\"'`]+/"
+    r"|outlook\.office(?:365)?\.com/webhook/[^\s\"'`]*?/IncomingWebhook/[^/\s\"'`]+/)"
+    r"(?P<secret>[^/\s\"'`?#]+)", re.I)
+# a connection string's password ("...;Password=...;", "AccountKey=...")
+_CONN_SECRET = re.compile(
+    r"(?P<head>(?:(?<=[;\"'`])|^)\s*(?:password|pwd|accountkey|sharedaccesskey|"
+    r"sharedsecret)=)(?P<secret>[^;\s\"'`]+)", re.I)
+_CLI_SECRET = re.compile(
+    r"(?P<head>(?:^|\s)(?:-k|-K|-pass\s+pass:|-passin\s+pass:|-passout\s+pass:"
+    r"|--password[= ]"
+    r"|--passphrase[= ]|--token[= ]|--api-key[= ])\s*)(?P<secret>[^\s\"'`]+)")
+_CLI_USER = re.compile(
+    r"""(?P<head>["'](?:-u|--user)["']\s*,\s*["'][^"':]*:)(?P<secret>[^"']+)"""
+)
+
+
+def _name_words(name: str) -> list[str]:
+    parts = re.split(r"[^A-Za-z0-9]+", name)
+    words: list[str] = []
+    for part in parts:
+        words += [w.lower() for w in _TOKEN.findall(part) if not w.isdigit()]
+    joined = "".join(words)
+    return words + ([joined] if joined else [])
+
+
+def is_secret_name(name: str) -> bool:
+    """A name that holds a secret: one of its words (camelCase, snake_case, kebab-case)
+    is a secret word ("password_header", "clientSecret", "X-Api-Key", "SECRET_KEY"); a
+    suffix such as "_header" or "_store" does not make it harmless."""
+    words = _name_words(name)
+    if any(w in _SECRET_WORDS for w in words):
+        return True
+    pairs = {"apikey", "accesskey", "secretkey", "privatekey"}
+    return any(a + b in pairs for a, b in zip(words, words[1:], strict=False))
 
 
 def _is_algorithm_list(body: str) -> bool:
     """An OpenSSL cipher string or a protocol list
-    ("ECDHE-RSA-AES128-GCM-SHA256:!aNULL", "TLSv1.2 TLSv1.3"): a configuration value,
-    never a secret."""
+    ("ECDHE-RSA-AES128-GCM-SHA256:!aNULL", "TLSv1.2 TLSv1.3"): a configuration value."""
     parts = [p for p in re.split(r"[:,;\s]+", body.strip()) if p]
     if len(parts) < 2 and not (parts and _CIPHER_KEYWORDS.match(parts[0])):
         return False
@@ -167,27 +211,104 @@ def _word_like(tok: str) -> bool:
     return long >= 2 and long >= len(words) - long and digits * 2 <= len(tok)
 
 
+def _password_like(body: str) -> bool:
+    """A value shaped like a password: no spaces, lower and upper case letters and
+    digits, and a symbol or ten characters or more ("Summer2024!", "hunter2-Sup3r",
+    "Qm4vT8zLx2"); never an identifier made of words."""
+    if len(body) < 8 or len(body) > 128 or re.search(r"\s", body):
+        return False
+    if not re.search(r"[^A-Za-z0-9]", body) and _word_like(body):
+        return False
+    classes = [re.search(r"[a-z]", body), re.search(r"[A-Z]", body),
+               re.search(r"\d", body)]
+    if not all(classes):
+        return False
+    return bool(re.search(r"[^A-Za-z0-9]", body)) or len(body) >= 10
+
+
 def _looks_secret(body: str) -> bool:
-    """A value that looks like key material: a known token, a long base64 / hex run, or
-    a high-entropy string of letters and digits (never prose, a path, a URL or an
-    identifier)."""
+    """A value that looks like key material: a known token, a long base64 / hex run, a
+    high-entropy string of letters and digits, or a password-shaped value."""
     if any(rx.search(body) for rx in _TOKENS) or _PEM_BEGIN.search(body):
+        return True
+    if _password_like(body) and "://" not in body and not _is_algorithm_list(body):
+        return True
+    if re.fullmatch(r"[0-9a-fA-F]{16,}", body) and re.search(r"\d", body):
         return True
     if len(body) < 16 or re.search(r"\s", body) or "://" in body or _word_like(body):
         return False
     if re.search(r"\.[A-Za-z]{2,5}$", body) and not _B64_RUN.fullmatch(body):
         return False  # a file name ("jwk_ec_pub_P-256.json")
-    if re.fullmatch(r"[0-9a-fA-F]{16,}", body) or _B64_RUN.fullmatch(body):
+    if _B64_RUN.fullmatch(body):
         return True
     mixed = bool(re.search(r"\d", body) and re.search(r"[A-Za-z]", body))
     path_like = "/" in body and not _B64_RUN.search(body)
     return mixed and _entropy(body) >= 3.5 and not path_like
 
 
+def _assigned_name(line: str, start: int) -> str | None:
+    m = _ASSIGNED_TO.search(line[:start])
+    return m.group("name").rsplit(".", 1)[-1] if m else None
+
+
+def _value_free(line: str, m: re.Match) -> bool:
+    """A literal in a position that holds no value: a dict key or subscript that is an
+    identifier, a module name, an environment variable's name."""
+    body = m.group("body")
+    before, after = line[:m.start()], line[m.end():]
+    if not _IDENT.match(body):
+        return False
+    if _MODULE_ARG.search(before) or _ENV_NAME_ARG.search(before):
+        return True
+    # {"verify_signature": ...}, never `case "…":` and never the end of a statement
+    if (re.match(r"\s*:(?!:|=)\s*\S", after)
+            and not re.search(r"(\?|\bcase)\s*$", before)
+            and not re.match(r"\s*:\s*(//|#|$)", after)):
+        return True
+    # options["verify_signature"]
+    return before.rstrip().endswith("[") and bool(re.match(r"\s*\]", after))
+
+
+def _keep_literal(line: str, m: re.Match) -> bool:
+    """A literal never masked: a value-free position, or an algorithm name or cipher /
+    protocol list that is not assigned to a secret name."""
+    if _value_free(line, m):
+        return True
+    body = m.group("body")
+    if _is_algorithm_literal(body) or _is_algorithm_list(body):
+        name = _assigned_name(line, m.start())
+        return not (name and is_secret_name(name))
+    return False
+
+
+def _secretish(line: str) -> bool:
+    """The line names a secret, a key, a credential or a cipher, or hands a value to a
+    key sink. Module names and identifier dict keys that are no secret name do not count
+    ("jsonwebtoken")."""
+    probe = _LITERAL.sub(
+        lambda m: (" " if _value_free(line, m) and not is_secret_name(m.group("body"))
+                   else m.group(0)), line)
+    return bool(_SECRETY.search(probe) or _SINK.search(probe))
+
+
+def statement_values(lines: list[str], line_no: int, *, limit: int = 20) -> set[str]:
+    """The values of the statement starting on 1-based ``line_no``, continuation lines
+    included (``KEY = (b"..." b"...")``): a hard-coded key split over several lines."""
+    out: set[str] = set()
+    depth = 0
+    for n in range(line_no - 1, min(len(lines), line_no - 1 + limit)):
+        line = lines[n]
+        out |= literal_bodies(line)
+        code = _LITERAL.sub('""', line)
+        depth += sum(code.count(c) for c in "([{") - sum(code.count(c) for c in ")]}")
+        if depth <= 0 and not code.rstrip().endswith(("\\", ",", "+", "=")):
+            break
+    return out
+
+
 def literal_bodies(line: str, *, min_len: int = 4) -> set[str]:
-    """The values on ``line`` that are not dict keys, module names or algorithm names:
-    what a hard-coded key / IV row's own line holds, masked wherever the file repeats
-    it."""
+    """The values on ``line`` (not dict keys, module names or algorithm names): what a
+    hard-coded key / IV statement holds, masked wherever the file repeats it."""
     out: set[str] = set()
     for m in _LITERAL.finditer(line):
         body = m.group("body")
@@ -196,41 +317,18 @@ def literal_bodies(line: str, *, min_len: int = 4) -> set[str]:
     return out
 
 
-def _keep_literal(line: str, m: re.Match) -> bool:
-    """A literal that is never masked: an algorithm name or list, a dict key, a
-    subscript, a module name."""
-    body = m.group("body")
-    if _is_algorithm_literal(body) or _is_algorithm_list(body):
-        return True
-    before, after = line[:m.start()], line[m.end():]
-    # {"verify_signature": ...}
-    if re.match(r"\s*:(?!:|=)", after) and not re.search(r"\?\s*$", before):
-        return True
-    # options["verify_signature"]
-    if before.rstrip().endswith("[") and re.match(r"\s*\]", after):
-        return True
-    return bool(_MODULE_ARG.search(before))
-
-
-def _secret_by_context(line: str, m: re.Match) -> bool:
-    before = line[:m.start()].rstrip()
-    if before.endswith(("==", "!=", "<=", ">=", "===")):
-        return False
-    assigned = _ASSIGNED_TO.search(line[:m.start()])
-    if assigned:
-        name = assigned.group("name").rsplit(".", 1)[-1]
-        if _SECRET_NAME.search(name) and not _NOT_SECRET_NAME.search(name):
-            return True
-    return bool(_KEY_CONSTRUCTOR.search(line[:m.start()]))
+def _mask_groups(rx: re.Pattern, text: str) -> tuple[str, int]:
+    return rx.subn(lambda m: m.group("head") + _mask(len(m.group("secret"))), text)
 
 
 def redact_line(
     line: str, strict: bool = False, secrets: frozenset[str] | set[str] = frozenset()
 ) -> tuple[str, int]:
-    """Masked line and the number of masks applied. ``strict`` (the occurrence line of a
-    hard-coded key / IV row) masks every value of 4+ characters; ``secrets`` are values
+    """Masked line and the number of masks applied. ``strict`` (a line of a hard-coded
+    key / IV row's window) masks every value of 4+ characters; ``secrets`` are values
     masked wherever they appear."""
     hits = 0
+    secretish = strict or _secretish(line)
 
     def lit(m: re.Match) -> str:
         nonlocal hits
@@ -239,19 +337,26 @@ def redact_line(
             return m.group(0)
         if body in secrets:
             hide = True
-        elif len(body) < (4 if strict else 6) or _keep_literal(line_in, m):
+        elif len(body) < (4 if strict else 6) or _keep_literal(line, m):
             hide = False
-        elif strict or _secret_by_context(line_in, m):
+        elif secretish:
             hide = True
         else:
-            hide = bool(_SECRETY.search(line_in)) and _looks_secret(body)
+            name = _assigned_name(line, m.start())
+            hide = bool(name and is_secret_name(name)) or _looks_secret(body)
         if not hide:
             return m.group(0)
         hits += 1
         return f"{m.group('prefix')}{m.group('q')}{_mask(len(body))}{m.group('q')}"
 
-    line_in = line
-    out = _LITERAL.sub(lit, line)
+    out = line
+    # inside any text, literals included: URL userinfo, webhook secrets, connection
+    # strings and command-line passwords
+    for rx in (_USERINFO, _WEBHOOK, _CONN_SECRET, _CLI_SECRET, _CLI_USER):
+        out, k = _mask_groups(rx, out)
+        hits += k
+    line = out
+    out = _LITERAL.sub(lit, out)
     if strict:  # hex byte arrays / numeric key tables
         out, k = re.subn(
             r"(0x[0-9a-fA-F]{2}\s*,\s*){8,}0x[0-9a-fA-F]{2}",
@@ -266,6 +371,10 @@ def redact_line(
     def ent(m: re.Match) -> str:
         nonlocal hits
         tok = m.group(0)
+        if re.fullmatch(r"[0-9a-fA-F]{20,}", tok) and re.search(r"\d", tok) and not (
+                re.search(r"(https?|ftp)://\S*$", out[:m.start()])):
+            hits += 1
+            return _mask(len(tok))  # a hex key, also when its letters read as words
         if (
             "redacted" in tok
             or _is_algorithm_literal(tok)
@@ -303,9 +412,9 @@ def code_window(text: str, line_no: int, *, strict: bool = False, needle: str | 
                 window: int = WINDOW,
                 secrets: frozenset[str] | set[str] = frozenset()) -> dict | None:
     """Redacted window around 1-based ``line_no``: ``{snippet, snippet_start,
-    redactions}`` or None. ``strict``: the occurrence line is a hard-coded key / IV, so
-    every value on it is masked, and those values wherever the window repeats them;
-    ``secrets``: values masked wherever they appear (the file's hard-coded keys)."""
+    redactions}`` or None. ``strict``: the row is a hard-coded key / IV, so every value
+    in the window is masked (a key literal can span several lines); ``secrets``: values
+    masked wherever they appear (the file's hard-coded keys)."""
     lines = text.split("\n")
     if len(lines) > 1 and lines[-1] == "":
         lines.pop()  # the final newline does not start another line
@@ -320,7 +429,7 @@ def code_window(text: str, line_no: int, *, strict: bool = False, needle: str | 
     out_lines, total = [], 0
     pem = False
     if strict:
-        secrets = set(secrets) | literal_bodies(lines[line_no - 1])
+        secrets = set(secrets) | statement_values(lines, line_no)
     for n in range(lo, hi + 1):
         raw = lines[n - 1]
         if _PEM_BEGIN.search(raw):
@@ -337,7 +446,7 @@ def code_window(text: str, line_no: int, *, strict: bool = False, needle: str | 
             continue
         masked, k = redact_line(
             _clip(raw, col if n == line_no else None),
-            strict=strict and n == line_no,
+            strict=strict,
             secrets=secrets,
         )
         total += k
@@ -414,7 +523,7 @@ def attach_snippets(rows: list[dict], root: Path) -> dict[str, int]:
         text = cache[rel]
         file_lines = text.split("\n") if text else []
         if 1 <= int(line) <= len(file_lines):
-            found = literal_bodies(file_lines[int(line) - 1])
+            found = statement_values(file_lines, int(line))
             file_secrets.setdefault(rel, set()).update(found)
     for row in rows:
         line = row.get("line")

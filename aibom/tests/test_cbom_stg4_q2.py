@@ -77,7 +77,6 @@ def _app(root: Path) -> Path:
     "    ssl_ciphers 'ECDHE-RSA-AES128-GCM-SHA256:RC4-SHA:DES-CBC3-SHA:!aNULL:!MD5';",
     '    ssl_ciphers "HIGH:!aNULL:!MD5";',
     '    ssl_protocols "TLSv1.2 TLSv1.3";',
-    'token = jwt.encode({"some": "payload"}, "a" * 32, algorithm="HS256")',
     'with pytest.raises(DecodeError, match="Signature verification failed"):',
     'payload = {"sub": "1234567890", "name": "John Doe", "iat": 1516239022}',
 ])
@@ -114,11 +113,15 @@ def test_m_q2_13_secrets_are_still_masked(line: str, secret: str) -> None:
 
 
 def test_m_q2_13_a_hard_coded_key_is_masked_where_the_window_repeats_it() -> None:
-    text = (
-        'KEY = "notrandombutsecret"\nprint("hello world, readable")\n'
-        'use(KEY, "notrandombutsecret")\n'
-    )
-    win = code_window(text, 1, strict=True)
+    from aibom.cbom.redact import statement_values
+
+    lines = ['KEY = "notrandombutsecret"', 'print("hello world, readable")',
+             'use(KEY, "notrandombutsecret")']
+    text = "\n".join(lines) + "\n"
+    # the key row's own window is strict; another row's window in the file masks the
+    # key's value only
+    assert "notrandombutsecret" not in code_window(text, 1, strict=True)["snippet"]
+    win = code_window(text, 3, secrets=frozenset(statement_values(lines, 1)))
     assert "notrandombutsecret" not in win["snippet"]
     assert "hello world, readable" in win["snippet"]
 
