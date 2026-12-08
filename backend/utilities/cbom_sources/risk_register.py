@@ -27,6 +27,8 @@ import datetime as _dt
 import hashlib
 import io
 import json
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Iterator, Sequence
 
@@ -737,12 +739,16 @@ _SUMMARY_FILTERS = {"grade", "reason", "family", "presence"}
 
 
 def _total(session: Session, team_id: int, filters: dict[str, Any]) -> int:
-    """The filtered row count: from cbomregistersummary when every filter is one of its dimensions (CB-32), less the
-    rows only deleted sources read unless ``scope`` asks for them (they are few: counted over their condition), else a
-    count over the filter's index."""
+    """The filtered row count: every row the filter matches (from cbomregistersummary when every filter is one of its
+    dimensions, CB-32; else a count over the filter's index), less the rows only deleted sources read unless ``scope``
+    asks for them. Those come from ``removed_tally`` (one grouped read, cached per team and register state), never
+    from a per-row test of their condition (PR #558 review M1: that cost 20-80x at 300k rows)."""
     active = {k: v for k, v in filters.items() if v and k != "scope"}
     scope = filters.get("scope") or "current"
-    if set(active) <= _SUMMARY_FILTERS and scope != "removed":
+    removed = _tally_match(removed_tally(session, team_id), active) if scope != "all" else 0
+    if scope == "removed":
+        return removed
+    if set(active) <= _SUMMARY_FILTERS:
         from backend.utilities.cbom_sources import estate_summary_ddl as SUMMARY
 
         want_grade = active.get("grade")
@@ -751,10 +757,84 @@ def _total(session: Session, team_id: int, filters: dict[str, Any]) -> int:
                     and (not active.get("reason") or reason == active["reason"])
                     and (not active.get("family") or fam == active["family"])
                     and (not active.get("presence") or presence == active["presence"]))
-        if scope == "all":
-            return every
-        return every - _count(session, team_id, {**active, "scope": "removed"})
-    return _count(session, team_id, filters)
+    else:
+        every = _count(session, team_id, {**active, "scope": "all"})
+    return every - removed
+
+
+# PR #558 review M1: the register rows only deleted sources read, grouped by every list filter's column. One grouped
+# read evaluates ``_removed_condition`` (two correlated EXISTS per row); the list total, the summary's removed tallies
+# and its presence split all take their numbers from it. Kept per team while the register's state is unchanged:
+# its grade/presence tallies (the trigger-kept summary), the team's live sources, its newest run and the
+# estate's row count per kind (a run that marks a deleted source's observations moves these), for at most
+# ``_TALLY_TTL_S`` seconds
+_TALLY_DIMS = (("grade", "q_grade"), ("reason", "q_reason"), ("kind", "item_kind"), ("source", "source_ref"),
+               ("application", "application"), ("family", "family"), ("exposure", "exposure"),
+               ("type", "asset_type"), ("presence", "presence"))
+_TALLY_TTL_S = 60.0
+_TALLY_MAX = 64
+_TALLY: "OrderedDict[int, tuple[Any, float, list[tuple]]]" = OrderedDict()
+_TALLY_LOCK = threading.Lock()
+
+
+def clear_tally_cache() -> None:
+    with _TALLY_LOCK:
+        _TALLY.clear()
+
+
+def _tally_stamp(session: Session, team_id: int) -> Any:
+    from backend.new_models import CbomCollectionRun
+    from backend.utilities.cbom_sources import estate_summary_ddl as SUMMARY
+
+    live = tuple(sorted(str(u) for u in session.execute(sa.select(CbomCollectionSource.source_uid).where(
+        CbomCollectionSource.team_id == team_id, CbomCollectionSource.source_uid.is_not(None))).scalars()))  # type: ignore[union-attr]
+    run = tuple(session.execute(sa.select(sa.func.max(CbomCollectionRun.id), sa.func.max(CbomCollectionRun.last_updated))
+                                .where(CbomCollectionRun.team_id == team_id)).one())
+    estate = tuple(sorted(session.execute(sa.text("SELECT kind, n FROM cbomestatecount WHERE team_id = :t"),
+                                          {"t": team_id}).all()))
+    return (tuple(sorted(SUMMARY.register_groups(session, team_id), key=repr)), live, run, estate)
+
+
+def removed_tally(session: Session, team_id: int) -> list[tuple]:
+    """``(q_grade, q_reason, item_kind, source_ref, application, family, exposure, asset_type, presence, n)`` of the
+    register rows only deleted sources read (``_removed_condition``), cached (see above)."""
+    import time
+
+    stamp = _tally_stamp(session, team_id)
+    now = time.monotonic()
+    with _TALLY_LOCK:
+        hit = _TALLY.get(team_id)
+        if hit is not None and hit[0] == stamp and now - hit[1] < _TALLY_TTL_S:
+            _TALLY.move_to_end(team_id)
+            return hit[2]
+    cols = [getattr(_RT.c, col) for _f, col in _TALLY_DIMS]
+    rows = [tuple(r[:-1]) + (int(r[-1]),) for r in session.execute(
+        sa.select(*cols, sa.func.count()).where(_removed_condition(team_id)).group_by(*cols)).all()]
+    with _TALLY_LOCK:
+        _TALLY[team_id] = (stamp, now, rows)
+        _TALLY.move_to_end(team_id)
+        while len(_TALLY) > _TALLY_MAX:
+            _TALLY.popitem(last=False)
+    return rows
+
+
+def _tally_match(rows: list[tuple], active: dict[str, Any]) -> int:
+    """The removed rows a list filter matches (``_where``'s equality tests, ``grade=none`` for no grade)."""
+    pos = {name: i for i, (name, _col) in enumerate(_TALLY_DIMS)}
+    total = 0
+    for row in rows:
+        ok = True
+        for name, want in active.items():
+            got = row[pos[name]]
+            if name == "grade" and want == "none":
+                ok = got is None
+            else:
+                ok = got == want
+            if not ok:
+                break
+        if ok:
+            total += row[-1]
+    return total
 
 
 def _count(session: Session, team_id: int, filters: dict[str, Any]) -> int:
@@ -812,11 +892,13 @@ def _removed_condition(team_id: int) -> Any:
 def removed_groups(session: Session, team_id: int) -> list[tuple[Any, Any, Any, Any, int]]:
     """``(q_grade, q_reason, family, source_ref, n)`` of the register rows only deleted sources read (#497 review
     6057627810 M3): every figure of D12 (total, grades, Q0 reasons, families, default Mosca count, heat-map) leaves
-    them out by subtracting these groups, so the large tallies keep reading the trigger-kept summary."""
-    return [(g, r, f, s, int(n)) for g, r, f, s, n in session.execute(
-        sa.select(_RT.c.q_grade, _RT.c.q_reason, _RT.c.family, _RT.c.source_ref, sa.func.count())
-        .where(_removed_condition(team_id))
-        .group_by(_RT.c.q_grade, _RT.c.q_reason, _RT.c.family, _RT.c.source_ref)).all()]
+    them out by subtracting these groups, so the large tallies keep reading the trigger-kept summary. Summed from
+    ``removed_tally`` (PR #558 review M1: one cached grouped read for the summary and the list)."""
+    out: dict[tuple, int] = {}
+    for row in removed_tally(session, team_id):
+        g, r, _k, ref, _app, f, _exp, _type, _presence, n = row
+        out[(g, r, f, ref)] = out.get((g, r, f, ref), 0) + n
+    return [(g, r, f, ref, n) for (g, r, f, ref), n in out.items()]
 
 
 def removed_from_scope(session: Session, team_id: int, *, items: int = 0) -> dict[str, Any]:
@@ -1005,8 +1087,10 @@ def _present_removed(session: Session, team_id: int) -> int:
 
 def _removed_presence(session: Session, team_id: int) -> dict[str, int]:
     """The presence of the register rows ``removed_from_scope`` leaves out (the reconciliation's presence split)."""
-    return {str(p): int(n) for p, n in session.execute(sa.select(_RT.c.presence, sa.func.count()).where(
-        _removed_condition(team_id)).group_by(_RT.c.presence)).all()}
+    out: dict[str, int] = {}
+    for row in removed_tally(session, team_id):  # PR #558 review M1: the cached grouped read
+        out[str(row[-2])] = out.get(str(row[-2]), 0) + row[-1]
+    return out
 
 
 def default_assumptions(session: Session, team_id: int, inputs: TeamInputs | None = None, *,
@@ -1199,4 +1283,4 @@ def csv_rows(engine, team_id: int, filters: dict[str, Any], *, batch: int = 1000
 
 __all__ = ["DETAIL_FIELDS", "add_detail", "TeamInputs", "team_inputs", "refresh", "apply_write", "regrade_team", "regrade_due", "pending",
            "list_register", "summary", "heatmap", "report", "not_correlated", "get_item", "csv_rows", "encode_after", "decode_after", "RANK",
-           "ASSET_Q0_REASONS", "CSV_COLUMNS", "FILTERS", "LIMIT_MAX", "SCOPES"]
+           "ASSET_Q0_REASONS", "CSV_COLUMNS", "FILTERS", "LIMIT_MAX", "SCOPES", "removed_tally", "clear_tally_cache"]
