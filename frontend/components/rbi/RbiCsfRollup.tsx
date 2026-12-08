@@ -32,6 +32,7 @@ import {
   type RbiCsfRequirement,
 } from "@/components/rbi/RbiCsfRequirementDrilldown";
 import type { RelatedFindingFields } from "@/utils/relatedFindingMatch";
+import { percentHalfUp } from "@/utils/percent";
 
 const C = {
   pass: "#10b981",
@@ -105,7 +106,7 @@ export function RbiCsfRollup({
     out_of_scope: p.out_of_scope ?? 0,
     not_bom_evidenceable: p.not_bom_evidenceable ?? 0,
     na: p.na ?? 0,
-    coverage: p.coverage == null ? "n/a" : `${Math.round((p.coverage ?? 0) * 100)}%`,
+    coverage: p.coverage == null ? "n/a" : `${percentHalfUp(p.coverage ?? 0)}%`,
   }));
 
   // The API always returns all five pillar keys, so `pillars.length` is non-zero

@@ -124,6 +124,9 @@ import {
 import { IfAllowed } from "@/components/rbac/team-access";
 import { quantumReadinessBars } from "@/utils/cbomReadiness";
 import { NOT_ASSESSED_TEXT, notAssessedReason, riskScopeNames, riskScopeText, riskTone } from "@/utils/riskPosture";
+import { useListTab } from "@/utils/useListTab";
+
+const LIST_TABS = ["dashboard", "table", "quantum-risk"] as const;
 
 type ScanStatus = "pending" | "started" | "retry" | "failure" | "success" | "partial" | "not_started" | "cancelled";
 
@@ -648,7 +651,8 @@ export default function CBOMPage() {
 
   // runs_list_error (the backend could not list the runs): rows fall back to sources_runs and a notice says so
   const listed = useMemo(() => rowsFromListResponse(query.data), [query.data]);
-  const [activeTab, setActiveTab] = useState("dashboard");
+  // the Dashboard / Table tab lives in the URL (?tab=table), so Back from a scan's results returns to it (m4-5)
+  const [activeTab, setActiveTab] = useListTab(LIST_TABS, "dashboard");
 
   // Live progress of active runs without re-fetching the list (whose build loads every Sources asset): poll each
   // active run's GET /runs/{id} every 15 s, only while the Table tab is open (and the browser tab is visible:

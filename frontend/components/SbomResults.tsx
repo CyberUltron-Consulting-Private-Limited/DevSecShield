@@ -96,6 +96,7 @@ import { InfoTip } from "@/components/ui/info-tip";
 import { riskCellHint, riskCellText, riskTone, toneScore } from "@/utils/riskPosture";
 import { type CertInRollupData } from "@/components/certin/certinShared";
 import { RESULTS_HEADER } from "@/components/resultsHeaderLayout";
+import { percentHalfUp } from "@/utils/percent";
 
 // SBOM agent output format (from worker_sbom_agent_results_testing.json): array of flat vulnerability objects
 type OwaspOrCompliance = Record<string, string> | null | undefined;
@@ -275,10 +276,10 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
   const licensesTotal = LICENSE_CATEGORIES.reduce((a, k) => a + (Number(licenses[k]) || 0), 0) || 1;
 
   const totalFindings = remediation.total_findings ?? 0;
-  const fixedPct = totalFindings > 0 ? Math.round(((remediation.total_fixed ?? 0) / totalFindings) * 100) : 0;
-  const inProgressPct = totalFindings > 0 ? Math.round(((remediation.total_in_progress ?? 0) / totalFindings) * 100) : 0;
-  const notStartedPct = totalFindings > 0 ? Math.round(((remediation.total_not_started ?? 0) / totalFindings) * 100) : 0;
-  const ignoredPct = totalFindings > 0 ? Math.round(((remediation.total_ignored ?? 0) / totalFindings) * 100) : 0;
+  const fixedPct = totalFindings > 0 ? percentHalfUp((remediation.total_fixed ?? 0) / totalFindings) : 0;
+  const inProgressPct = totalFindings > 0 ? percentHalfUp((remediation.total_in_progress ?? 0) / totalFindings) : 0;
+  const notStartedPct = totalFindings > 0 ? percentHalfUp((remediation.total_not_started ?? 0) / totalFindings) : 0;
+  const ignoredPct = totalFindings > 0 ? percentHalfUp((remediation.total_ignored ?? 0) / totalFindings) : 0;
 
   return (
     <div className="space-y-6">
@@ -1039,13 +1040,16 @@ function SbomResultsView({
               <Download className="h-4 w-4 mr-2" />
               Signature
             </Button>
+            {/* a download like its neighbours, outlined with its icon (staging QA round 4 q2 m4-6: a bare ghost link
+                read as text, not a button); still secondary to the ES256 signature */}
             <Button
-              variant="ghost"
+              variant="outline"
               className="cursor-pointer text-zinc-600 dark:text-zinc-400"
               onClick={() => void handleDownloadSignature()}
               title="Secondary: the HMAC-SHA256 record the server keeps for the BOM (JSON)"
               data-testid="sbom-download-hmac"
             >
+              <Download className="h-4 w-4 mr-2" />
               HMAC record
             </Button>
             <Button

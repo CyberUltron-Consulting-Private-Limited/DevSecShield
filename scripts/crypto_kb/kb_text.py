@@ -559,7 +559,15 @@ entry("WEAK_ALGORITHM", title="Weak algorithm in code", category="code", default
                  {"match": "SHA-?1\\b|SHA1", "cves": ["CVE-2005-4900"]},
                  {"match": "(?<![a-z0-9])(?:a?rc4|arcfour)(?![0-9])", "cves": ["CVE-2013-2566"]}, {"match": "3DES|TRIPLEDES|DESEDE|\\bDES\\b", "cves": ["CVE-2016-2183"]}],
       standards=["NIST SP 800-131A Rev. 2"], compliance=["algorithms"],
-      summary_rules=[{"match": "RSA|DSA|\\bDH\\b|Diffie", "summary": "Use RSA-3072 or larger (or ECDSA P-256 / X25519) now, and plan the post-quantum move to ML-KEM / ML-DSA.",
+      # an unsigned / unverified JWT is a signature that is never checked (CWE-347), not a weak hash or cipher
+      # (staging QA round 4 q2 m4-7): its own CWE and fix
+      summary_rules=[{"match": "JWT-?none|unsigned JWT|unverified JWT", "cwe": ["CWE-347"],
+                      "summary": "Verify every JWT's signature: pin the accepted algorithms (for example RS256, ES256 or HS256 with a strong key), never accept alg=none, and never read claims from a decode that skipped verification.",
+                      "steps": [{"platform": "Python", "how": "jwt.decode(token, key, algorithms=[\"RS256\"], audience=...) (PyJWT); never options={\"verify_signature\": False} or algorithms=[\"none\"]"},
+                                {"platform": "Node.js", "how": "jwt.verify(token, publicKey, { algorithms: ['RS256'] }) (jsonwebtoken); jwt.decode(token) does not verify, so never trust its claims"},
+                                {"platform": "Java", "how": "JWT.require(Algorithm.RSA256(publicKey, null)).build().verify(token) (java-jwt) or Jwts.parser().verifyWith(key).build().parseSignedClaims(token) (jjwt)"},
+                                {"platform": "Go", "how": "jwt.Parse(token, keyFunc, jwt.WithValidMethods([]string{\"RS256\"})) (golang-jwt); reject the none method"}]},
+                     {"match": "RSA|DSA|\\bDH\\b|Diffie", "summary": "Use RSA-3072 or larger (or ECDSA P-256 / X25519) now, and plan the post-quantum move to ML-KEM / ML-DSA.",
                       "steps": [{"platform": "Python", "how": "rsa.generate_private_key(public_exponent=65537, key_size=3072) or ec.generate_private_key(ec.SECP256R1()); X25519PrivateKey.generate() for key agreement"},
                                 {"platform": "Java", "how": "KeyPairGenerator.getInstance(\"RSA\").initialize(3072) or KeyPairGenerator.getInstance(\"EC\") with new ECGenParameterSpec(\"secp256r1\")"},
                                 {"platform": "Node.js", "how": "crypto.generateKeyPairSync('rsa', { modulusLength: 3072 }) or crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' })"},

@@ -12,10 +12,11 @@ export function isScanGone(error: unknown): boolean {
   return status === 403 || status === 404;
 }
 
-/** What the scan pages say when the scan query failed. */
-export function scanErrorText(error: unknown): string {
+/** What the scan pages say when the scan query failed (`kind`: "CBOM", "SBOM"; staging QA round 4 q2 m4-4: the
+ * SBOM results page spun forever under three toasts for a scan that does not exist). */
+export function scanErrorText(error: unknown, kind: string = "CBOM"): string {
   const status = statusOf(error);
-  if (status === 404) return "CBOM scan not found. It may have been deleted, or the link is wrong.";
-  if (status === 403) return "You do not have access to this CBOM scan.";
-  return "Error fetching CBOM results. Please try again later.";
+  if (status === 404) return `${kind} scan not found. It may have been deleted, or the link is wrong.`;
+  if (status === 403) return `You do not have access to this ${kind} scan.`;
+  return `Error fetching ${kind} results. Please try again later.`;
 }

@@ -367,7 +367,8 @@ def test_grype_db_build_date_and_go_stdlib_note_in_the_sbom(monkeypatch):
     agent = _scan_repo(monkeypatch)
     props = _props(agent.sbom_json["metadata"])
     assert props["dss:grype_db_built"] == "2026-11-20T04:12:00Z"
-    assert "Go standard library" in props["dss:coverage_note"]
+    # a Python-only inventory: no Go standard library caveat (QA round 4 q2 m4-10; test_stg4_q2 covers Go)
+    assert "Go standard library" not in props.get("dss:coverage_note", "")
     from helpers.tools.sca_sbom_agent.grype_findings import grype_db_info
 
     assert grype_db_info({"descriptor": {"db": {"built": "2026-03-09T00:31:20Z", "schemaVersion": 5}}}) == {

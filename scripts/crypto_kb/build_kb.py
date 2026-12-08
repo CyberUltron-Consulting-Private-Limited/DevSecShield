@@ -213,8 +213,12 @@ def build(version: str) -> dict:
         cves = list(e.get("cves") or [])
         for rule in e.get("summary_rules") or []:
             re.compile(rule["match"])
-            if not rule.get("summary") or set(rule) - {"match", "summary", "steps"}:
-                fail(f"{code}: summary rule {rule.get('match')} needs a summary and only match/summary/steps")
+            if not rule.get("summary") or set(rule) - {"match", "summary", "steps", "cwe"}:
+                fail(f"{code}: summary rule {rule.get('match')} needs a summary and only match/summary/steps/cwe")
+            for cwe in rule.get("cwe") or []:  # a rule's own CWE (an unsigned JWT is CWE-347, m4-7)
+                if cwe not in CWE:
+                    fail(f"{code}: summary rule {rule.get('match')}: {cwe} has no verified name")
+                used_cwes.add(cwe)
             for step in rule.get("steps") or []:
                 if set(step) != {"platform", "how"}:
                     fail(f"{code}: summary rule step {step} needs platform and how")

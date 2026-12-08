@@ -5,6 +5,7 @@ Human-readable enterprise report with tabular summary and detailed findings.
 
 from __future__ import annotations
 
+from backend.utilities.pdf.percent import pct_text
 import json
 import os
 from datetime import datetime
@@ -361,11 +362,13 @@ def _with_current_compliance(payload: Any) -> Any:
 
     if not isinstance(payload, dict) or not isinstance(payload.get("sbom_json"), dict):
         return payload
-    result = _framework_results(payload, _downloaded_bom(payload))
+    bom = _downloaded_bom(payload)
+    result = _framework_results(payload, bom)
     if not result:
         return payload
     return {**payload, "sbom_compliance": result,
-            sbom_compliance_model.MODEL_KEY: sbom_compliance_model.engine_model()}
+            sbom_compliance_model.MODEL_KEY: sbom_compliance_model.engine_model(),
+            sbom_compliance_model.DIGEST_KEY: sbom_compliance_model.served_digest(bom)}
 
 
 def _append_sbom_elements_section(story: List[Any], raw: Dict[str, Any], styles: Dict[str, Any]) -> None:
@@ -411,11 +414,17 @@ def _append_sbom_elements_section(story: List[Any], raw: Dict[str, Any], styles:
     for fact in facts:
         story.append(Paragraph(escape_html(fact), styles["muted"]))
     story.append(Spacer(1, 0.1 * inch))
-    lines = [[r["element"], r["ntia"], r["cert_in"], f"{r['present']}/{r['total']}", _STATUS_LABEL[r["status"]]]
+    from backend.utilities.compliance.sbom_minimum_elements import NTIA_RECOMMENDED_LABEL
+
+    # NTIA-8 / NTIA-9 are recommended fields, not minimum elements, as the framework verdicts below say; the
+    # CERT-In field keeps its status (QA round 4 q2)
+    lines = [[r["element"], r["ntia"], r["cert_in"], f"{r['present']}/{r['total']}",
+              f"NTIA: {NTIA_RECOMMENDED_LABEL}; CERT-In: {_STATUS_LABEL[r['status']]}"
+              if r.get("ntia_recommended") else _STATUS_LABEL[r["status"]]]
              for r in report["rows"]]
     cells = [[Paragraph(escape_html(c), styles["table_cell"]) for c in row] for row in lines]
     story.append(styled_data_table(["Element", "NTIA", "CERT-In field", "Present", "Status"], cells, styles=styles,
-                                   col_widths=[2.6 * inch, 0.7 * inch, 1.9 * inch, 0.8 * inch, 0.9 * inch]))
+                                   col_widths=[2.25 * inch, 0.65 * inch, 1.9 * inch, 0.75 * inch, 1.35 * inch]))
     results = _framework_results(raw, bom)
     # the frameworks that bind the team, as the SBOM page shows them (bom_applicability; every one without a profile)
     from backend.utilities.compliance.bom_applicability import pdf_view
@@ -430,7 +439,7 @@ def _append_sbom_elements_section(story: List[Any], raw: Dict[str, Any], styles:
         cov = block.get("coverage")
         fw_lines.append([label, str(int(block.get("pass", 0)) + int(block.get("pass_with_evidence", 0) or 0)),
                          str(block.get("fail", 0)), str(block.get("not_bom_evidenceable", 0)),
-                         "n/a" if cov is None else f"{round(float(cov) * 100)}%"])
+                         pct_text(cov)])
     if fw_lines:
         story.append(Spacer(1, 0.18 * inch))
         story.append(Paragraph("SBOM compliance checks", styles["heading"]))
@@ -531,6 +540,43 @@ def _normalize_sbom_results(scan_results: Union[dict, list]) -> List[Dict[str, A
             }
         )
     return out
+
+
+def _package_files(bom: Optional[Dict[str, Any]]) -> Dict[str, List[str]]:
+    """purl (without qualifiers) and ``name@version`` (lower case) -> the files the served SBOM says the package was
+    found in (``evidence.occurrences``)."""
+    out: Dict[str, List[str]] = {}
+    for comp in (bom or {}).get("components") or []:
+        if not isinstance(comp, dict):
+            continue
+        files = [str(o.get("location")).strip() for o in ((comp.get("evidence") or {}).get("occurrences") or [])
+                 if isinstance(o, dict) and str(o.get("location") or "").strip()]
+        if not files:
+            continue
+        keys = [str(comp.get("purl") or "").split("#", 1)[0].split("?", 1)[0].lower()]
+        if comp.get("name"):
+            keys.append(f"{str(comp['name']).strip().lower()}@{str(comp.get('version') or '').strip().lower()}")
+        for key in keys:
+            if key and key not in out:
+                out[key] = files
+    return out
+
+
+def _where_found(row: Dict[str, Any], package_files: Dict[str, List[str]]) -> str:
+    """A finding's location: its own file when it has one, else the files the SBOM names for its package (staging QA
+    round 4 q2 m4-12: the column printed the package's name, which the title already says), else "—"."""
+    loc = row.get("location")
+    if (isinstance(loc, str) and loc.strip()) or isinstance(loc, dict):
+        return finding_location(row)
+    purl = str(row.get("purl") or "").split("#", 1)[0].split("?", 1)[0].lower()
+    dep = str(row.get("dependency") or "")
+    name, _, version = dep.partition("==")
+    files = package_files.get(purl) if purl else None
+    files = files or package_files.get(f"{name.strip().lower()}@{version.strip().lower()}")
+    if files:
+        shown = ", ".join(relative_scan_path(f) or f for f in files[:2])
+        return shown + (f" (+{len(files) - 2} more)" if len(files) > 2 else "")
+    return "—"
 
 
 def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = None, *, ctx: Optional[ReportContext] = None) -> str:
@@ -634,6 +680,8 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         method_note=SBOM_UNVERIFIED_METHOD if unverified else None,
       )
 
+    # where each package was found: the files the served SBOM names for it (m4-12), never its own name
+    package_files = _package_files(_downloaded_bom(raw) if isinstance(raw, dict) else None)
     catalog_part: List[Any] = []
     catalog: List[List[Any]] = []
     shown_unverified = 0
@@ -645,7 +693,7 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
                 title += " - unverified version"
             title += " (not counted)"
         impact = (v.get("impact") or "Unknown").strip()
-        location = finding_location(v)
+        location = _where_found(v, package_files)
         catalog.append(
             [
                 str(idx),
@@ -677,7 +725,7 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         for idx, v in shown:
             title = v.get("title") or "Untitled"
             impact = (v.get("impact") or "Unknown").strip()
-            loc = finding_location(v)
+            loc = _where_found(v, package_files)
             dependency = v.get("dependency") or ""
             purl = str(v.get("purl") or "").strip()
             license_val = _license_label(v.get("license"))

@@ -458,7 +458,10 @@ async def get_scan(
         if type == "sbom_sca" and isinstance(SCAN_DATA, dict):
             from backend.utilities.compliance import sbom_compliance_model
 
-            sbom_compliance_model.persist_if_stale(engine, scan_id, team_id, SCAN_DATA)
+            from backend.utilities.compliance.certin_attest import subject_name_for
+
+            sbom_compliance_model.persist_if_stale(engine, scan_id, team_id, SCAN_DATA,
+                                                   subject_name=subject_name_for(getattr(scan, "scan_metadata", None)))
 
         # STEP [ 4 ] : =================== Get the dashboard data ======================
         if SCAN_DATA : 

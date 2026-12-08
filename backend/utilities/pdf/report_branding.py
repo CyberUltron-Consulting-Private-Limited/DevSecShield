@@ -1752,7 +1752,8 @@ def build_kpi_grid(
         grade = risk_grade or "—"
         grade_bg, grade_fg = grade_colors(grade, unverified=risk_unverified)
         grade_cell = Table(
-            [[Paragraph(escape_html(grade), ParagraphStyle("Grade", fontName="Helvetica-Bold", fontSize=16, textColor=grade_fg, alignment=TA_CENTER, leading=18))]],
+            # an unverified worst case has no confirmed grade letter: the words below name it (m4-11)
+            [[Paragraph(escape_html("?" if risk_unverified and risk_score is not None else grade), ParagraphStyle("Grade", fontName="Helvetica-Bold", fontSize=16, textColor=grade_fg, alignment=TA_CENTER, leading=18))]],
             colWidths=[28],
             rowHeights=[28],
         )
@@ -1766,11 +1767,19 @@ def build_kpi_grid(
                 ]
             )
         )
+        value_cell = Paragraph(str(risk_score), styles["kpi_value"])
+        band_text = risk_band or ""
+        if risk_unverified and risk_score is not None:
+            # the page's words (frontend riskCellText / riskCellHint): "Unverified · worst case F" as the headline and
+            # the number under it, never a confirmed-looking "F 100" (staging QA round 4 q2 m4-11)
+            value_cell = Paragraph(escape_html(unverified_headline(grade)),
+                                   ParagraphStyle("RiskUnverified", parent=styles["kpi_value"], fontSize=12, leading=15))
+            band_text = f"{risk_score} of 100 · worst case of the unverified findings"
         risk_text = Table(
             [
                 [Paragraph("Risk score", styles["kpi_label"])],
-                [Paragraph(str(risk_score), styles["kpi_value"])],
-                [Paragraph(escape_html(risk_band or ""), styles["kpi_hint"])],
+                [value_cell],
+                [Paragraph(escape_html(band_text), styles["kpi_hint"])],
             ],
             # inside the card (left padding 10, grade cell 32, gap 8, most of the right padding): a longer band
             # ("Incomplete run: ...", "Moderate risk (unverified)") wraps instead of running off the card (6112258694)

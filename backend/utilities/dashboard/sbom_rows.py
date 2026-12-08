@@ -56,6 +56,7 @@ def component_licence_categories(scan_data: Any) -> list[str]:
     does. A scan without a stored SBOM counts its rows, one per package."""
     from backend.utilities.compliance.spdx_license import licence_text
     from backend.utilities.dashboard.sbom_license import (
+        LICENSE_NOT_DECLARED,
         resolve_sbom_license_category,
         spdx_to_license_category,
     )
@@ -64,13 +65,14 @@ def component_licence_categories(scan_data: Any) -> list[str]:
     comps = _components(data)
     out: list[str] = []
     if comps:
-        for c in comps:
-            text = licence_text(c.get("licenses"))
-            purl = str(c.get("purl") or "")
-            if not text and purl.startswith(("pkg:github/actions/", "pkg:github/github/", "pkg:github/pypa/")):
-                text = "MIT"
-            out.append(spdx_to_license_category(text) if text else
-                       resolve_sbom_license_category({"dependency": str(c.get("name") or "")}))
+        # the served SBOM's components (staging QA round 4 q2 m4-2): one "declared licence" definition
+        # (sbom_minimum_elements.declared_licence) for the chart, the chip, NTIA-9, the BOM's coverage and the PDF
+        from backend.utilities.compliance.sbom_minimum_elements import declared_licence
+
+        served = _served_components(data)
+        for c in served if served is not None else comps:
+            text = licence_text(c.get("licenses")) if declared_licence(c) else ""
+            out.append(spdx_to_license_category(text) if text else LICENSE_NOT_DECLARED)
         return out
     seen: set[str] = set()
     for row in data.get("results") or []:
@@ -83,6 +85,19 @@ def component_licence_categories(scan_data: Any) -> list[str]:
         out.append(resolve_sbom_license_category(row))
     return out
 
+
+
+def _served_components(data: dict) -> list[dict[str, Any]] | None:
+    """The components of the SBOM the scan serves (``/bom``), or None when it cannot be built."""
+    try:
+        from backend.utilities.compliance.certin_attest import served_sbom_unjudged
+
+        bom = served_sbom_unjudged(data)
+    except Exception:
+        return None
+    if not isinstance(bom, dict):
+        return None
+    return [c for c in bom.get("components") or [] if isinstance(c, dict) and str(c.get("name") or "").strip()]
 
 
 def _components(data: dict) -> list[dict[str, Any]]:
