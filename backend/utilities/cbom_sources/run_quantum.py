@@ -174,13 +174,21 @@ def with_quantum(session: Session, team_id: int, run_id: int, posture: dict, *, 
     (``quantum_findings`` the count, ``impacts_classifier`` the classifier's own impacts): what the /posture route,
     the results card and the run PDF read, so the run's header, card, list row, asset list, top risks and PDF give one
     severity count (Rule P)."""
+    from backend.utilities.cbom_sources.run_list import grouped_counts
+
     found = quantum_findings(session, team_id, run_id, now=now)
     impacts = dict(posture.get("impacts") or {})
     risks = list(posture.get("top_risks") or [])
     if found:
         risks = _top_risks(session, team_id, run_id, found, risks, max(top, len(risks)))
+    # staging QA round 4 N4-01: the quantum-vulnerable asset ROWS, on the basis of the run's asset count ("Crypto
+    # assets" = ``asset_rows``), from the list row's own function (``run_list.grouped_counts``: the stored verdict as
+    # corrected, folded and deleted-source rows out), so the card, the list row, the chip and ?quantum=true give one
+    # number. ``pqc_classes["quantum-vulnerable"]`` stays the distinct count the readiness is computed on.
+    qv_rows = int(grouped_counts(session, team_id, [run_id]).get(int(run_id), {}).get("risk_data", {})
+                  .get("total_quantum_vulnerable", 0) or 0)
     return {**posture, "impacts": add_impacts(impacts, found), "impacts_classifier": impacts,
-            "quantum_findings": len(found), "top_risks": risks}
+            "quantum_findings": len(found), "top_risks": risks, "quantum_vulnerable_rows": qv_rows}
 
 
 def by_impact(found: dict[int, str]) -> dict[str, int]:

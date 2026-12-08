@@ -58,6 +58,7 @@ import {
 } from "./findingDialogModel";
 import { FINDING_DIALOG_BODY, FINDING_DIALOG_CONTENT, FINDING_DIALOG_FULLSCREEN_SM } from "./findingTable";
 import { FINDING_STATUS_LABEL, FINDING_STATUSES, dialogItem, findingChips, findingStatusOf } from "./model";
+import { PRIORITY_FORMULA, showsBothScales, TWO_SCALES_NOTE } from "./scales";
 import { tlsGradeReasonList, tlsGradeReasons, tlsGradeText } from "./tlsGrade";
 import { assetName, AsOfRunNote, CollectedFacts } from "./RunFindingsTable";
 
@@ -282,7 +283,7 @@ export function RunFindingDialog({ teamId, runId, subject, jobs, waveOf, onClose
                     )}
                     {priority != null && (
                       <span className={`inline-flex items-center gap-0.5 rounded-full pl-2.5 pr-1 py-0.5 text-xs font-medium ${NEUTRAL_CHIP_CLASS}`} data-testid="run-finding-chip-priority">
-                        Priority {priority}
+                        <span title={PRIORITY_FORMULA}>Priority {priority} (ranking)</span>
                         <InfoTip id="cbom.run.col.priority" className="text-zinc-200 hover:text-white dark:text-zinc-300" />
                       </span>
                     )}
@@ -367,6 +368,9 @@ export function RunFindingDialog({ teamId, runId, subject, jobs, waveOf, onClose
                             </Fact>
                             <Fact infoId="cbom.res.col.fix_class" label="Fix class"><p className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{item.fix_class != null ? item.fix_class.replace(/_/g, " ") : "—"}</p></Fact>
                             {item.q_grade != null && <Fact infoId="cbom.run.col.qgrade" label="Quantum risk"><p className="text-sm" title={item.q_label ?? undefined}>{item.q_grade}{item.q_label ? ` · ${item.q_label}` : ""}</p></Fact>}
+                            {showsBothScales(Boolean(item.impact), item.q_grade != null) && (
+                              <p className="col-span-full text-xs text-zinc-500 dark:text-zinc-400" data-testid="run-finding-scales-note">{TWO_SCALES_NOTE}</p>
+                            )}
                             {item.ticket_key && (
                               <Fact infoId="cbom.run.f.ticket" label="Ticket">
                                 {item.ticket_url

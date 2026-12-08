@@ -1,5 +1,6 @@
 "use client";
 
+import { isSourceName, SOURCE_NAME_ERROR } from "./sourceName";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronDown,
@@ -178,8 +179,8 @@ const TIER2_COMMANDS = [
   "/usr/bin/find /etc /opt /srv /home /root /usr/local -xdev -type f -size -1024k -regextype posix-extended -regex .+(\\.pem|\\.crt|\\.cer|\\.der|\\.key|\\.p8|\\.pk8|\\.p12|\\.pfx|\\.jks|\\.jceks|\\.bks|\\.keystore|\\.truststore|/id_rsa|/id_dsa|/id_ecdsa|/id_ed25519|/authorized_keys|/ssh_host_.+_key) -print0",
 ];
 
-const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
-const NAME_ERROR = "Use 1-64 letters, digits, spaces, dots, dashes or underscores, starting with a letter or digit.";
+// staging QA round 4 R3-08: a source's name may be in any script (sourceName.ts, the backend's rule)
+const NAME_ERROR = SOURCE_NAME_ERROR;
 const LOGIN_RE = /^[A-Za-z0-9._@$\\-]{1,64}$/;
 const SSH_PRINCIPAL_RE = /^zs-(0|[1-9]\d{0,9})-[a-z0-9][a-z0-9._-]{0,47}$/; // F1.4: mirrors sshca/certs.py (one spelling)
 const MAX_TARGET_LINES = 1000;
@@ -861,7 +862,7 @@ function ServerForm({
 
   const validate = (): Errors => {
     const e: Errors = {};
-    if (!NAME_RE.test(form.name.trim())) e.name = NAME_ERROR;
+    if (!isSourceName(form.name.trim())) e.name = NAME_ERROR;
     const lines = splitLines(form.targets);
     if (lines.length === 0) e.targets = "Add at least one IP address, CIDR range or hostname";
     else if (lines.length > MAX_TARGET_LINES) e.targets = `${lines.length.toLocaleString()} lines; the limit is ${MAX_TARGET_LINES.toLocaleString()} per source`;

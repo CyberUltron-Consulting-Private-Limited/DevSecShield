@@ -19,6 +19,7 @@ import {
   heatmapCell,
   filterParams,
   registerRows,
+  SCOPE_OPTIONS,
   type RegisterHeatmapData as HeatmapData,
   type RegisterPage,
   type RegisterRow,
@@ -92,5 +93,22 @@ assert.match(grid, /Q0 Unknown only/);
 assert.match(grid, /2 more families/);
 assert.match(render(h(RegisterHeatmap, { heatmap: { rows: [], columns: [], cells: [], total: 0 } })),
   /data-testid="register-heatmap-empty"/);
+
+// staging QA round 4 N4-02: the table and the CSV hold the register's population (the rows summary.total counts) unless
+// the Rows filter asks for the removed-from-scope rows; a removed row is flagged and names its deleted source
+assert.deepEqual(SCOPE_OPTIONS.map((o) => o.value), ["", "removed", "all"]);
+assert.deepEqual(filterParams({ scope: "removed" }), { scope: "removed" });
+assert.deepEqual(filterParams({}), {}, "the default asks for the in-scope rows (no scope parameter)");
+assert.equal(csvFileName(4, new Date("2026-11-14T23:00:00Z"), "removed"),
+  "quantum-risk-register-removed-team4-2026-11-14.csv");
+const gone = render(h(RegisterTable, { rows: [row("gone", G2, { removed_from_scope: true, source_name: "Legacy DMZ appliance" })] }));
+assert.match(gone, /data-testid="register-removed-gone"/);
+assert.match(gone, /Removed from scope: only a deleted source read it/);
+assert.match(gone, /Legacy DMZ appliance \(deleted\)/);
+assert.doesNotMatch(render(h(RegisterTable, { rows: [row("kept", G2)] })), /Removed from scope/);
+const noted = render(h(RegisterSummaryCard, { summary: { ...summary, removed_from_scope: { total: 373, q_grades: {} } } }));
+assert.match(noted, /data-testid="register-removed-note"/);
+assert.match(noted, /373 more only deleted sources read: removed from scope, outside this\s+total/);
+assert.doesNotMatch(card, /register-removed-note/);
 
 console.log("register.test.ts: ok");

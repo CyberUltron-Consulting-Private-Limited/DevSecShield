@@ -101,7 +101,8 @@ export function statusRequestBodies(runId: number, keys: (string | null | undefi
 /** Posture classes that count as "ready" in posture's own readiness (posture.py: judged minus quantum-vulnerable). */
 export const READY_CLASSES = ["hybrid", "quantum-safe", "grover-weakened"] as const;
 
-type PostureLike = Pick<CbomRunPosture, "pqc_readiness_pct" | "pqc_classes" | "impacts"> & Partial<Pick<CbomRunPosture, "readiness_basis">>;
+type PostureLike = Pick<CbomRunPosture, "pqc_readiness_pct" | "pqc_classes" | "impacts"> &
+  Partial<Pick<CbomRunPosture, "readiness_basis" | "quantum_vulnerable_rows">>;
 
 /** Overlay the posture figures onto the run dashboard, 1:1 (Rule P). The /results dashboard already carries the same
  * values (W2 maps them from run_posture); the page still takes them from /posture so the card, the readiness chart and
@@ -120,7 +121,10 @@ export function applyPostureToDashboard(dashboard: CbomScanDashboardData, postur
       quantum_readiness_score: posture.pqc_readiness_pct ?? null,
       quantum_readiness_judged: posture.pqc_readiness_pct != null,
       quantum_readiness_status: posture.readiness_basis?.status ?? dashboard.card_data.quantum_readiness_status,
-      total_quantum_vulnerable: vulnerable,
+      // staging QA round 4 N4-01: the card counts rows, as "Crypto assets", the list row, the chip and ?quantum=true;
+      // the distinct count (the readiness basis, the Quantum readiness chart below) is its hint
+      total_quantum_vulnerable: posture.quantum_vulnerable_rows ?? vulnerable,
+      distinct_quantum_vulnerable: vulnerable,
     },
     severity_distribution: {
       ...dashboard.severity_distribution,
