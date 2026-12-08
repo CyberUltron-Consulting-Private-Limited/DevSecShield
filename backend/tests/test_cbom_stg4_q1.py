@@ -29,6 +29,7 @@ import pytest  # noqa: E402
 from sqlmodel import Session  # noqa: E402
 from support import stg4_team2 as T2  # noqa: E402
 from support.qa3_team import NOW, TEAM, QA3Team  # noqa: E402
+from test_cbom_sources_api import api, world  # noqa: E402,F401  (the API fixtures)
 
 from backend.utilities.cbom_sources import q0register  # noqa: E402,F401  (registers the register hook)
 from backend.utilities.cbom_sources import reconciliation as RECON  # noqa: E402
@@ -333,25 +334,51 @@ def _minimal_run_pdf(RP) -> bytes:
 
 
 # ----------------------------------------------------------------------------- R3-08
-@pytest.mark.parametrize("name", ["qa4-q1-भुगतान-கட்டண", "भुगतान सुरक्षा टीम", "கட்டண சேவை", "ক্ষ‍য",
-                                  "lab-linux-tier1", "Ünïcode 1.0_x", "9lives", "a" * 64])
-def test_r3_08_a_source_name_may_be_in_any_script(name):
-    from backend.utilities.cbom_sources.schemas import SourceCreate, SourceUpdate
-
-    made = SourceCreate(kind="idp", name=name, config={})
-    assert made.name == name
-    assert SourceUpdate(name=name).name == name
+_NAMES = __import__("json").loads((_REPO_ROOT / "contracts" / "cbom" / "source_names.json").read_text("utf-8"))
 
 
-@pytest.mark.parametrize("name", ["", "-dash", "ँmark-first", "a/b", "a<b", "a‮b", "a\u0000b", "emoji 😀",
-                                  "a‍", "‍a", "quote'", "a" * 65, "x;y", "a\\b", "back`tick"])
-def test_r3_08_the_same_safety_as_before(name):
+@pytest.mark.parametrize("case", _NAMES["cases"], ids=[c["why"] for c in _NAMES["cases"]])
+def test_r3_08_m3_every_contract_case_is_decided_as_the_frontend_decides_it(case):
+    """PR #558 review M3: the reviewer's 29 probes and ours (contracts/cbom/source_names.json, which the frontend's
+    sourceName.test.ts reads too): invisible names, variation selectors, a joiner between Latin letters, Zalgo stacks
+    are refused; Indic, Persian ZWNJ and Bengali ZWJ names are kept."""
     from pydantic import ValidationError
 
-    from backend.utilities.cbom_sources.schemas import SourceCreate
+    from backend.utilities.cbom_sources.common import source_name
+    from backend.utilities.cbom_sources.schemas import SourceCreate, SourceUpdate
 
-    with pytest.raises(ValidationError):
-        SourceCreate(kind="idp", name=name, config={})
+    assert (source_name(case["name"]) is not None) == case["ok"]  # the rule, as sourceName.ts's isSourceName
+    if case["name"] != case["name"].strip():
+        return  # the request schema strips spaces first (str_strip_whitespace), as the forms trim
+    if case["ok"]:
+        assert SourceCreate(kind="idp", name=case["name"], config={}).name == __import__("unicodedata").normalize(
+            "NFC", case["name"]).strip()
+        assert SourceUpdate(name=case["name"]).name is not None
+    else:
+        with pytest.raises(ValidationError):
+            SourceCreate(kind="idp", name=case["name"], config={})
+        with pytest.raises(ValidationError):
+            SourceUpdate(name=case["name"])
+
+
+def test_r3_08_m3_the_backend_constants_equal_the_contract():
+    from backend.utilities.cbom_sources import common as C
+
+    assert C.SOURCE_NAME_MAX == _NAMES["max_length"] and C.SOURCE_NAME_MARKS == _NAMES["max_marks_per_base"]
+    assert [list(r) for r in C._DEFAULT_IGNORABLE] == _NAMES["default_ignorable"]
+    assert [list(r) for r in C._JOINER_SCRIPTS] == _NAMES["joiner_scripts"]
+    # every contract case for the reviewer's list is there (29 probes of qa/558/r3-08-backend-names.txt)
+    assert len(_NAMES["cases"]) >= 29 + 20
+
+
+def test_r3_08_m2_a_name_whose_lower_case_outgrows_the_column_is_refused():
+    """PR #558 review M2: 64 characters with "İ" lower to 65 (name_lower is VARCHAR(64)): refused before the flush."""
+    from backend.utilities.cbom_sources.common import source_name
+
+    name = ("İstanbul payments primary data centre linux fleet tier one abcdefghij")[:64]
+    assert len(name) == 64 and len(name.lower()) == 65
+    assert source_name(name) is None
+    assert source_name(name[:63]) == name[:63]  # lower case 64: kept
 
 
 def test_r3_08_a_name_is_nfc_composed():
@@ -384,3 +411,94 @@ def _poppler(view, slug: str) -> str:
     out = subprocess.run(["pdftotext", "-enc", "UTF-8", "-", "-"], input=raw, capture_output=True, check=True,
                          timeout=120).stdout.decode("utf-8")
     return "".join(out.split())
+
+
+# ----------------------------------------------------------------------------- PR #558 review M2: no 500 on a long value
+def _flush_raises_like_postgres(monkeypatch):
+    """SQLite does not enforce VARCHAR(n); PostgreSQL raises DataError (StringDataRightTruncation) at the flush. This
+    makes the flush do what PostgreSQL does for a source whose ``name_lower`` is longer than 64."""
+    from sqlalchemy.exc import DataError
+    from sqlalchemy.orm import Session as OrmSession
+
+    from backend.new_models import CbomCollectionSource
+
+    real = OrmSession.flush
+
+    def flush(self, *args, **kwargs):
+        for obj in [*self.new, *self.dirty]:
+            if isinstance(obj, CbomCollectionSource) and len(obj.name_lower or "") > 64:
+                raise DataError("INSERT", {}, Exception("value too long for type character varying(64)"))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(OrmSession, "flush", flush)
+
+
+def test_m2_create_and_update_answer_422_when_a_value_outgrows_its_column(api, world, monkeypatch):  # noqa: F811
+    from test_cbom_sources_api import enroll_node, linux_body
+
+    from backend.utilities.cbom_sources import schemas as S
+
+    node_id, _tok, _ = enroll_node(api)
+    made = api("POST", "/1/cbom/sources/items", json=linux_body(name="lab-linux", node_id=node_id))
+    assert made.status_code == 201, made.text
+    long_name = "İ" + "a" * 63
+    # the validator refuses it (M2) ...
+    assert api("POST", "/1/cbom/sources/items", json=linux_body(name=long_name, node_id=node_id)).status_code in (400, 422)
+    # ... and a length edge the validator does not know is still no 500: the routes answer DataError with a 422
+    monkeypatch.setattr(S, "source_name", lambda v: v)
+    _flush_raises_like_postgres(monkeypatch)
+    created = api("POST", "/1/cbom/sources/items", json=linux_body(name=long_name, node_id=node_id))
+    assert created.status_code == 422, created.text
+    renamed = api("PATCH", f"/1/cbom/sources/items/{made.json()['source']['id']}", json={"name": long_name})
+    assert renamed.status_code == 422, renamed.text
+    assert "longer than this field can hold" in renamed.json()["detail"]
+
+
+# ----------------------------------------------------------------------------- PR #558 review M1: the total's cost
+def test_m1_every_filter_s_total_equals_its_rows_in_each_scope(qa3):
+    with Session(qa3.engine) as s:
+        rows = RR.list_register(s, TEAM, {"scope": "all"}, after=None, limit=1000)["items"]
+        gone = {r["item_key"] for r in rows if r["removed_from_scope"]}
+        assert gone  # the deleted legacy DMZ source's asset
+        probes = [{}, {"type": rows[0]["asset_type"]}, {"source": rows[0]["source_ref"]}, {"kind": "asset"},
+                  {"exposure": rows[0]["exposure"]}, {"family": rows[0]["family"]}, {"presence": "present"},
+                  {"grade": "none"}]
+        for f in probes:
+            for scope in ("current", "removed", "all"):
+                page = RR.list_register(s, TEAM, {**f, "scope": scope}, after=None, limit=1000)
+                assert page["total"] == len(page["items"]), (f, scope)
+
+
+def test_m1_the_removed_tally_is_read_once_per_register_state_not_per_row(qa3):
+    """The default list's total subtracts a cached grouped tally: a second load reads no count over the removed
+    condition; a change of state (a deleted source) reads it again and the totals follow."""
+    from sqlalchemy import event
+
+    seen: list[str] = []
+
+    def spy(_conn, _cur, statement, *_a):
+        low = statement.lower()
+        # a count over the removed condition: the grouped tally, or a per-row count of it (the summary's own
+        # "present_removed" count is another question and is left out)
+        if "count(" in low and "cbomestateobservation" in low and "cbomriskregister.presence = ?" not in low:
+            seen.append(statement)
+
+    RR.clear_tally_cache()
+    event.listen(qa3.engine, "before_cursor_execute", spy)
+    try:
+        with Session(qa3.engine) as s:
+            first = RR.list_register(s, TEAM, {}, after=None, limit=1000)["total"]
+            RR.list_register(s, TEAM, {"type": "certificate"}, after=None, limit=1000)
+            RR.summary(s, TEAM, NOW)  # the summary's removed tallies come from the same read
+        assert len(seen) == 1, [" ".join(x.split())[:160] for x in seen]
+        seen.clear()
+        with Session(qa3.engine) as s:
+            assert RR.list_register(s, TEAM, {}, after=None, limit=1000)["total"] == first
+        assert not seen  # cached: no per-row EXISTS count
+        qa3.delete("Linux web server")  # the state moves: read again, and the total follows
+        with Session(qa3.engine) as s:
+            after = RR.list_register(s, TEAM, {}, after=None, limit=1000)
+            summary = RR.summary(s, TEAM, NOW)
+        assert seen and after["total"] == len(after["items"]) == summary["total"] < first
+    finally:
+        event.remove(qa3.engine, "before_cursor_execute", spy)
