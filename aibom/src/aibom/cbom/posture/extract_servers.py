@@ -666,16 +666,49 @@ def _apache(
         groups.setdefault(unit, []).append(entry)
     facts: list[EncryptionFact] = []
     vhosts = 0
+    main = groups.get(("", ()), [])
     for (key, _scope), entries in groups.items():
         if key == "" and not any(item.name in _APACHE_MAIN for item in entries):
             continue
         if key:
             vhosts += 1
             address = f"apache.virtualhost[{vhosts}]"
+            entries = _apache_effective(entries, main)
         else:
             address = "apache.main[1]"
         facts.append(_apache_fact(entries, path, address, key, pinned_floor))
     return tuple(facts)
+
+
+# mod_ssl settings httpd merges from the main server into a VirtualHost that does
+# not set them (PR #557 review m1, as nginx's http-level settings reach a server)
+_APACHE_INHERITED = frozenset(
+    {
+        "sslciphersuite",
+        "sslprotocol",
+        "sslhonorcipherorder",
+        "sslopensslconfcmd",
+        "sslcompression",
+        "sslsessiontickets",
+        "sslproxyciphersuite",
+        "sslproxyprotocol",
+        "sslproxyverify",
+        "sslproxycheckpeername",
+        "sslproxycheckpeercn",
+    }
+)
+
+
+def _apache_effective(
+    entries: list[Directive], main: list[Directive]
+) -> list[Directive]:
+    own = {item.name for item in entries}
+    extra = [
+        item
+        for item in main
+        if item.name in _APACHE_INHERITED and item.name not in own
+    ]
+    return [*entries, *extra] if extra else entries
 
 
 def _apache_fact(
