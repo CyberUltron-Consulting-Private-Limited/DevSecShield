@@ -17,7 +17,7 @@ from sqlalchemy import create_engine
 from sqlmodel import Session, select
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_cbom_sources_api import api, enroll_node, linux_body, world  # noqa: E402,F401
+from test_cbom_sources_api import api, enroll_node, linux_body, team_source_ids, world  # noqa: E402,F401
 
 from backend.tests.support.pg_test_db import cbom_test_pg_url  # noqa: E402  (review 6065677758 n1)
 from backend.new_models import (  # noqa: E402
@@ -85,7 +85,8 @@ def _setup(api, world, *, tz="UTC"):
 
 def test_schedule_api_validation_and_permissions(api, world):
     _engine, src = _setup(api, world)
-    base = {"name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True}}
+    base = {"name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True},
+            "source_ids": [src["id"]]}
     r = api("POST", "/1/cbom/sources/schedules", json=base)
     assert r.status_code == 201, r.text
     sched = r.json()["schedule"]
@@ -121,7 +122,7 @@ def test_missed_slots_catch_up_once_and_the_run_is_the_owners(api, world):
     engine, src = _setup(api, world)
     sched = api("POST", "/1/cbom/sources/schedules", json={
         "name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True},
-        "min_criticality": "medium"}).json()["schedule"]
+        "min_criticality": "medium", "source_ids": [src["id"]]}).json()["schedule"]
     now = dt.datetime(2026, 11, 5, 9, 0)
     _due(engine, sched["id"], dt.datetime(2026, 11, 2, 2, 0))  # the scheduler was down for three nights
     fired = S.fire_due(engine, now)
@@ -144,7 +145,8 @@ def test_missed_slots_catch_up_once_and_the_run_is_the_owners(api, world):
 def test_a_slot_without_credits_is_skipped_with_an_event(api, world):
     engine, _src = _setup(api, world)
     sched = api("POST", "/1/cbom/sources/schedules", json={
-        "name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True}}).json()["schedule"]
+        "name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True},
+        "source_ids": team_source_ids(api)}).json()["schedule"]
     with Session(engine) as s:
         team = s.get(Team, 1)
         team.credit_balance = 0.05
@@ -167,7 +169,7 @@ def test_criticality_filter_keeps_only_matching_sources(api, world):
     engine, src = _setup(api, world)
     sched = api("POST", "/1/cbom/sources/schedules", json={
         "name": "crown jewels", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True},
-        "min_criticality": "high"}).json()["schedule"]
+        "min_criticality": "high", "source_ids": [src["id"]]}).json()["schedule"]
     _due(engine, sched["id"], dt.datetime(2026, 11, 5, 2, 0))
     out = S.fire_due(engine, dt.datetime(2026, 11, 5, 2, 1))
     assert out[0]["status"] == "skipped" and "criticality" in out[0]["message"]
@@ -187,7 +189,8 @@ def _fire_in_child(url: str, schedule_id: int, now_iso: str, barrier, results) -
 def test_one_slot_fires_once_across_two_processes(api, world, tmp_path):
     engine, _src = _setup(api, world)
     sched = api("POST", "/1/cbom/sources/schedules", json={
-        "name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True}}).json()["schedule"]
+        "name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True},
+        "source_ids": team_source_ids(api)}).json()["schedule"]
     _due(engine, sched["id"], dt.datetime(2026, 11, 5, 2, 0))
     url = str(engine.url)
     ctx = multiprocessing.get_context("fork")

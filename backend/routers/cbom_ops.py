@@ -305,6 +305,9 @@ def _timing(s: CbomCollectionSchedule) -> tuple:
     return s.enabled, s.frequency, s.time_of_day, s.weekday, s.monthday
 
 
+SOURCE_IDS_REQUIRED = "source_ids: choose at least one source to scan; a schedule never scans every source by default"
+
+
 def _apply_schedule(session: Session, team_id: int, user_id: int, s: CbomCollectionSchedule, fields: dict[str, Any],
                     now) -> None:
     timing = _timing(s)
@@ -313,8 +316,13 @@ def _apply_schedule(session: Session, team_id: int, user_id: int, s: CbomCollect
             setattr(s, key, fields[key])
     if "include" in fields and fields["include"] is not None:
         s.include = fields["include"]
-    if "source_ids" in fields:
-        ids = sorted({int(i) for i in fields["source_ids"] or []})
+    if s.id is None or "source_ids" in fields:
+        ids = sorted({int(i) for i in fields.get("source_ids") or []})
+        # staging QA stg4 N3: a missing or empty list meant "every source of the ticked groups" (every network range,
+        # public test ranges included). A schedule now names its sources; a legacy all-source schedule can still be
+        # paused, resumed or renamed, but not saved with an empty list again.
+        if not ids:
+            raise HTTPException(status_code=422, detail=SOURCE_IDS_REQUIRED)
         if ids:
             found = set(session.exec(select(CbomCollectionSource.id).where(
                 CbomCollectionSource.team_id == team_id, CbomCollectionSource.id.in_(ids))).all())  # type: ignore[union-attr]

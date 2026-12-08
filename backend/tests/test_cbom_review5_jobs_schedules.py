@@ -14,7 +14,8 @@ from fastapi import HTTPException
 from sqlmodel import Session, select
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_cbom_sources_api import PASSWORD, _collect_job, api, enroll_node, linux_body, world  # noqa: E402,F401
+from test_cbom_sources_api import (  # noqa: E402,F401
+    PASSWORD, _collect_job, api, enroll_node, linux_body, team_source_ids, world)
 
 from backend.new_models import (  # noqa: E402
     CbomCollectedAsset,
@@ -173,7 +174,8 @@ def test_a_time_zone_change_moves_next_runs_to_the_new_zone(api, world, monkeypa
     14:30 IST."""
     engine, clock = _schedule_world(api, world, monkeypatch, dt.datetime(2026, 12, 1, 5, 0), "UTC")
     sched = api("POST", "/1/cbom/sources/schedules", json={
-        "name": "nightly", "frequency": "daily", "time_of_day": "09:00", "include": {"servers": True}}).json()["schedule"]
+        "name": "nightly", "frequency": "daily", "time_of_day": "09:00", "include": {"servers": True},
+        "source_ids": team_source_ids(api)}).json()["schedule"]
     assert sched["next_run_at"] == "2026-12-01T09:00:00Z"
     _set_zone(api, "Asia/Kolkata")  # 10:30 IST: today's 09:00 IST has passed
     listed = api("GET", "/1/cbom/sources/schedules").json()
@@ -189,7 +191,8 @@ def test_a_slot_due_when_the_zone_changes_still_runs_once(api, world, monkeypatc
     not dropped; it runs once, as today's 09:00 IST slot, and the next one is tomorrow's."""
     engine, clock = _schedule_world(api, world, monkeypatch, dt.datetime(2026, 12, 1, 5, 0), "UTC")
     api("POST", "/1/cbom/sources/schedules", json={
-        "name": "nightly", "frequency": "daily", "time_of_day": "09:00", "include": {"servers": True}})
+        "name": "nightly", "frequency": "daily", "time_of_day": "09:00", "include": {"servers": True},
+        "source_ids": team_source_ids(api)})
     clock.now = dt.datetime(2026, 12, 1, 9, 10)
     _set_zone(api, "Asia/Kolkata")
     assert api("GET", "/1/cbom/sources/schedules").json()["schedules"][0]["next_run_at"] == "2026-12-01T03:30:00Z"
@@ -202,7 +205,8 @@ def test_a_time_zone_change_never_runs_a_local_slot_twice(api, world, monkeypatc
     charged runs in one day."""
     engine, clock = _schedule_world(api, world, monkeypatch, dt.datetime(2026, 12, 1, 1, 0), "Asia/Kolkata")
     sched = api("POST", "/1/cbom/sources/schedules", json={
-        "name": "nightly", "frequency": "daily", "time_of_day": "09:00", "include": {"servers": True}}).json()["schedule"]
+        "name": "nightly", "frequency": "daily", "time_of_day": "09:00", "include": {"servers": True},
+        "source_ids": team_source_ids(api)}).json()["schedule"]
     assert sched["next_run_at"] == "2026-12-01T03:30:00Z"
     assert [f["slot"] for f in S.fire_due(engine, dt.datetime(2026, 12, 1, 3, 30, 30))] == ["2026-12-01T09:00"]
     _finish_all_jobs(engine)
@@ -221,7 +225,8 @@ def test_a_due_slot_that_already_ran_is_skipped_not_stuck(api, world, monkeypatc
     advance, so the slot stayed due and was retried every tick for ever."""
     engine, clock = _schedule_world(api, world, monkeypatch, dt.datetime(2026, 12, 1, 1, 0), "Asia/Kolkata")
     sched = api("POST", "/1/cbom/sources/schedules", json={
-        "name": "nightly", "frequency": "daily", "time_of_day": "09:00", "include": {"servers": True}}).json()["schedule"]
+        "name": "nightly", "frequency": "daily", "time_of_day": "09:00", "include": {"servers": True},
+        "source_ids": team_source_ids(api)}).json()["schedule"]
     assert len(S.fire_due(engine, dt.datetime(2026, 12, 1, 3, 30, 30))) == 1
     _finish_all_jobs(engine)
     with Session(engine) as s:  # the zone changes without moving this schedule's next run
@@ -242,7 +247,8 @@ def test_editing_a_schedule_keeps_a_due_slot_unless_its_timing_changes(api, worl
     """rev3 #5: a rename while the 02:00 slot was due set next_run_at to tomorrow: no run and no skipped record."""
     engine, clock = _schedule_world(api, world, monkeypatch, dt.datetime(2026, 12, 1, 1, 0), "UTC")
     sched = api("POST", "/1/cbom/sources/schedules", json={
-        "name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True}}).json()["schedule"]
+        "name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True},
+        "source_ids": team_source_ids(api)}).json()["schedule"]
     clock.now = dt.datetime(2026, 12, 1, 2, 0, 20)  # due; the scheduler has not ticked yet
     renamed = api("PATCH", f"/1/cbom/sources/schedules/{sched['id']}", json={
         "name": "nightly-renamed", "include": {"servers": True}, "expected_version": sched["row_version"]})
@@ -305,7 +311,8 @@ def test_two_edits_from_the_same_version_cannot_both_be_saved(api, world, monkey
     assert settings["cert_domains"] == ["pay.bank.example"] and settings["zeek_span"] is False
 
     sched = api("POST", "/1/cbom/sources/schedules", json={
-        "name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True}}).json()["schedule"]
+        "name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True},
+        "source_ids": team_source_ids(api)}).json()["schedule"]
     sv = sched["row_version"]
     _race(monkeypatch, cbom_ops, lambda: cbom_ops._update_schedule(
         engine, 1, alice, sched["id"], cbom_ops.ScheduleUpdate(name="by-bob", expected_version=sv)))

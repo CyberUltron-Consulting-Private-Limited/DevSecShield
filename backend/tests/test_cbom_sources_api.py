@@ -1076,3 +1076,8 @@ def test_command_lists_shown_to_customers_match_the_server_and_sudoers():
     ui_reads = {m.group(1): [json.loads(x) for x in _re.findall(r'"(?:[^"\\]|\\.)*"', m.group(2))]
                 for m in _re.finditer(r"(\w+): \[(.*?)\]", block, _re.S)}
     assert ui_reads == templates.DB_READS
+
+
+def team_source_ids(api, team_id: int = 1) -> list[int]:
+    """The team's source ids: a schedule names the sources it scans (staging QA stg4 N3)."""
+    return [s["id"] for s in api("GET", f"/{team_id}/cbom/sources/items").json()["sources"]]
