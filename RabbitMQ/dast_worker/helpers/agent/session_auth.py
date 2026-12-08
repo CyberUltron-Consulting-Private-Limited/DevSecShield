@@ -131,7 +131,7 @@ def generate_totp(secret: str, *, timestamp: int | None = None, step: int = 30, 
     if timestamp is None:
         now = time.time()
         remaining = step - (now % step)
-        if remaining < 3.0:
+        if remaining < 8.0:
             time.sleep(remaining + 0.1)
             now = time.time()
         counter = int(now // step)
@@ -142,6 +142,171 @@ def generate_totp(secret: str, *, timestamp: int | None = None, step: int = 30, 
     offset = digest[-1] & 0x0F
     code_int = struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF
     return str(code_int % (10**digits)).zfill(digits)
+
+
+_EPHEMERAL_TAB_LOCK_KEYS: frozenset[str] = frozenset({
+    "chola_active_tab",
+    "chola_tab_replaced",
+})
+
+_IGNORED_NOISE_COOKIE_EXACT: frozenset[str] = frozenset({
+    "_ga",
+    "_gid",
+    "_gat",
+    "_fbp",
+    "_fbc",
+    "_gcl_au",
+    "awsalb",
+    "awsalbcors",
+    "__cf_bm",
+    "cf_clearance",
+    "_clck",
+    "_clsk",
+    "optanonconsent",
+    "optanonalertboxclosed",
+})
+
+_IGNORED_NOISE_COOKIE_PREFIXES: tuple[str, ...] = (
+    "_ga_",
+    "_gat_",
+    "_hj",
+    "_pk_",
+    "awsalb",
+    "__utm",
+    "amp_",
+)
+
+_AUTH_STORAGE_KEY_TOKENS: tuple[str, ...] = (
+    "token",
+    "tok",
+    "auth",
+    "sess",
+    "sid",
+    "jwt",
+    "bearer",
+    "login",
+    "logged",
+    "user",
+    "account",
+    "profile",
+    "member",
+    "cred",
+    "bff",
+    "refresh",
+    "access",
+    "csrf",
+    "xsrf",
+    "key",
+)
+
+
+def _is_ephemeral_tab_lock_key(key: str) -> bool:
+    """True for ephemeral single-tab coordination keys that cause false tab-replaced kickout."""
+    return (key or "").strip().lower() in _EPHEMERAL_TAB_LOCK_KEYS
+
+
+def _filter_storage_for_seed(storage: dict[str, str]) -> dict[str, str]:
+    """Return a copy of browser storage omitting ephemeral single-tab coordination keys."""
+    return {
+        str(k): str(v)
+        for k, v in (storage or {}).items()
+        if not _is_ephemeral_tab_lock_key(str(k))
+    }
+
+
+def _has_seed_storage(session: CapturedSession) -> bool:
+    return bool(
+        _filter_storage_for_seed(session.local_storage)
+        or _filter_storage_for_seed(session.session_storage)
+    )
+
+
+def _is_noise_cookie(name: str) -> bool:
+    low = (name or "").strip().lower()
+    if not low:
+        return True
+    if low in _IGNORED_NOISE_COOKIE_EXACT:
+        return True
+    return any(low.startswith(prefix) for prefix in _IGNORED_NOISE_COOKIE_PREFIXES)
+
+
+def _significant_cookies(cookie_header: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for pair in (cookie_header or "").split(";"):
+        if "=" not in pair:
+            continue
+        k, v = pair.split("=", 1)
+        k = k.strip()
+        if k and not _is_noise_cookie(k):
+            out[k] = v.strip()
+    return out
+
+
+def _significant_storage(storage: dict[str, str], *, auth_keys_only: bool = False) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for k, v in (storage or {}).items():
+        ks = str(k).strip()
+        kl = ks.lower()
+        if not ks or _is_ephemeral_tab_lock_key(ks):
+            continue
+        if kl.startswith(("_ga", "_gid", "_fbp", "firebase:heartbeat", "amplitude_", "gtm")):
+            continue
+        if auth_keys_only and not any(tok in kl for tok in _AUTH_STORAGE_KEY_TOKENS):
+            continue
+        out[ks] = str(v)
+    return out
+
+
+def _auth_state_changed(
+    *,
+    pre_cookies: str,
+    post_cookies: str,
+    pre_ls: dict[str, str],
+    post_ls: dict[str, str],
+    pre_ss: dict[str, str] | None,
+    post_ss: dict[str, str] | None,
+    pre_headers: dict[str, str],
+    post_headers: dict[str, str],
+    auth_storage_keys_only: bool = False,
+) -> bool:
+    """True when non-analytics auth cookies, auth storage, or Authorization headers changed."""
+    if _significant_cookies(post_cookies) != _significant_cookies(pre_cookies):
+        return True
+    if _significant_storage(post_ls, auth_keys_only=auth_storage_keys_only) != _significant_storage(
+        pre_ls, auth_keys_only=auth_storage_keys_only
+    ):
+        return True
+    if pre_ss is not None and post_ss is not None:
+        if _significant_storage(post_ss, auth_keys_only=auth_storage_keys_only) != _significant_storage(
+            pre_ss, auth_keys_only=auth_storage_keys_only
+        ):
+            return True
+    if post_headers != pre_headers:
+        return True
+    return False
+
+
+def _apex_www_peer(host: str) -> str | None:
+    """Return the www.<host> or apex peer for a domain hostname (None for IPs/localhost)."""
+    h = (host or "").strip().lower().rstrip(".")
+    if not h or ":" in h or re.fullmatch(r"[\d.]+", h):
+        return None
+    if h.startswith("www."):
+        apex = h[4:]
+        return apex if "." in apex else None
+    return f"www.{h}" if "." in h else None
+
+
+def _is_apex_www_pair(host_a: str, host_b: str) -> bool:
+    """True when host_a and host_b are equal or an apex <-> www. pair (e.g. cholaone.com <-> www.cholaone.com)."""
+    a = (host_a or "").strip().lower().rstrip(".")
+    b = (host_b or "").strip().lower().rstrip(".")
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    peer_a = _apex_www_peer(a)
+    return bool(peer_a and peer_a == b)
 
 
 @dataclass
@@ -158,6 +323,7 @@ class CapturedSession:
     verified: bool = False
     verify_url: str | None = field(default=None, repr=False)
     post_login_url: str | None = field(default=None, repr=False)
+    challenge_id: str | None = field(default=None, repr=False)
 
     def secret_values(self) -> list[str]:
         vals: list[str] = []
@@ -260,9 +426,9 @@ class CapturedSession:
 
     def storage_init_js(self) -> str:
         lines: list[str] = []
-        for k, v in self.local_storage.items():
+        for k, v in _filter_storage_for_seed(self.local_storage).items():
             lines.append(f"window.localStorage.setItem({json.dumps(k)}, {json.dumps(v)});")
-        for k, v in self.session_storage.items():
+        for k, v in _filter_storage_for_seed(self.session_storage).items():
             lines.append(f"window.sessionStorage.setItem({json.dumps(k)}, {json.dumps(v)});")
         return "\n".join(lines)
 
@@ -361,7 +527,7 @@ def _bounding_box_actionable(box: dict[str, Any] | None) -> bool:
 
 
 def _click_locator_resilient(loc: Any, *, budget_ms: int) -> bool:
-    """Normal click → force → JS el.click(). Handles Flutter flt-semantics off-box geometry."""
+    """Actionable box: normal → force → JS; off-box/Flutter 1x1: JS el.click() FIRST → force."""
     budget = max(100, int(budget_ms))
     probe_ms = min(budget, 2_000)
     try:
@@ -387,17 +553,35 @@ def _click_locator_resilient(loc: Any, *, budget_ms: int) -> bool:
         except Exception:
             pass
 
-    try:
-        loc.click(force=True, timeout=budget)
-        return True
-    except Exception:
-        pass
+        try:
+            loc.click(force=True, timeout=budget)
+            return True
+        except Exception:
+            pass
 
+        try:
+            try:
+                loc.evaluate("el => { el.click(); }", timeout=probe_ms)
+            except TypeError:
+                loc.evaluate("el => { el.click(); }")
+            return True
+        except Exception:
+            return False
+
+    # Off-viewport / 1x1 Flutter placeholder (e.g. flt-semantics-placeholder at (-1, -1)):
+    # Playwright force=True at negative coords can succeed silently without firing Blink's
+    # accessibility trigger, so invoke JS el.click() FIRST before falling back to force=True.
     try:
         try:
             loc.evaluate("el => { el.click(); }", timeout=probe_ms)
         except TypeError:
             loc.evaluate("el => { el.click(); }")
+        return True
+    except Exception:
+        pass
+
+    try:
+        loc.click(force=True, timeout=budget)
         return True
     except Exception:
         return False
@@ -639,6 +823,49 @@ def _wait_for_otp_field(
     )
 
 
+def _fill_split_otp_boxes(
+    page: Any,
+    box_locator: Any,
+    value: str,
+    *,
+    timeout_ms: int,
+    clear_first: bool,
+) -> None:
+    """Fill split digit OTP/MPIN inputs with bounded short timeouts and resilient click fallback."""
+    box_timeout = min(max(1_000, int(timeout_ms)), 3_000)
+    for idx, ch in enumerate(value):
+        cell = box_locator.nth(idx)
+        try:
+            try:
+                cell.click(timeout=box_timeout)
+            except TypeError:
+                cell.click()
+        except Exception:
+            if not _click_locator_resilient(cell, budget_ms=box_timeout):
+                try:
+                    try:
+                        cell.evaluate(
+                            "el => { el.focus && el.focus(); el.click && el.click(); }",
+                            timeout=box_timeout,
+                        )
+                    except TypeError:
+                        cell.evaluate("el => { el.focus && el.focus(); el.click && el.click(); }")
+                except Exception:
+                    pass
+        try:
+            try:
+                cell.fill(ch, timeout=box_timeout)
+            except TypeError:
+                cell.fill(ch)
+        except Exception:
+            if clear_first:
+                try:
+                    page.keyboard.press("Backspace")
+                except Exception:
+                    pass
+            page.keyboard.type(ch, delay=40)
+
+
 def _fill_otp_or_pin(
     page: Any,
     xpath: str,
@@ -658,17 +885,7 @@ def _fill_otp_or_pin(
     )
     count = locator.count()
     if count > 1 and count >= len(value):
-        for idx, ch in enumerate(value):
-            locator.nth(idx).click()
-            try:
-                locator.nth(idx).fill(ch)
-            except Exception:
-                if clear_first:
-                    try:
-                        page.keyboard.press("Backspace")
-                    except Exception:
-                        pass
-                page.keyboard.type(ch, delay=40)
+        _fill_split_otp_boxes(page, locator, value, timeout_ms=timeout_ms, clear_first=clear_first)
         return
 
     first = locator.first
@@ -696,39 +913,27 @@ def _fill_otp_or_pin(
         except Exception:
             ncount = 0
         if ncount >= len(value) and ncount > 1:
-            for idx, ch in enumerate(value):
-                nested.nth(idx).click()
-                try:
-                    nested.nth(idx).fill(ch)
-                except Exception:
-                    if clear_first:
-                        try:
-                            page.keyboard.press("Backspace")
-                        except Exception:
-                            pass
-                    page.keyboard.type(ch, delay=40)
+            _fill_split_otp_boxes(page, nested, value, timeout_ms=timeout_ms, clear_first=clear_first)
             return
         if ncount == 1:
             first = nested.first
             tag = "input"
         else:
             # Flutter flt-semantics group / textbox: focus then type (no nested <input>).
-            try:
-                first.click(timeout=min(timeout_ms, 3_000))
-            except Exception:
+            if not _click_locator_resilient(first, budget_ms=min(timeout_ms, 3_000)):
                 try:
-                    first.click(force=True, timeout=min(timeout_ms, 3_000))
+                    first.evaluate("el => { el.focus && el.focus(); el.click && el.click(); }")
                 except Exception:
-                    try:
-                        first.evaluate("el => { el.focus && el.focus(); el.click && el.click(); }")
-                    except Exception:
-                        pass
+                    pass
             _clear_active_input()
             page.keyboard.type(value, delay=40)
             return
 
     max_len = first.get_attribute("maxlength")
-    first.click()
+    try:
+        first.click(timeout=min(timeout_ms, 3_000))
+    except Exception:
+        _click_locator_resilient(first, budget_ms=min(timeout_ms, 3_000))
     if max_len == "1" and len(value) > 1:
         # Many React/Next OTP widgets auto-advance focus on each keystroke when maxlength="1"
         _clear_active_input()
@@ -741,21 +946,50 @@ def _fill_otp_or_pin(
             page.keyboard.type(value, delay=40)
 
 
-def _wait_after_submit(page: Any, prev_url: str, *, timeout_ms: int = 8_000) -> None:
-    """Wait for an SPA fetch/form submit after clicking Verify/Submit to complete and settle."""
+def _wait_after_submit(
+    page: Any,
+    prev_url: str,
+    *,
+    timeout_ms: int = 12_000,
+    target_url: str = "",
+    login_url: str | None = None,
+    indicator: str = "",
+) -> None:
+    """Wait for an SPA fetch/form submit after clicking Verify/Submit to complete and settle.
+
+    Allows up to min(timeout_ms / 1000.0, 12.0)s while the page remains on a login route,
+    exiting early as soon as the URL leaves the login route or logged_in_indicator appears.
+    """
     page.wait_for_timeout(350)
     try:
         page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 5_000))
     except Exception:
         pass
-    deadline = time.monotonic() + min(timeout_ms / 1000.0, 4.0)
-    while time.monotonic() < deadline:
-        if (page.url or "") != prev_url:
+    start = time.monotonic()
+    full_deadline = start + min(timeout_ms / 1000.0, 12.0)
+    short_deadline = start + min(timeout_ms / 1000.0, 4.0)
+    while time.monotonic() < full_deadline:
+        cur_url = page.url or ""
+        still_login = (
+            _is_login_redirect(target_url or "", cur_url, login_url)
+            if (target_url or login_url)
+            else False
+        )
+        if indicator and page_has_logged_in_indicator(page, indicator):
             try:
                 page.wait_for_load_state("domcontentloaded", timeout=3_000)
                 page.wait_for_load_state("networkidle", timeout=3_000)
             except Exception:
                 pass
+            return
+        if cur_url != prev_url and not still_login:
+            try:
+                page.wait_for_load_state("domcontentloaded", timeout=3_000)
+                page.wait_for_load_state("networkidle", timeout=3_000)
+            except Exception:
+                pass
+            return
+        if not still_login and time.monotonic() >= short_deadline:
             return
         page.wait_for_timeout(200)
 
@@ -913,6 +1147,89 @@ def _otp_field_still_present(page: Any, xpath: str) -> bool:
     return False
 
 
+_IS_CONTROL_DISABLED_JS = """el => {
+    if (!el) return false;
+    if (el.disabled === true) return true;
+    const ariaDis = (el.getAttribute && el.getAttribute('aria-disabled')) || '';
+    if (ariaDis.toLowerCase() === 'true') return true;
+    const ariaBusy = (el.getAttribute && el.getAttribute('aria-busy')) || '';
+    if (ariaBusy.toLowerCase() === 'true') return true;
+    return false;
+}"""
+
+
+def _is_locator_disabled_or_busy(target: Any) -> bool:
+    """True when a control is disabled, aria-disabled='true', or aria-busy='true'."""
+    try:
+        return bool(target.evaluate(_IS_CONTROL_DISABLED_JS))
+    except Exception:
+        return False
+
+
+_RESEND_OTP_SELECTORS: tuple[str, ...] = (
+    'xpath=//*[@role="button" or self::button or self::a]['
+    'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"resend otp") or '
+    'contains(translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"send otp again") or '
+    'translate(normalize-space(.),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz")="resend" or '
+    'contains(translate(@aria-label,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"resend otp") or '
+    'contains(translate(@aria-label,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"),"send otp again") or '
+    'translate(normalize-space(@aria-label),"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz")="resend"'
+    ']',
+)
+
+
+def _retrigger_otp_for_retry(
+    page: Any,
+    auth: AuthRequirements,
+    *,
+    otp_source: str,
+    timeout_ms: int,
+) -> bool:
+    """Before Attempt 2, click a visible enabled Resend OTP control or re-trigger Send OTP if bounced back."""
+    if otp_source == "interactive":
+        for sel in _RESEND_OTP_SELECTORS:
+            try:
+                loc = page.locator(sel).first
+                if loc.count() > 0 and not _is_locator_hidden(loc) and not _is_locator_disabled_or_busy(loc):
+                    if _click_locator_resilient(loc, budget_ms=min(timeout_ms, 2_000)):
+                        try:
+                            page.wait_for_timeout(400)
+                        except Exception:
+                            pass
+                        return True
+            except Exception:
+                continue
+
+    # If the OTP input disappeared (portal bounced back to mobile/username screen), re-trigger OTP cleanly.
+    if not _otp_field_still_present(page, auth.xpath_of_otp_field or ""):
+        user_xp = (auth.xpath_of_username_field or "").strip()
+        send_xp = (auth.xpath_of_send_otp_button or "").strip()
+        try:
+            if user_xp and _is_xpath_attached_visible(page, user_xp):
+                _fill_username_resilient(
+                    page,
+                    user_xp,
+                    (auth.username or "").strip(),
+                    timeout_ms=min(timeout_ms, 8_000),
+                )
+            if send_xp and _is_xpath_attached_visible(page, send_xp):
+                _click_xpath_resilient(page, send_xp, timeout_ms=min(timeout_ms, 8_000))
+                try:
+                    page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 5_000))
+                except Exception:
+                    page.wait_for_timeout(400)
+                _wait_for_otp_field(
+                    page,
+                    auth.xpath_of_otp_field or "",
+                    timeout_ms=min(timeout_ms, 15_000),
+                    allow_otp_fallbacks=True,
+                )
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def _otp_auto_submitted(
     page: Any,
     context: Any,
@@ -930,6 +1247,7 @@ def _otp_auto_submitted(
     submit_xpath: str,
     mpin_xpath: str = "",
     pre_ss: dict[str, str] | None = None,
+    cookie_origins: list[str] | None = None,
 ) -> bool:
     """True when entering the final OTP digit already auto-submitted the form.
 
@@ -941,10 +1259,7 @@ def _otp_auto_submitted(
     cur_url = page.url or ""
     if mpin_xpath and mpin_xpath.strip():
         try:
-            if (
-                page.locator(f"xpath={mpin_xpath.strip()}").count() > 0
-                and not _otp_field_still_present(page, otp_xpath)
-            ):
+            if _is_xpath_attached_visible(page, mpin_xpath):
                 return True
         except Exception:
             pass
@@ -952,13 +1267,17 @@ def _otp_auto_submitted(
         return True
     if pre_otp_url and cur_url != pre_otp_url and not _is_login_redirect(target_url, cur_url, login_url):
         return True
-    post_cookies, post_ls = _snapshot_browser_state(context, page, [origin])
+    post_cookies, post_ls = _snapshot_browser_state(context, page, cookie_origins or [origin])
     post_ss = _snapshot_session_storage(page) if pre_ss is not None else None
-    state_changed = (
-        post_cookies != pre_cookies
-        or post_ls != pre_ls
-        or (pre_ss is not None and post_ss != pre_ss)
-        or observed_auth_headers != pre_headers
+    state_changed = _auth_state_changed(
+        pre_cookies=pre_cookies,
+        post_cookies=post_cookies,
+        pre_ls=pre_ls,
+        post_ls=post_ls,
+        pre_ss=pre_ss,
+        post_ss=post_ss,
+        pre_headers=pre_headers,
+        post_headers=observed_auth_headers,
     )
     if state_changed and not _otp_field_still_present(page, otp_xpath):
         xp = (submit_xpath or "").strip()
@@ -996,15 +1315,9 @@ def login_with_otp_form(
 
     otp_source = getattr(auth, "otp_source", None) or "static"
     origin = _origin_of(target_url)
-    allowed_origin_keys = {
-        _normalized_origin_tuple(target_url),
-        _normalized_origin_tuple(auth.login_url),
-    }
-    # Also permit HTTPS upgrade of the same host for Authorization header capture.
-    for u in (target_url, auth.login_url):
-        p_u = urllib.parse.urlparse(u)
-        if (p_u.scheme or "").lower() == "http" and p_u.hostname:
-            allowed_origin_keys.add(("https", p_u.hostname.lower(), 443))
+    allowed_origin_keys = _allowed_origin_keys(target_url, auth.login_url) | _allowed_origin_keys(
+        auth.login_url, target_url
+    )
 
     timeout_ms = max(10_000, int(timeout_seconds) * 1000)
     observed_auth_headers: dict[str, str] = {}
@@ -1093,13 +1406,8 @@ def login_with_otp_form(
                         allow_otp_fallbacks=True,
                     )
 
-                # Snapshot pre-OTP state so pre-login cookies/localStorage/sessionStorage (e.g. Flutter/CMP)
-                # cannot mask a wrong/rejected OTP.
-                pre_cookies, pre_ls = _snapshot_browser_state(context, page, [origin])
-                pre_ss = _snapshot_session_storage(page)
-                pre_headers = dict(observed_auth_headers)
                 has_mpin = bool(auth.mpin and auth.mpin.strip() and auth.xpath_of_mpin_field)
-                max_attempts = 2 if otp_source == "interactive" else 1
+                max_attempts = 2 if otp_source in ("interactive", "totp") else 1
                 wait_ttl = (
                     int(interactive_timeout_seconds)
                     if interactive_timeout_seconds is not None
@@ -1107,7 +1415,24 @@ def login_with_otp_form(
                 )
                 indicator = (auth.logged_in_indicator or "").strip()
 
+                def _snapshot_origins() -> list[str]:
+                    origins_list = [origin]
+                    cur_page_url = page.url or ""
+                    if cur_page_url and _normalized_origin_tuple(cur_page_url) in allowed_origin_keys:
+                        cur_orig = _origin_of(cur_page_url)
+                        if cur_orig and cur_orig not in origins_list:
+                            origins_list.append(cur_orig)
+                    return origins_list
+
                 for attempt in range(1, max_attempts + 1):
+                    if attempt > 1:
+                        _retrigger_otp_for_retry(
+                            page,
+                            auth,
+                            otp_source=otp_source,
+                            timeout_ms=timeout_ms,
+                        )
+
                     # Step 3: Resolve OTP (TOTP at fill time, interactive via MongoDB challenge)
                     if otp_source == "totp":
                         otp_value = generate_totp(auth.totp_secret or "")
@@ -1157,7 +1482,14 @@ def login_with_otp_form(
                         raise DastAuthError("OTP value could not be resolved")
                     all_submitted_otps.append(otp_value)
 
+                    # Snapshot pre-OTP state right BEFORE filling OTP (NOT before 180s wait_for_otp)
+                    # so analytics/CMP cookies written while waiting cannot mask a rejected OTP.
+                    snap_origins = _snapshot_origins()
+                    pre_cookies, pre_ls = _snapshot_browser_state(context, page, snap_origins)
+                    pre_ss = _snapshot_session_storage(page)
+                    pre_headers = dict(observed_auth_headers)
                     pre_otp_url = page.url or ""
+
                     _fill_otp_or_pin(page, auth.xpath_of_otp_field or "", otp_value, timeout_ms=min(timeout_ms, 20_000), allow_otp_fallbacks=True, clear_first=(attempt > 1))
                     try:
                         page.wait_for_timeout(250)
@@ -1182,15 +1514,15 @@ def login_with_otp_form(
                             otp_xpath=auth.xpath_of_otp_field or "",
                             submit_xpath=submit_xpath,
                             mpin_xpath=(auth.xpath_of_mpin_field or "") if has_mpin else "",
+                            cookie_origins=_snapshot_origins(),
                         )
 
                     auto_submitted = _check_auto_submitted()
                     if not auto_submitted and submit_xpath:
-                        # Async auto-submit portals (e.g. CholaOne Flutter) detach the Verify
-                        # button immediately on digit 6 while showing "Verifying OTP..." for
-                        # 1-6s before /dashboard mounts. Poll for auto-submit completion while
-                        # Verify is detached instead of burning 20s in wait_for(attached).
-                        grace_deadline = time.monotonic() + 0.65
+                        # Async auto-submit portals (e.g. CholaOne Flutter) detach or disable Verify
+                        # immediately on digit 6 while showing "Verifying OTP..." before /dashboard
+                        # mounts. Wait through grace_deadline (1.5s) and skip clicking while disabled/busy.
+                        grace_deadline = time.monotonic() + 1.5
                         poll_deadline = time.monotonic() + min(max(timeout_ms / 1000.0, 2.0), 10.0)
                         submit_ready = False
                         while True:
@@ -1198,12 +1530,20 @@ def login_with_otp_form(
                                 auto_submitted = True
                                 break
                             attached_now = _is_xpath_attached_visible(page, submit_xpath)
+                            disabled_now = False
+                            if attached_now:
+                                try:
+                                    disabled_now = _is_locator_disabled_or_busy(
+                                        page.locator(f"xpath={submit_xpath}").first
+                                    )
+                                except Exception:
+                                    disabled_now = False
                             now = time.monotonic()
-                            if attached_now and now >= grace_deadline:
+                            if attached_now and not disabled_now and now >= grace_deadline:
                                 submit_ready = True
                                 break
                             if now >= poll_deadline:
-                                submit_ready = attached_now
+                                submit_ready = attached_now and not disabled_now
                                 break
                             try:
                                 page.wait_for_timeout(250)
@@ -1211,12 +1551,31 @@ def login_with_otp_form(
                                 break
 
                         if not auto_submitted and submit_ready:
+                            # Final guard: if Verify flipped to disabled/busy just before click,
+                            # wait briefly for auto-submit completion instead of double-submitting.
+                            try:
+                                btn_loc = page.locator(f"xpath={submit_xpath}").first
+                                if _is_locator_disabled_or_busy(btn_loc):
+                                    busy_deadline = time.monotonic() + 3.0
+                                    while time.monotonic() < busy_deadline:
+                                        if _check_auto_submitted():
+                                            auto_submitted = True
+                                            break
+                                        if not _is_locator_disabled_or_busy(btn_loc):
+                                            break
+                                        page.wait_for_timeout(200)
+                                    if not auto_submitted and _is_locator_disabled_or_busy(btn_loc):
+                                        submit_ready = False
+                            except Exception:
+                                pass
+
+                        if not auto_submitted and submit_ready:
                             try:
                                 _click_xpath_resilient(
                                     page, submit_xpath, timeout_ms=min(timeout_ms, 8_000)
                                 )
                             except Exception as click_exc:
-                                settle_deadline = time.monotonic() + 3.0
+                                settle_deadline = time.monotonic() + 8.0
                                 while time.monotonic() < settle_deadline:
                                     if _check_auto_submitted():
                                         auto_submitted = True
@@ -1239,9 +1598,8 @@ def login_with_otp_form(
                                     )
                                     cur_url = page.url or ""
                                     if (
-                                        not has_mpin
-                                        and attempt < max_attempts
-                                        and otp_source == "interactive"
+                                        attempt < max_attempts
+                                        and otp_source in ("interactive", "totp")
                                         and (
                                             _is_login_redirect(target_url, cur_url, auth.login_url)
                                             or cur_url == pre_otp_url
@@ -1266,13 +1624,12 @@ def login_with_otp_form(
                                 + list(observed_auth_headers.values()),
                             )
                             console.print(
-                                f"[DAST OTP] submit control stayed detached without completing login: {diag}"
+                                f"[DAST OTP] submit control stayed detached/disabled without completing login: {diag}"
                             )
                             cur_url = page.url or ""
                             if (
-                                not has_mpin
-                                and attempt < max_attempts
-                                and otp_source == "interactive"
+                                attempt < max_attempts
+                                and otp_source in ("interactive", "totp")
                                 and (
                                     _is_login_redirect(target_url, cur_url, auth.login_url)
                                     or cur_url == pre_otp_url
@@ -1287,29 +1644,35 @@ def login_with_otp_form(
                             )
                     elif not auto_submitted and not submit_xpath:
                         raise DastAuthError("OTP login click xpath is empty")
-                    if not has_mpin:
-                        _wait_after_submit(page, pre_otp_url, timeout_ms=min(timeout_ms, 8_000))
-                    else:
-                        page.wait_for_timeout(600)
 
-                    # Fast check for rejected OTP on interactive retry: if still on login URL with
-                    # OTP box visible and neither indicator nor auth state changed, allow attempt 2
-                    # (or fail fast with a clear invalid-OTP error instead of burning verify timeouts).
                     if not has_mpin:
+                        _wait_after_submit(
+                            page,
+                            pre_otp_url,
+                            timeout_ms=min(timeout_ms, 12_000),
+                            target_url=target_url,
+                            login_url=auth.login_url,
+                            indicator=indicator,
+                        )
                         cur_url = page.url or ""
-                        post_cookies, post_ls = _snapshot_browser_state(context, page, [origin])
+                        post_cookies, post_ls = _snapshot_browser_state(context, page, _snapshot_origins())
                         post_ss = _snapshot_session_storage(page)
-                        state_changed = (
-                            post_cookies != pre_cookies
-                            or post_ls != pre_ls
-                            or post_ss != pre_ss
-                            or observed_auth_headers != pre_headers
+                        auth_changed = _auth_state_changed(
+                            pre_cookies=pre_cookies,
+                            post_cookies=post_cookies,
+                            pre_ls=pre_ls,
+                            post_ls=post_ls,
+                            pre_ss=pre_ss,
+                            post_ss=post_ss,
+                            pre_headers=pre_headers,
+                            post_headers=observed_auth_headers,
+                            auth_storage_keys_only=True,
                         )
                         still_on_login = _is_login_redirect(target_url, cur_url, auth.login_url) or (
                             cur_url == pre_otp_url and _otp_field_still_present(page, auth.xpath_of_otp_field or "")
                         )
                         indicator_found = bool(indicator) and page_has_logged_in_indicator(page, indicator)
-                        if still_on_login and not state_changed and not indicator_found:
+                        if still_on_login and not auth_changed and not indicator_found:
                             if attempt < max_attempts:
                                 _dismiss_error_dialog_best_effort(page)
                                 if store is not None and active_challenge_id:
@@ -1318,6 +1681,62 @@ def login_with_otp_form(
                             raise DastAuthError(
                                 "OTP verification failed: incorrect or expired OTP (portal stayed on login screen)."
                             )
+                    else:
+                        # Wait briefly for MPIN step to mount or OTP screen to transition away.
+                        # Allow Attempt 2 retry for interactive/TOTP even when has_mpin=True!
+                        mpin_xp = (auth.xpath_of_mpin_field or "").strip()
+                        mpin_wait_deadline = time.monotonic() + min(timeout_ms / 1000.0, 5.0)
+                        mpin_appeared = False
+                        otp_transitioned = False
+                        while True:
+                            if mpin_xp and _is_xpath_attached_visible(page, mpin_xp):
+                                mpin_appeared = True
+                                break
+                            cur_url = page.url or ""
+                            if not _otp_field_still_present(page, auth.xpath_of_otp_field or ""):
+                                otp_transitioned = True
+                                break
+                            if indicator and page_has_logged_in_indicator(page, indicator):
+                                otp_transitioned = True
+                                break
+                            if cur_url != pre_otp_url and not _is_login_redirect(target_url, cur_url, auth.login_url):
+                                otp_transitioned = True
+                                break
+                            if time.monotonic() >= mpin_wait_deadline:
+                                break
+                            try:
+                                page.wait_for_timeout(250)
+                            except Exception:
+                                break
+
+                        if not mpin_appeared and not otp_transitioned:
+                            cur_url = page.url or ""
+                            post_cookies, post_ls = _snapshot_browser_state(context, page, _snapshot_origins())
+                            post_ss = _snapshot_session_storage(page)
+                            auth_changed = _auth_state_changed(
+                                pre_cookies=pre_cookies,
+                                post_cookies=post_cookies,
+                                pre_ls=pre_ls,
+                                post_ls=post_ls,
+                                pre_ss=pre_ss,
+                                post_ss=post_ss,
+                                pre_headers=pre_headers,
+                                post_headers=observed_auth_headers,
+                                auth_storage_keys_only=True,
+                            )
+                            still_on_login = _is_login_redirect(target_url, cur_url, auth.login_url) or (
+                                cur_url == pre_otp_url and _otp_field_still_present(page, auth.xpath_of_otp_field or "")
+                            )
+                            indicator_found = bool(indicator) and page_has_logged_in_indicator(page, indicator)
+                            if still_on_login and not auth_changed and not indicator_found:
+                                if attempt < max_attempts:
+                                    _dismiss_error_dialog_best_effort(page)
+                                    if store is not None and active_challenge_id:
+                                        store.mark_result(active_challenge_id, "failed", "OTP not accepted")
+                                    continue
+                                raise DastAuthError(
+                                    "OTP verification failed: incorrect or expired OTP (portal stayed on login screen)."
+                                )
                     break
 
                 # Step 4 (optional): Post-OTP MPIN step — NEVER fall back to OTP selectors!
@@ -1334,24 +1753,52 @@ def login_with_otp_form(
                         _click_xpath_resilient(
                             page, auth.xpath_of_mpin_submit_button, timeout_ms=timeout_ms
                         )
-                    _wait_after_submit(page, pre_mpin_url, timeout_ms=min(timeout_ms, 8_000))
+                    _wait_after_submit(
+                        page,
+                        pre_mpin_url,
+                        timeout_ms=min(timeout_ms, 12_000),
+                        target_url=target_url,
+                        login_url=auth.login_url,
+                        indicator=indicator,
+                    )
 
-                # Allow slow Flutter post-login hydration to settle before capturing storage/cookies
-                if indicator and not page_has_logged_in_indicator(page, indicator):
+                # Allow slow Flutter post-login hydration (/verify_otp + /bff_api/session/init -> /#/dashboard)
+                # to finish writing storage and navigating before capturing cookies/storage/post_login_url.
+                hydration_deadline = time.monotonic() + min(timeout_ms / 1000.0, 8.0)
+                last_hydration_a11y = 0.0
+                while True:
+                    cur_url_h = page.url or ""
+                    still_on_login_h = _is_login_redirect(target_url, cur_url_h, auth.login_url)
+                    ind_ready = (not indicator) or page_has_logged_in_indicator(page, indicator)
+                    if not still_on_login_h and ind_ready:
+                        break
+                    now_h = time.monotonic()
+                    if now_h >= hydration_deadline:
+                        break
+                    if (now_h - last_hydration_a11y) >= 2.0:
+                        last_hydration_a11y = now_h
+                        try:
+                            rem_ms = max(400, min(2_000, int((hydration_deadline - time.monotonic()) * 1000)))
+                            enable_assistive_login_surface(page, timeout_ms=rem_ms)
+                        except Exception:
+                            pass
                     try:
-                        enable_assistive_login_surface(page, timeout_ms=min(timeout_ms, 2_500))
-                        page.wait_for_timeout(500)
+                        page.wait_for_timeout(350)
                     except Exception:
-                        pass
+                        break
 
                 final_url = page.url or ""
-                # Handle HTTP -> HTTPS upgrade on the same host so Secure cookies & LS keep the upgraded origin.
+                # Handle HTTP -> HTTPS upgrade and apex <-> www. same-site redirect on final URL
+                # (never permitting HTTPS -> HTTP downgrade) so Secure cookies & LS use the final origin.
                 p_orig = urllib.parse.urlparse(origin)
                 p_final = urllib.parse.urlparse(final_url)
+                orig_scheme = (p_orig.scheme or "").lower()
+                final_scheme = (p_final.scheme or "").lower()
+                scheme_ok = (orig_scheme == final_scheme) or (orig_scheme == "http" and final_scheme == "https")
                 if (
-                    (p_orig.scheme or "").lower() == "http"
-                    and (p_final.scheme or "").lower() == "https"
-                    and (p_orig.hostname or "").lower() == (p_final.hostname or "").lower()
+                    final_url
+                    and scheme_ok
+                    and _is_apex_www_pair(p_orig.hostname or "", p_final.hostname or "")
                 ):
                     origin = _origin_of(final_url)
 
@@ -1382,7 +1829,7 @@ def login_with_otp_form(
     post_login_url: str | None = None
     if (
         final_url
-        and _normalized_origin_tuple(final_url) == _normalized_origin_tuple(origin)
+        and _normalized_origin_tuple(final_url) in _allowed_origin_keys(origin, target_url)
         and not _is_login_redirect(target_url, final_url, auth.login_url)
     ):
         post_login_url = final_url
@@ -1394,6 +1841,7 @@ def login_with_otp_form(
         session_storage={str(k): str(v) for k, v in ss.items()} if isinstance(ss, dict) else {},
         credential_secrets=creds,
         post_login_url=post_login_url,
+        challenge_id=active_challenge_id,
     )
     if not session.has_material():
         if store is not None and active_challenge_id:
@@ -1405,16 +1853,6 @@ def login_with_otp_form(
             "OTP login failed: no session cookie, Authorization header, or browser storage was "
             f"established (final URL: {final_url or 'unknown'})."
         )
-    if store is not None and active_challenge_id:
-        try:
-            store.mark_result(active_challenge_id, "verified")
-        except Exception:
-            pass
-    if state_update_writer is not None and otp_source == "interactive":
-        try:
-            state_update_writer.write_progress_percentage(8)
-        except Exception:
-            pass
     safe_post_route = _sanitize_url_for_log(post_login_url) if post_login_url else ""
     console.print(
         f"OTP login completed (cookies={'yes' if session.cookie_header else 'no'}, "
@@ -1604,14 +2042,27 @@ def _allowed_storage_origins(session: CapturedSession) -> list[str]:
 
 
 def _allowed_origin_keys(target_url: str, session_origin: str | None) -> set[tuple[str, str, int]]:
-    """Origin tuples permitted for target_url, including same-host HTTP -> HTTPS upgrade."""
+    """Origin tuples permitted for target_url, including HTTP -> HTTPS upgrade and apex <-> www. same-site."""
     t_key = _normalized_origin_tuple(target_url)
     keys = {t_key}
+    if t_key[0] == "http" and t_key[2] == 80 and t_key[1]:
+        keys.add(("https", t_key[1], 443))
+    t_peer = _apex_www_peer(t_key[1])
+    if t_peer and t_key[0] in ("http", "https"):
+        keys.add((t_key[0], t_peer, t_key[2]))
+        if t_key[0] == "http" and t_key[2] == 80:
+            keys.add(("https", t_peer, 443))
     if session_origin:
         s_key = _normalized_origin_tuple(session_origin)
-        if s_key == t_key:
+        if s_key in keys:
             keys.add(s_key)
-        elif t_key[0] == "http" and s_key[0] == "https" and t_key[1] and s_key[1] == t_key[1]:
+        elif (
+            s_key[0] == "https"
+            and t_key[0] == "http"
+            and _is_apex_www_pair(t_key[1], s_key[1])
+        ):
+            keys.add(s_key)
+        elif s_key[0] == t_key[0] and _is_apex_www_pair(t_key[1], s_key[1]):
             keys.add(s_key)
     return keys
 
@@ -1622,14 +2073,15 @@ def _playwright_storage_state(session: CapturedSession) -> dict[str, Any] | None
     Unlike context.add_init_script(), Playwright storage_state writes localStorage directly
     into the browser origin's storage database before first navigation — so secrets are never
     injected into third-party iframe JS contexts, and an app logout calling localStorage.clear()
-    is never undone on subsequent redirects.
+    is never undone on subsequent redirects. Ephemeral single-tab lock keys are stripped.
     """
-    if not session.local_storage:
+    filtered = _filter_storage_for_seed(session.local_storage)
+    if not filtered:
         return None
     origins = _allowed_storage_origins(session)
     if not origins:
         return None
-    items = [{"name": str(k), "value": str(v)} for k, v in session.local_storage.items()]
+    items = [{"name": k, "value": v} for k, v in filtered.items()]
     return {
         "cookies": [],
         "origins": [{"origin": o, "localStorage": items} for o in origins],
@@ -1640,17 +2092,18 @@ def _origin_init_storage_js(session: CapturedSession) -> str:
     """Origin-scoped init script for sessionStorage only (localStorage uses native storage_state).
 
     Guards on exact normalized window.location.origin (including IPv6 brackets and HTTP->HTTPS
-    upgrade), skips login routes, and runs only when sessionStorage is empty so logout/clear
-    and in-app state updates are never overwritten.
+    upgrade), skips login routes, omits ephemeral single-tab lock keys, and runs only when
+    sessionStorage is empty so logout/clear and in-app state updates are never overwritten.
     """
-    if not session.session_storage:
+    filtered = _filter_storage_for_seed(session.session_storage)
+    if not filtered:
         return ""
     origins = _allowed_storage_origins(session)
     if not origins:
         return ""
     lines = [
-        f"window.sessionStorage.setItem({json.dumps(str(k))}, {json.dumps(str(v))});"
-        for k, v in session.session_storage.items()
+        f"window.sessionStorage.setItem({json.dumps(k)}, {json.dumps(v)});"
+        for k, v in filtered.items()
     ]
     body = "\n    ".join(lines)
     return (
@@ -1727,6 +2180,12 @@ def _verify_session_browser(
     timeout_ms = max(10_000, int(timeout_seconds) * 1000)
     safe_check_url = _sanitize_url_for_log(check_url)
     found_indicator = False
+    verify_allowed_keys = _allowed_origin_keys(check_url, session.origin)
+    refreshed_auth_headers: dict[str, str] = {}
+    refreshed_cookies: list[dict[str, Any]] = []
+    refreshed_ls: dict[str, str] = {}
+    refreshed_ss: dict[str, str] = {}
+
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(**_launch_browser_kwargs(egress_proxy, p.chromium))
@@ -1749,6 +2208,32 @@ def _verify_session_browser(
                     context.add_init_script(init_js)
                 page = context.new_page()
                 page.set_default_timeout(timeout_ms)
+
+                def _on_verify_request(req: Any) -> None:
+                    try:
+                        if _normalized_origin_tuple(req.url) not in verify_allowed_keys:
+                            return
+                        hdrs = req.headers or {}
+                        auth_val = hdrs.get("authorization")
+                        if auth_val and "\r" not in auth_val and "\n" not in auth_val:
+                            refreshed_auth_headers["Authorization"] = auth_val
+                    except Exception:
+                        pass
+
+                def _on_verify_response(resp_obj: Any) -> None:
+                    try:
+                        if _normalized_origin_tuple(resp_obj.url) not in verify_allowed_keys:
+                            return
+                        hdrs = resp_obj.headers or {}
+                        auth_val = hdrs.get("authorization")
+                        if auth_val and "\r" not in auth_val and "\n" not in auth_val:
+                            refreshed_auth_headers["Authorization"] = auth_val
+                    except Exception:
+                        pass
+
+                page.on("request", _on_verify_request)
+                page.on("response", _on_verify_response)
+
                 resp = page.goto(check_url, wait_until="domcontentloaded", timeout=timeout_ms)
                 try:
                     page.wait_for_load_state("networkidle", timeout=6_000)
@@ -1762,29 +2247,59 @@ def _verify_session_browser(
                 status_code = resp.status if resp is not None else 0
                 final_url = page.url or check_url
                 if indicator:
-                    poll_deadline = time.monotonic() + min(timeout_ms / 1000.0, 12.0)
-                    retried_a11y = False
+                    # Honor full timeout_seconds (NOT capped at 12s) and periodically re-enable
+                    # Flutter semantics (~2.5s) while flt-semantics is absent or indicator unmatched.
+                    poll_deadline = time.monotonic() + (timeout_ms / 1000.0)
+                    last_a11y_attempt = time.monotonic()
                     while True:
                         found_indicator = page_has_logged_in_indicator(page, indicator)
                         final_url = page.url or check_url
                         if found_indicator or _is_login_redirect(check_url, final_url, login_url):
                             break
-                        if time.monotonic() >= poll_deadline:
+                        now = time.monotonic()
+                        if now >= poll_deadline:
                             break
-                        if not retried_a11y and (poll_deadline - time.monotonic()) <= 6.0:
-                            retried_a11y = True
+                        if (now - last_a11y_attempt) >= 2.5:
+                            last_a11y_attempt = now
                             try:
-                                enable_assistive_login_surface(page, timeout_ms=2_000)
+                                has_flt_sem = False
+                                has_placeholder = False
+                                try:
+                                    has_flt_sem = page.locator("flt-semantics").count() > 0
+                                    has_placeholder = page.locator("flt-semantics-placeholder").count() > 0
+                                except Exception:
+                                    pass
+                                if not has_flt_sem or has_placeholder:
+                                    rem_ms = max(400, min(2_000, int((poll_deadline - time.monotonic()) * 1000)))
+                                    enable_assistive_login_surface(page, timeout_ms=rem_ms)
                             except Exception:
                                 pass
                         try:
                             page.wait_for_timeout(400)
                         except Exception:
                             break
-                # Merge any refreshed cookies set after storage hydration
-                refreshed = context.cookies([session.origin])
-                if refreshed:
-                    session.cookie_header = _merge_cookies(session.cookie_header, refreshed)
+
+                # Capture post-hydration cookies & storage before closing browser;
+                # merge onto session ONLY after verification checks succeed below.
+                cookie_origins = _allowed_storage_origins(session) or [session.origin]
+                if final_url and _normalized_origin_tuple(final_url) in verify_allowed_keys:
+                    final_orig = _origin_of(final_url)
+                    if final_orig and final_orig not in cookie_origins:
+                        cookie_origins = [*cookie_origins, final_orig]
+                try:
+                    refreshed_cookies = context.cookies(cookie_origins)
+                except Exception:
+                    refreshed_cookies = []
+                try:
+                    if _normalized_origin_tuple(page.url or "") in verify_allowed_keys:
+                        raw_ls = page.evaluate("() => Object.assign({}, window.localStorage)") or {}
+                        if isinstance(raw_ls, dict):
+                            refreshed_ls = {str(k): str(v) for k, v in raw_ls.items()}
+                        raw_ss = page.evaluate("() => Object.assign({}, window.sessionStorage)") or {}
+                        if isinstance(raw_ss, dict):
+                            refreshed_ss = {str(k): str(v) for k, v in raw_ss.items()}
+                except Exception:
+                    pass
             finally:
                 browser.close()
     except DastAuthError:
@@ -1808,6 +2323,23 @@ def _verify_session_browser(
         raise DastAuthError(
             f"Session verification failed: expected logged-in text {indicator!r} was not found on {safe_check_url}."
         )
+
+    # Verification succeeded: merge refreshed cookies, storage (excluding tab locks), and rotated
+    # same-origin Authorization headers so downstream crawl & Nuclei get the freshest tokens.
+    if refreshed_cookies:
+        session.cookie_header = _merge_cookies(session.cookie_header, refreshed_cookies)
+    if refreshed_ls:
+        for k, v in _filter_storage_for_seed(refreshed_ls).items():
+            if v != "":
+                session.local_storage[k] = v
+    if refreshed_ss:
+        for k, v in _filter_storage_for_seed(refreshed_ss).items():
+            if v != "":
+                session.session_storage[k] = v
+    if refreshed_auth_headers:
+        for k, v in refreshed_auth_headers.items():
+            if v and v.strip():
+                session.extra_headers[k] = v.strip()
 
 
 def verify_session(
@@ -1914,13 +2446,19 @@ def establish_session(
         # Flutter + CMP shells often load consent.in / gstatic before OTP UI appears.
         # Pin them best-effort for Chromium CONNECT; crawl/nuclei scope stays scan URLs.
         _pin_auth_login_cdn(egress)
+        is_interactive = (getattr(auth, "otp_source", None) or "static") == "interactive"
+        effective_store = otp_store
+        if is_interactive and effective_store is None:
+            from helpers.agent.otp_challenge import OtpChallengeStore
+
+            effective_store = OtpChallengeStore()
         login_kwargs: dict[str, Any] = {
             "egress_proxy": egress_proxy,
             "timeout_seconds": timeout_seconds,
         }
-        if (getattr(auth, "otp_source", None) or "static") == "interactive":
+        if is_interactive:
             login_kwargs.update(
-                otp_store=otp_store,
+                otp_store=effective_store,
                 state_update_writer=state_update_writer,
                 scan_id=scan_id,
                 team_id=team_id,
@@ -1929,9 +2467,108 @@ def establish_session(
                 interactive_timeout_seconds=interactive_timeout_seconds,
             )
         session = login_with_otp_form(target_url, auth, **login_kwargs)
-        verify_session(session, auth, target_url, egress=egress, egress_proxy=egress_proxy, timeout_seconds=min(timeout_seconds, 25))
+        try:
+            verify_session(
+                session,
+                auth,
+                target_url,
+                egress=egress,
+                egress_proxy=egress_proxy,
+                timeout_seconds=min(timeout_seconds, 25),
+            )
+        except Exception as verify_err:
+            if is_interactive and effective_store is not None and session.challenge_id:
+                try:
+                    effective_store.mark_result(
+                        session.challenge_id,
+                        "failed",
+                        session.scrub_auth_error(str(verify_err))[:240],
+                    )
+                except Exception:
+                    pass
+            raise
+        if is_interactive and effective_store is not None and session.challenge_id:
+            try:
+                effective_store.mark_result(session.challenge_id, "verified")
+            except Exception:
+                pass
         return session
     raise DastAuthError(f"Unsupported auth_type: {auth.auth_type!r}")
+
+
+_JSON_API_PATH_RE = re.compile(
+    r"(?:^|/)(?:api|bff_api|graphql|rpc|v\d+)(?:/|$)|\.json$",
+    re.IGNORECASE,
+)
+
+
+def _route_looks_like_login(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url or "")
+    path = (parsed.path or "").rstrip("/").lower()
+    frag = "/" + (parsed.fragment or "").lstrip("/").rstrip("/").lower()
+    return any(
+        any(tok in cand for tok in ("/login", "/signin", "/sign-in", "/otp"))
+        for cand in (path, frag)
+    )
+
+
+def _clean_discovered_url(url: str, *, strip_query: bool = False) -> str:
+    """Normalize a discovered URL while preserving safe SPA hash routes (#/dashboard, #/loans).
+
+    Hash fragments are preserved ONLY when they start with '/' and contain no '=' token params
+    (query/param suffixes inside hash routes such as '#/dashboard?token=SECRET' are stripped).
+    Non-route anchors (#section) and OAuth fragments (#access_token=...) are dropped.
+    """
+    parsed = urllib.parse.urlparse(url)
+    query = "" if strip_query else parsed.query
+    base = urllib.parse.urlunparse((parsed.scheme, parsed.netloc, parsed.path, parsed.params, query, ""))
+    frag = (parsed.fragment or "").strip()
+    if frag.startswith("/"):
+        frag_route = frag.split("?", 1)[0].split("&", 1)[0].strip()
+        if frag_route.startswith("/") and "=" not in frag_route:
+            return f"{base}#{frag_route}"
+    return base
+
+
+def _looks_like_json_api_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url or "")
+    if (parsed.fragment or "").strip().startswith("/"):
+        return False
+    return bool(_JSON_API_PATH_RE.search(parsed.path or ""))
+
+
+def _collect_authenticated_seed_urls(
+    target_url: str,
+    session: CapturedSession,
+    allowed_keys: set[tuple[str, str, int]],
+    *,
+    verify_is_json: bool = False,
+) -> list[str]:
+    """Build sanitized, same-origin, non-login seed URLs from session.post_login_url and HTML verify_url."""
+    seeds: list[str] = []
+    seen: set[str] = set()
+
+    def _maybe_add(raw_url: str | None, *, require_non_api: bool = False) -> None:
+        raw = (raw_url or "").strip()
+        if not raw:
+            return
+        parsed = urllib.parse.urlparse(raw)
+        if parsed.scheme not in ("http", "https"):
+            return
+        if _normalized_origin_tuple(raw) not in allowed_keys:
+            return
+        if _route_looks_like_login(raw) or _is_login_redirect(target_url, raw, None):
+            return
+        if require_non_api and (verify_is_json or _looks_like_json_api_url(raw)):
+            return
+        clean = _clean_discovered_url(raw, strip_query=True)
+        if clean and clean not in seen:
+            seen.add(clean)
+            seeds.append(clean)
+
+    _maybe_add(session.post_login_url, require_non_api=False)
+    _maybe_add(session.verify_url, require_non_api=True)
+    return seeds
 
 
 def discover_authenticated_urls(
@@ -1945,17 +2582,19 @@ def discover_authenticated_urls(
     """Single headless pass with session injected to discover SPA/JS-rendered same-origin links."""
     if not egress_proxy:
         return []
+    allowed_keys = _allowed_origin_keys(target_url, session.origin)
+    verify_is_json = False
+    raw_links: list[str] = []
+    base_for_join = target_url
     try:
         from playwright.sync_api import sync_playwright
 
-        allowed_keys = _allowed_origin_keys(target_url, session.origin)
         # Prefer post_login_url over verify_url so a JSON session_check_url (e.g. /api/me)
         # doesn't shadow an HTML dashboard; fall back to target_url if start_url yields 0 links.
         start_url = (session.post_login_url or session.verify_url or target_url).strip() or target_url
         if _normalized_origin_tuple(start_url) not in allowed_keys:
             start_url = target_url
         timeout_ms = max(8_000, int(timeout_seconds) * 1000)
-        raw_links: list[str] = []
         base_for_join = start_url
         _extract_links_js = """() => {
             const urls = [];
@@ -1985,7 +2624,11 @@ def discover_authenticated_urls(
                     context.add_init_script(init_js)
                 page = context.new_page()
                 page.set_default_timeout(timeout_ms)
-                page.goto(start_url, wait_until="domcontentloaded", timeout=timeout_ms)
+                resp = page.goto(start_url, wait_until="domcontentloaded", timeout=timeout_ms)
+                if resp is not None and session.verify_url and start_url == session.verify_url.strip():
+                    ct = ((resp.headers or {}).get("content-type") or "").lower()
+                    if "json" in ct and "html" not in ct:
+                        verify_is_json = True
                 try:
                     page.wait_for_load_state("networkidle", timeout=6_000)
                 except Exception:
@@ -2004,28 +2647,54 @@ def discover_authenticated_urls(
                     base_for_join = page.url or target_url
             finally:
                 browser.close()
-        out: list[str] = []
-        seen: set[str] = set()
-        for href in raw_links:
-            full = urllib.parse.urljoin(base_for_join, str(href).strip())
-            parsed = urllib.parse.urlparse(full)
-            if parsed.scheme not in ("http", "https") or _normalized_origin_tuple(full) not in allowed_keys:
-                continue
-            clean = parsed._replace(fragment="").geturl()
-            if clean not in seen:
-                seen.add(clean)
-                out.append(clean)
-                if len(out) >= max_urls:
-                    break
-        return out
     except Exception as exc:
         console.print(f"Headless authenticated link discovery skipped: {type(exc).__name__}", style="dim yellow")
-        return []
+
+    out: list[str] = []
+    seen: set[str] = set()
+    # Always include sanitized same-origin non-login post_login_url and HTML verify_url so
+    # CanvasKit SPAs with 0 <a href> tags still return authenticated routes (e.g. /#/dashboard).
+    for seed in _collect_authenticated_seed_urls(
+        target_url, session, allowed_keys, verify_is_json=verify_is_json
+    ):
+        if seed not in seen:
+            seen.add(seed)
+            out.append(seed)
+            if len(out) >= max_urls:
+                return out
+
+    for href in raw_links:
+        full = urllib.parse.urljoin(base_for_join, str(href).strip())
+        parsed = urllib.parse.urlparse(full)
+        if parsed.scheme not in ("http", "https") or _normalized_origin_tuple(full) not in allowed_keys:
+            continue
+        clean = _clean_discovered_url(full, strip_query=False)
+        if clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+            if len(out) >= max_urls:
+                break
+    return out
 
 
 def _header_placeholder(name: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9]", "_", name).upper()
     return f"{HEADER_PLACEHOLDER_PREFIX}{safe}__"
+
+
+_FLUTTER_A11Y_ACTIVATE_JS = (
+    "() => {\n"
+    "  try {\n"
+    "    const sel = 'flt-semantics-placeholder[role=\"button\"], flt-semantics-placeholder';\n"
+    "    let ph = document.querySelector(sel);\n"
+    "    if (!ph) {\n"
+    "      const gp = document.querySelector('flt-glass-pane');\n"
+    "      if (gp && gp.shadowRoot) ph = gp.shadowRoot.querySelector(sel);\n"
+    "    }\n"
+    "    if (ph && typeof ph.click === 'function') ph.click();\n"
+    "  } catch (e) {}\n"
+    "}"
+)
 
 
 def _session_steps(session: CapturedSession, *, placeholder: bool) -> list[dict[str, Any]]:
@@ -2052,7 +2721,7 @@ def _session_steps(session: CapturedSession, *, placeholder: bool) -> list[dict[
                 },
             }
         )
-    if session.local_storage or session.session_storage:
+    if _has_seed_storage(session):
         steps.append({"action": "navigate", "args": {"url": session.origin}})
         steps.append({"action": "waitload"})
         code = (
@@ -2061,6 +2730,9 @@ def _session_steps(session: CapturedSession, *, placeholder: bool) -> list[dict[
             else f"() => {{\n{session.storage_init_js()}\n}}"
         )
         steps.append({"action": "script", "args": {"code": code}})
+        # Navigate through about:blank so Chromium performs a true frame-0 document load
+        # onto target_url (avoiding same-document hashchange no-op when target_url is origin/#/...).
+        steps.append({"action": "navigate", "args": {"url": "about:blank"}})
     return steps
 
 
@@ -2077,6 +2749,13 @@ def build_session_nuclei_template(
     steps.append({"action": "waitload"})
     headless_entry: dict[str, Any] = {"steps": steps}
     if extract_html:
+        steps.append(
+            {
+                "action": "script",
+                "name": "enable_flutter_a11y",
+                "args": {"code": _FLUTTER_A11Y_ACTIVATE_JS},
+            }
+        )
         steps.append(
             {
                 "action": "script",
@@ -2117,6 +2796,7 @@ def materialize_session_template(yaml_text: str, session: CapturedSession | None
     ):
         raise ValueError("Refusing to materialize session secrets into non-headless Nuclei template")
 
+    has_seed_storage = _has_seed_storage(session)
     for block in parsed["headless"]:
         if not isinstance(block, dict) or not isinstance(block.get("steps"), list):
             continue
@@ -2133,7 +2813,7 @@ def materialize_session_template(yaml_text: str, session: CapturedSession | None
                         args["value"] = v
             elif step.get("action") == "script" and isinstance(args.get("code"), str):
                 if STORAGE_SCRIPT_PLACEHOLDER in args["code"]:
-                    args["code"] = f"() => {{\n{session.storage_init_js()}\n}}"
+                    args["code"] = f"() => {{\n{session.storage_init_js()}\n}}" if has_seed_storage else "() => {}"
 
     # If the LLM dropped any session step, prepend the missing ones into EVERY headless block.
     for block in parsed["headless"]:
@@ -2146,8 +2826,8 @@ def materialize_session_template(yaml_text: str, session: CapturedSession | None
             and str(s["args"].get("key") or "").lower() == "cookie"
             for s in block["steps"]
         )
-        block_headers = {
-            str(s["args"].get("key") or "")
+        block_headers_lower = {
+            str(s["args"].get("key") or "").lower()
             for s in block["steps"]
             if isinstance(s, dict)
             and s.get("action") == "setheader"
@@ -2165,12 +2845,13 @@ def materialize_session_template(yaml_text: str, session: CapturedSession | None
         if session.cookie_header and not block_has_cookie:
             missing.append({"action": "setheader", "args": {"part": "request", "key": "Cookie", "value": session.cookie_header}})
         for k, v in session.extra_headers.items():
-            if k not in block_headers:
+            if k.lower() not in block_headers_lower:
                 missing.append({"action": "setheader", "args": {"part": "request", "key": k, "value": v}})
-        if (session.local_storage or session.session_storage) and not block_has_storage:
+        if has_seed_storage and not block_has_storage:
             missing.append({"action": "navigate", "args": {"url": session.origin}})
             missing.append({"action": "waitload"})
             missing.append({"action": "script", "args": {"code": f"() => {{\n{session.storage_init_js()}\n}}"}})
+            missing.append({"action": "navigate", "args": {"url": "about:blank"}})
         if missing:
             block["steps"] = missing + block["steps"]
 

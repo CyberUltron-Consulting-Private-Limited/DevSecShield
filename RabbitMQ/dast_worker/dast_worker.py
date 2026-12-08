@@ -163,6 +163,8 @@ try:
         except Exception as e:
             console.print(f"Error in dast estimation task: {type(e).__name__}", style="bold red")
             raise e
+        finally:
+            reap_orphan_browsers()
         
 
     console.print(f"Registered DAST estimation task",style="bold green")
