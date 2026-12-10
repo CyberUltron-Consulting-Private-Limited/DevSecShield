@@ -2471,6 +2471,45 @@ def test_storage_state_init_js_and_url_redaction():
     )
     assert "SECRET_VERIFY" not in repr(s)
     assert "SECRET_POST" not in repr(s)
+    # Hash route wins over the /login shell path, so /login#/dashboard still seeds sessionStorage.
+    hash_sess = CapturedSession(
+        origin="https://www.cholaone.com",
+        session_storage={"bff_csrf": "csrf-1"},
+    )
+    hash_js = _origin_init_storage_js(hash_sess)
+    assert "hash.startsWith('#/')" in hash_js
+    assert "hashRoute" in hash_js
+
+
+def test_merge_refreshed_storage_keeps_one_shot_flutter_flags() -> None:
+    """Verify-browser intro/consent flags must not replace the login-time values."""
+    from helpers.agent.session_auth import _merge_refreshed_storage
+
+    dest = {
+        "flutter.csrfToken": "old-csrf",
+        "flutter.user_seen_intro": "false",
+        "flutter.LoggedIn": "true",
+        "chola_active_tab": "tab-a",
+    }
+    _merge_refreshed_storage(
+        dest,
+        {
+            "flutter.csrfToken": "new-csrf",
+            "flutter.user_seen_intro": "true",
+            "flutter.LoggedIn": "true",
+            "flutter.userDeviceId": "device-from-verify",
+            "consent_category_map_abc": "all",
+            "chola_active_tab": "tab-b",
+            "flutter.authToken": "rotated-token",
+        },
+    )
+    assert dest["flutter.csrfToken"] == "new-csrf"
+    assert dest["flutter.authToken"] == "rotated-token"
+    assert dest["flutter.LoggedIn"] == "true"
+    assert dest["flutter.user_seen_intro"] == "false"
+    assert "flutter.userDeviceId" not in dest
+    assert "consent_category_map_abc" not in dest
+    assert dest["chola_active_tab"] == "tab-a"
 
 
 def test_expired_storage_logout_clear_fails_fast_and_json_verify_still_discovers_links(monkeypatch):
@@ -3034,12 +3073,14 @@ def test_c4_discover_authenticated_urls_preserves_hash_routes_and_seeds_canvaski
         srv.server_close()
 
 
-def test_c5_nuclei_template_about_blank_reload_a11y_click_and_case_insensitive_headers() -> None:
-    """C5 Unit:
-    1) Storage injection navigates origin -> waitload -> script (no single-tab lock keys) ->
-       about:blank -> target_url -> waitload so Chromium reloads SPA from frame 0.
-    2) extract_html=True runs a safe flt-semantics-placeholder click script right before extract_html.
-    3) materialize_session_template checks headers case-insensitively and preserves all security invariants."""
+def test_c5_nuclei_template_storage_seed_path_a11y_click_and_case_insensitive_headers() -> None:
+    """C5 + D3 Unit:
+    1) Storage injection navigates to lightweight same-origin /robots.txt (NOT about:blank, which
+       Nuclei v3.4.x rejects with -32000 Cannot navigate to invalid URL /about:blank) -> waitload ->
+       script (no single-tab lock keys) -> target_url -> waitload so Chromium loads SPA from frame 0.
+    2) Targeting /robots.txt itself switches seed path to /favicon.ico so target_url still reloads.
+    3) extract_html=True runs a safe flt-semantics-placeholder click script right before extract_html.
+    4) materialize_session_template checks headers case-insensitively and preserves all security invariants."""
     sess = CapturedSession(
         origin="https://www.cholaone.com",
         cookie_header="chola_sid=secret_cookie_123",
@@ -3052,7 +3093,7 @@ def test_c5_nuclei_template_about_blank_reload_a11y_click_and_case_insensitive_h
     )
     tpl = build_session_nuclei_template(
         sess,
-        "https://www.cholaone.com/#/dashboard",
+        "https://www.cholaone.com/login#/dashboard",
         extract_html=True,
         placeholder=False,
     )
@@ -3063,11 +3104,22 @@ def test_c5_nuclei_template_about_blank_reload_a11y_click_and_case_insensitive_h
 
     nav_urls = [s["args"]["url"] for s in steps if s.get("action") == "navigate"]
     assert nav_urls == [
-        "https://www.cholaone.com",
-        "about:blank",
-        "https://www.cholaone.com/#/dashboard",
+        "https://www.cholaone.com/robots.txt",
+        "https://www.cholaone.com/login#/dashboard",
     ]
-    # Storage script runs BEFORE about:blank reload and omits tab lock keys
+    assert "about:blank" not in nav_urls
+
+    # Targeting /robots.txt switches seed URL to /favicon.ico
+    tpl_robots = yaml.safe_load(
+        build_session_nuclei_template(sess, "https://www.cholaone.com/robots.txt", extract_html=False)
+    )
+    robots_navs = [s["args"]["url"] for s in tpl_robots["headless"][0]["steps"] if s.get("action") == "navigate"]
+    assert robots_navs == [
+        "https://www.cholaone.com/favicon.ico",
+        "https://www.cholaone.com/robots.txt",
+    ]
+
+    # Storage script runs BEFORE target_url navigation and omits tab lock keys
     storage_scripts = [
         s["args"]["code"]
         for s in steps
@@ -3083,6 +3135,9 @@ def test_c5_nuclei_template_about_blank_reload_a11y_click_and_case_insensitive_h
     assert script_names == ["enable_flutter_a11y", "extract_html"]
     a11y_step = next(s for s in steps if s.get("name") == "enable_flutter_a11y")
     assert "flt-semantics-placeholder" in a11y_step["args"]["code"]
+    extract_step = next(s for s in steps if s.get("name") == "extract_html")
+    assert "dast-a11y-text" in extract_step["args"]["code"]
+    assert "shadowRoot" in extract_step["args"]["code"]
 
     # Case-insensitive header deduplication in materialize_session_template
     from helpers.agent.session_auth import _header_placeholder
@@ -3096,7 +3151,7 @@ def test_c5_nuclei_template_about_blank_reload_a11y_click_and_case_insensitive_h
                     "steps": [
                         {"action": "setheader", "args": {"part": "request", "key": "cookie", "value": COOKIE_PLACEHOLDER}},
                         {"action": "setheader", "args": {"part": "request", "key": "authorization", "value": _header_placeholder("Authorization")}},
-                        {"action": "navigate", "args": {"url": "https://www.cholaone.com/#/dashboard"}},
+                        {"action": "navigate", "args": {"url": "https://www.cholaone.com/login#/dashboard"}},
                     ]
                 }
             ],
@@ -3111,10 +3166,65 @@ def test_c5_nuclei_template_about_blank_reload_a11y_click_and_case_insensitive_h
     ]
     assert len(auth_hdrs) == 1
     assert auth_hdrs[0]["args"]["value"] == "Bearer secret_jwt_456"
-    # Re-injected storage includes about:blank reload
+    # Re-injected storage seeds via /robots.txt (never about:blank) before target_url
     mat_navs = [s["args"]["url"] for s in mat_steps if s.get("action") == "navigate"]
-    assert "about:blank" in mat_navs
-    assert mat_navs.index("about:blank") < mat_navs.index("https://www.cholaone.com/#/dashboard")
+    assert "about:blank" not in mat_navs
+    assert "https://www.cholaone.com/robots.txt" in mat_navs
+    assert mat_navs.index("https://www.cholaone.com/robots.txt") < mat_navs.index(
+        "https://www.cholaone.com/login#/dashboard"
+    )
+
+
+def test_d1_d2_hash_routed_login_shell_path_not_treated_as_login_redirect(monkeypatch: pytest.MonkeyPatch) -> None:
+    """D1 + D2 Unit:
+    - Hash-routed SPAs served at /login (e.g. CholaOne https://www.cholaone.com/login#/dashboard)
+      must NOT be classified as login redirects by _is_login_redirect or _route_looks_like_login.
+    - /login#/login and /login#/otp MUST still be classified as login routes.
+    - verify_session falls back from bare root session_check_url to non-login post_login_url when
+      root redirects to /#/login, while still failing closed if post_login_url fails."""
+    from helpers.agent import session_auth as sa
+
+    login_url = "https://www.cholaone.com/login#/login"
+    # Authenticated hash route under /login shell path -> NOT login!
+    assert sa._is_login_redirect("https://www.cholaone.com/", "https://www.cholaone.com/login#/dashboard", login_url) is False
+    assert sa._is_login_redirect("https://www.cholaone.com/login#/dashboard", "https://www.cholaone.com/login#/dashboard", login_url) is False
+    assert sa._route_looks_like_login("https://www.cholaone.com/login#/dashboard") is False
+
+    # Actual login/OTP hash routes -> STILL login!
+    assert sa._is_login_redirect("https://www.cholaone.com/", "https://www.cholaone.com/login#/login", login_url) is True
+    assert sa._is_login_redirect("https://www.cholaone.com/", "https://www.cholaone.com/login#/otp", login_url) is True
+    assert sa._is_login_redirect("https://www.cholaone.com/", "https://www.cholaone.com/#/login", login_url) is True
+    assert sa._route_looks_like_login("https://www.cholaone.com/login#/login") is True
+    assert sa._route_looks_like_login("https://www.cholaone.com/login#/otp") is True
+    # Non-hash-route /login or /login#anchor -> STILL login!
+    assert sa._is_login_redirect("https://www.cholaone.com/", "https://www.cholaone.com/login", None) is True
+    assert sa._route_looks_like_login("https://www.cholaone.com/login#top") is True
+
+    # D2: bare-root session_check_url fallback to post_login_url
+    calls: list[str] = []
+
+    def fake_verify_browser(sess, chk_url, l_url, ind, *, egress_proxy, timeout_seconds=25):
+        calls.append(chk_url)
+        if chk_url == "https://www.cholaone.com/":
+            raise DastAuthError("Session verification failed: https://www.cholaone.com/ redirected to login (https://www.cholaone.com/#/login).")
+
+    monkeypatch.setattr(sa, "_verify_session_browser", fake_verify_browser)
+    sess = CapturedSession(
+        origin="https://www.cholaone.com",
+        local_storage={"flutter.LoggedIn": "true"},
+        post_login_url="https://www.cholaone.com/login#/dashboard",
+    )
+    auth = AuthRequirements(
+        auth_type="otp_form",
+        otp_source="interactive",
+        login_url=login_url,
+        session_check_url="https://www.cholaone.com/",
+        logged_in_indicator="Welcome",
+    )
+    sa.verify_session(sess, auth, "https://www.cholaone.com/", egress=None, egress_proxy="socks5://127.0.0.1:9999")  # type: ignore[arg-type]
+    assert calls == ["https://www.cholaone.com/", "https://www.cholaone.com/login#/dashboard"]
+    assert sess.verified is True
+    assert sess.verify_url == "https://www.cholaone.com/login#/dashboard"
 
 
 def test_h1_h4_h7_noise_cookies_totp_rollover_and_apex_www_origin(monkeypatch: pytest.MonkeyPatch) -> None:
