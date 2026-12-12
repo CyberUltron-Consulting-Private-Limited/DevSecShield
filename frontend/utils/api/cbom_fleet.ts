@@ -224,7 +224,7 @@ export interface CbomPolicySchedule {
 
 export type CbomSelector = Record<string, unknown>
 
-export type CbomPolicyTransport = "ssh" | "awx" | "salt" | "ssm"
+export type CbomPolicyTransport = "ssh" | "winrm" | "awx" | "salt" | "ssm"
 
 export interface CbomPolicyAction {
   never_scan?: boolean

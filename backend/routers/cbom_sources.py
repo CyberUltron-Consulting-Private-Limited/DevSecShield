@@ -19,7 +19,7 @@ import datetime as _dt
 import tempfile
 from typing import IO, Annotated, Any, Iterator
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
@@ -1431,6 +1431,84 @@ def _discovery(engine, team_id: int, user_id: int) -> dict:
 async def discovery(team_id: TeamId, Authorization: AuthHeader = None):
     engine, user = await authorize(team_id, Authorization)
     return _ok(await _run("discovery", team_id, _discovery, engine, team_id, user.id))
+
+
+def _job_discovered(engine, team_id: int, job_id: int) -> dict:
+    from backend.utilities.cbom_sources import discovery_promote as DP
+
+    with Session(engine) as session:
+        job = _get_owned(session, CbomCollectionJob, job_id, team_id, "Job")
+        return DP.extract_discovered_hosts(session, job)
+
+
+def _job_promote(engine, team_id: int, user_id: int, job_id: int, body: dict) -> dict:
+    from backend.utilities.cbom_sources import discovery_promote as DP
+
+    now = utcnow()
+    try:
+        req = DP.PromoteRequest.model_validate(body)
+    except ValidationError as exc:
+        raise bad_request(exc) from None
+    with Session(engine) as session:
+        require_admin(session, user_id, team_id, "promoting discovered hosts")
+        job = _get_owned(session, CbomCollectionJob, job_id, team_id, "Job")
+        result = DP.promote_discovered(session, team_id, user_id, job, req, now)
+        if not req.dry_run:
+            session.commit()
+        return result
+
+
+@router.get(BASE + "/jobs/{job_id}/discovered", dependencies=[*READ, access.team("cbom.read")],
+            summary="Structured host inventory discovered by a network sweep, vCenter, or Active Directory job")
+async def job_discovered(team_id: TeamId, job_id: ObjectId, Authorization: AuthHeader = None):
+    engine, _user = await authorize(team_id, Authorization)
+    return _ok(await _run("job discovered", team_id, _job_discovered, engine, team_id, job_id))
+
+
+@router.post(BASE + "/jobs/{job_id}/promote", dependencies=[*WRITE, access.team("cbom.settings")],
+             summary="Promote discovered live hosts into Linux/Windows server sources or Fleet inventory (admin)")
+async def job_promote(team_id: TeamId, job_id: ObjectId, request: Request, Authorization: AuthHeader = None):
+    engine, user = await authorize(team_id, Authorization)
+    body = await _cbom_http.read_capped_json(request, 256 * 1024)
+    return _ok(await _run("job promote", team_id, _job_promote, engine, team_id, user.id, job_id, body))
+
+
+@router.post(BASE + "/discovery/{job_id}/promote", dependencies=[*WRITE, access.team("cbom.settings")],
+             summary="Promote discovered live hosts from a network discovery sweep (admin)")
+async def discovery_promote_alias(team_id: TeamId, job_id: ObjectId, request: Request, Authorization: AuthHeader = None):
+    engine, user = await authorize(team_id, Authorization)
+    body = await _cbom_http.read_capped_json(request, 256 * 1024)
+    return _ok(await _run("discovery promote", team_id, _job_promote, engine, team_id, user.id, job_id, body))
+
+
+def _auto_subnets(engine, team_id: int, user_id: int, body: dict) -> dict:
+    from backend.utilities.cbom_sources import discovery_promote as DP
+
+    now = utcnow()
+    try:
+        req = DP.AutoSubnetsRequest.model_validate(body or {})
+    except ValidationError as exc:
+        raise bad_request(exc) from None
+    with Session(engine) as session:
+        require_admin(session, user_id, team_id, "auto-detecting subnets from scan nodes")
+        res = DP.auto_subnets_from_nodes(session, team_id, user_id, req, now)
+        settings = get_or_create_settings(session, team_id)
+        session.commit()
+        nodes = {n.id: n for n in session.exec(select(CbomScanNode).where(CbomScanNode.team_id == team_id)).all()}
+        return {
+            "created_ranges": res["created_ranges"],
+            "skipped_cidrs": res["skipped_cidrs"],
+            "jobs": [public_job(j, nodes.get(j.node_id), settings, now) for j in res["jobs"]],
+        }
+
+
+@router.post(BASE + "/discovery/auto-subnets", dependencies=[*WRITE, access.team("cbom.settings")],
+             summary="Auto-register private subnets reported by online scan nodes and optionally start a discovery sweep (admin)")
+async def discovery_auto_subnets(team_id: TeamId, request: Request, Authorization: AuthHeader = None):
+    engine, user = await authorize(team_id, Authorization)
+    raw = await request.body()
+    body = await _cbom_http.read_capped_json(request, 64 * 1024) if raw.strip() else {}
+    return _ok(await _run("discovery auto subnets", team_id, _auto_subnets, engine, team_id, user.id, body))
 
 
 # ============================================================================ evidence

@@ -53,12 +53,13 @@ from zs_scan_node.netutil import (
 )
 from zs_scan_node.scrub import printable
 
-register_asset_types("ad_domain", "kerberos_account")
+register_asset_types("ad_domain", "kerberos_account", "discovered_host")
 
 LDAPS_PORTS = frozenset({636, 3269})
 PLAIN_PORTS = frozenset({389, 3268})
 MAX_ACCOUNT_ASSETS = 2000  # kerberos_account rows per domain (service accounts, gMSAs, DCs, krbtgt); the rest counted
 MAX_COMPUTERS = 50_000  # computer accounts counted per domain
+MAX_DISCOVERED_COMPUTERS = 10_000  # active domain computers emitted as discovered_host inventory rows
 SAMPLE_NAMES = 25
 CONNECT_TIMEOUT_S = 10.0
 POSTURE_HANDSHAKES = 48  # TLS handshakes for one DC's LDAP endpoint (the network prober's budget; bounded by timeout_s)
@@ -71,6 +72,7 @@ ENCTYPE_BITS = ((0x1, "DES-CBC-CRC"), (0x2, "DES-CBC-MD5"), (0x4, "RC4-HMAC"), (
                 (0x10, "AES256-CTS-HMAC-SHA1-96"), (0x20, "AES256-CTS-HMAC-SHA1-96-SK"))
 ENCTYPE_FLAGS = frozenset({0x20})  # -SK: session keys may be AES; a flag, not a long-term key type
 USE_DES_KEY_ONLY = 0x200000
+ACCOUNT_DISABLED = 0x2
 FUNCTIONAL_LEVELS = {0: "Windows 2000", 1: "Windows Server 2003 interim", 2: "Windows Server 2003",
                      3: "Windows Server 2008", 4: "Windows Server 2008 R2", 5: "Windows Server 2012",
                      6: "Windows Server 2012 R2", 7: "Windows Server 2016", 10: "Windows Server 2025"}
@@ -79,6 +81,7 @@ ROOT_DSE_ATTRS = ["defaultNamingContext", "configurationNamingContext", "rootDom
                   "supportedLDAPVersion", "supportedSASLMechanisms"]
 ACCOUNT_ATTRS = ["sAMAccountName", "dNSHostName", "msDS-SupportedEncryptionTypes", "userAccountControl", "pwdLastSet",
                  "operatingSystem", "operatingSystemVersion", "objectClass"]
+COMPUTER_ATTRS = ACCOUNT_ATTRS
 # strongest first: the account's ``algorithm`` (never the lowest bit, which is the weakest); -SK is a flag, not a key
 STRENGTH = tuple(name for bit, name in reversed(ENCTYPE_BITS) if bit not in ENCTYPE_FLAGS)  # strongest first
 DC_DEFAULT_NOTE = ("msDS-SupportedEncryptionTypes is not set, so the domain controller's default applies: AES only on a "
@@ -341,8 +344,18 @@ def _account(attrs: dict[str, list[bytes]], account_type: str) -> dict[str, Any]
     return facts
 
 
-def read_domain(ctx: JobContext, client: L.LdapClient, dse: dict[str, Any], target: str) -> int:
-    """The domain-wide Kerberos and AD CS facts (once per domain).  Returns the assets emitted."""
+def _ad_os_family(os_name: str | None) -> str:
+    low = (os_name or "").lower()
+    if any(tok in low for tok in ("linux", "ubuntu", "debian", "red hat", "rhel", "centos", "suse", "kali", "unix")):
+        return "linux"
+    if "windows" in low or not low:
+        return "windows"
+    return "other"
+
+
+def read_domain(ctx: JobContext, client: L.LdapClient, dse: dict[str, Any], target: str,
+                *, discover_computers: bool = True) -> int:
+    """The domain-wide Kerberos, AD CS, and (optionally) active computer-inventory facts (once per domain)."""
     base = dse.get("default_nc")
     if not base:
         ctx.coverage(target, "Active Directory domain", "error", "RootDSE named no default naming context")
@@ -351,6 +364,7 @@ def read_domain(ctx: JobContext, client: L.LdapClient, dse: dict[str, Any], targ
     loc = f"ad:{domain}"
     n = 0
     accounts: list[dict[str, Any]] = []
+    discovered_hosts: list[dict[str, Any]] = []
     counts: dict[str, int] = {}
     samples: dict[str, list[str]] = {}
 
@@ -382,7 +396,8 @@ def read_domain(ctx: JobContext, client: L.LdapClient, dse: dict[str, Any], targ
             continue
         try:
             limit = MAX_COMPUTERS if account_type == "computer" else 20_000
-            for dn, attrs in client.search(base, L.SCOPE_SUB, filt, ACCOUNT_ATTRS, max_entries=limit):
+            search_attrs = COMPUTER_ATTRS if account_type in ("computer", "domain_controller") else ACCOUNT_ATTRS
+            for dn, attrs in client.search(base, L.SCOPE_SUB, filt, search_attrs, max_entries=limit):
                 key = str(dn).strip().lower()
                 if key in seen:
                     continue
@@ -398,6 +413,26 @@ def read_domain(ctx: JobContext, client: L.LdapClient, dse: dict[str, Any], targ
                 if emit_each and (facts["weak"] or facts["dc_default"] or account_type in ("domain_controller",
                                                                                            "krbtgt")):
                     accounts.append(facts)
+                if discover_computers and account_type in ("computer", "domain_controller") \
+                        and len(discovered_hosts) < MAX_DISCOVERED_COMPUTERS:
+                    uac = L.int_value(attrs, "userAccountControl") or 0
+                    if not (uac & ACCOUNT_DISABLED):
+                        dns_host = L.first(attrs, "dNSHostName")
+                        sam = (L.first(attrs, "sAMAccountName") or "").rstrip("$")
+                        os_name = L.first(attrs, "operatingSystem")
+                        os_ver = L.first(attrs, "operatingSystemVersion")
+                        host_name = (dns_host or "").strip().rstrip(".") or (f"{sam}.{domain}" if sam and domain else sam)
+                        if host_name:
+                            discovered_hosts.append({
+                                "source": "active_directory",
+                                "domain": domain,
+                                "hostname": printable(host_name, 253),
+                                "account": printable(sam, 128) if sam else None,
+                                "os_family": _ad_os_family(os_name),
+                                "os_name": printable(os_name, 160) if os_name else None,
+                                "os_version": printable(os_ver, 80) if os_ver else None,
+                                "role": account_type,
+                            })
             if client.truncated:
                 truncated.append(account_type)
         except L.LdapError as exc:
@@ -407,6 +442,10 @@ def read_domain(ctx: JobContext, client: L.LdapClient, dse: dict[str, Any], targ
         name = str(facts.get("account") or "?")
         ctx.emit("kerberos_account", target, f"{loc}/{facts['account_type']}/{name}", name=name,
                  algorithm=strongest(facts["enc_types"]), protocol="kerberos", facts=facts)
+        n += 1
+    for host in discovered_hosts:
+        hname = str(host["hostname"])
+        ctx.emit("discovered_host", target, f"{loc}/computer/{hname}", name=hname, facts=host)
         n += 1
     if len(accounts) > MAX_ACCOUNT_ASSETS:
         truncated.append(f"kerberos_account rows over {MAX_ACCOUNT_ASSETS}")
@@ -510,7 +549,8 @@ def _read_directory(ctx: JobContext, target: Target, ip: str, config: dict, pass
         try:
             dse = read_root_dse(client)
             if domains.claim(dse.get("default_nc")):
-                return read_domain(ctx, client, dse, target.label)
+                return read_domain(ctx, client, dse, target.label,
+                                   discover_computers=bool(config.get("discover_computers", True)))
             return 0
         except L.LdapError as exc:
             raise _ldap_fail(exc) from None

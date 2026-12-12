@@ -4062,7 +4062,7 @@ export {
 // only `secrets_set`.  Pollers and list fetchers never toast (they run every few seconds); mutations do.
 
 export type CbomSourceKind =
-    | "linux_servers" | "windows_servers" | "active_directory" | "kubernetes" | "database"
+    | "linux_servers" | "windows_servers" | "active_directory" | "vcenter" | "kubernetes" | "database"
     | "aws_account" | "azure_subscription" | "gcp_project" | "oci_tenancy" | "ca_connector" | "idp" | "network_range"
     | "appliance" | "key_manager" | "host_agent" | "container_images" | "ct_logs"
 export type CbomSourceGroup = "servers" | "kubernetes" | "databases" | "cloud" | "identity" | "network"
@@ -5017,6 +5017,83 @@ const setCbomNetworkStop = async (team_id: number, on: boolean): Promise<CbomSou
     }
 }
 
+export interface CbomDiscoveredHost {
+    key: string
+    source: string
+    ip: string | null
+    addresses: string[]
+    hostname: string | null
+    os_family: "linux" | "windows" | "mixed" | "network" | "other"
+    os_name: string | null
+    ports: number[]
+    services: string[]
+    ssh: boolean
+    winrm_https: boolean
+    rdp: boolean
+    linux_target: string | null
+    windows_target: string | null
+    covered_linux: boolean
+    covered_windows: boolean
+    already_covered: boolean
+    metadata: Record<string, unknown>
+}
+
+export interface CbomDiscoveredSummary {
+    job_id: number
+    node_id: number | null
+    feed: string
+    counts: {
+        total: number
+        linux: number
+        windows: number
+        windows_winrm_ready: number
+        windows_rdp_only: number
+        mixed: number
+        other: number
+        already_covered: number
+    }
+    hosts: CbomDiscoveredHost[]
+}
+
+export interface CbomPromoteRequest {
+    dry_run?: boolean
+    node_id?: number | null
+    include_linux?: boolean
+    include_windows?: boolean
+    include_rdp_only_windows?: boolean
+    linux_source_name?: string | null
+    windows_source_name?: string | null
+    linux_login_user?: string
+    linux_port?: number
+    linux_tier?: 1 | 2
+    linux_credential_type?: "node_key" | "vault" | "ssh_ca"
+    linux_vault?: { provider: string; path: string } | null
+    windows_login_user?: string
+    windows_port?: number
+    windows_credential_type?: "vault" | "password"
+    windows_vault?: { provider: string; path: string } | null
+    windows_password?: string | null
+    windows_ca_pem?: string | null
+    window?: "network" | "any"
+    sync_to_fleet?: boolean
+    reconcile_fleet?: boolean
+}
+
+export interface CbomPromoteResult {
+    dry_run: boolean
+    job_id: number
+    feed: string
+    node_id: number
+    counts: CbomDiscoveredSummary["counts"]
+    linux_targets: string[]
+    windows_targets: string[]
+    skipped_existing: string[]
+    estimated_credits: number
+    warnings: string[]
+    created_sources: { id: number; kind: string; name: string; targets: number }[]
+    fleet: Record<string, unknown> | null
+}
+
 const startCbomDiscovery = async (team_id: number): Promise<{ jobs: CbomJob[] }> => {
     try {
         const response = await api.post(`${cbomSourcesBase(team_id)}/discovery`)
@@ -5024,6 +5101,39 @@ const startCbomDiscovery = async (team_id: number): Promise<{ jobs: CbomJob[] }>
         return response.data
     } catch (error) {
         showErrorToast(error, "Error starting the discovery sweep")
+        throw error
+    }
+}
+
+const autoDetectCbomSubnets = async (
+    team_id: number,
+    body: { node_id?: number | null; start_sweep?: boolean; mode?: "full" | "fragile" } = { start_sweep: true },
+): Promise<{ created_ranges: { id: number; name: string; cidr: string; node_id: number }[]; skipped_cidrs: string[]; jobs: CbomJob[] }> => {
+    try {
+        const response = await api.post(`${cbomSourcesBase(team_id)}/discovery/auto-subnets`, body)
+        const n = response.data?.created_ranges?.length ?? 0
+        toast.success(n > 0 ? `Auto-detected ${n} private subnet(s) and queued discovery` : "Subnets already added; discovery queued")
+        return response.data
+    } catch (error) {
+        showErrorToast(error, "Error auto-detecting subnets from scan nodes")
+        throw error
+    }
+}
+
+const getCbomJobDiscovered = async (team_id: number, job_id: number): Promise<CbomDiscoveredSummary> => {
+    const response = await api.get(`${cbomSourcesBase(team_id)}/jobs/${job_id}/discovered`)
+    return response.data as CbomDiscoveredSummary
+}
+
+const promoteCbomJobDiscovered = async (team_id: number, job_id: number, body: CbomPromoteRequest): Promise<CbomPromoteResult> => {
+    try {
+        const response = await api.post(`${cbomSourcesBase(team_id)}/jobs/${job_id}/promote`, body)
+        if (!body.dry_run) {
+            toast.success("Discovered hosts promoted")
+        }
+        return response.data as CbomPromoteResult
+    } catch (error) {
+        showErrorToast(error, "Error promoting discovered hosts")
         throw error
     }
 }
@@ -5568,6 +5678,9 @@ export {
     updateCbomSourcesSettings,
     setCbomNetworkStop,
     startCbomDiscovery,
+    autoDetectCbomSubnets,
+    getCbomJobDiscovered,
+    promoteCbomJobDiscovered,
     updateCbomEvidenceArea,
     createCbomVendor,
     updateCbomVendor,

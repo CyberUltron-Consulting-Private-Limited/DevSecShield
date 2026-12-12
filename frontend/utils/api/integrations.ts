@@ -201,7 +201,7 @@ export async function downloadOscal(teamId: number | string, what: { runId?: num
 }
 
 // ----------------------------------------------------------------------------- CMDB import
-export type CmdbVaultProvider = "hashicorp" | "cyberark" | "aws_secrets_manager" | "azure_key_vault"
+export type CmdbVaultProvider = "hashicorp" | "cyberark" | "aws_secrets_manager" | "azure_key_vault" | "arcon_pam"
 
 export interface CmdbPlanCreate {
   kind: "linux_servers" | "windows_servers" | "network_range" | "database" | "kubernetes" | "key_manager"

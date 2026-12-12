@@ -31,12 +31,12 @@ from backend.utilities.cbom_sources.fleet.models import TARGET_KINDS
 
 OPS = ("eq", "ne", "in", "exists", "prefix")
 FIELDS = ("kind", "account_id", "region", "platform")
-TRANSPORTS = ("ssh", "awx", "salt", "ssm")
+TRANSPORTS = ("ssh", "winrm", "awx", "salt", "ssm")
 MAX_LEAVES = 20
 MAX_DEPTH = 6
 MAX_IN_VALUES = 50
 MISSING_DAYS = 7
-COLLECT_KINDS = ("linux_host",)
+COLLECT_KINDS = ("linux_host", "windows_host")
 DEFAULT_BATCH = 100
 
 
@@ -259,9 +259,9 @@ def validate_action(action: Any) -> dict[str, Any]:
             raise PolicyError("action: node_segment must be text of 1 to 64 characters")
         segment = segment.strip()
     out["node_segment"] = segment
-    if transport == "ssh":
+    if transport in ("ssh", "winrm"):
         if out["credential_id"] is None:
-            raise PolicyError("action: choose the credential the SSH transport logs in with")
+            raise PolicyError(f"action: choose the credential the {transport.upper()} transport logs in with")
         out["transport_id"] = None
     else:
         if out["transport_id"] is None:
@@ -322,7 +322,7 @@ class Decision:
     action: Literal["collect", "never_scan", "unmanaged"]
     policy_id: int | None
     matched_policy_ids: tuple[int, ...]
-    transport: Literal["ssh", "awx", "salt", "ssm"] | None
+    transport: Literal["ssh", "winrm", "awx", "salt", "ssm"] | None
     transport_id: int | None
     credential_id: int | None
     node_id: int | None
@@ -509,8 +509,12 @@ class PolicyEngine:
             return "removed from the inventory"  # by a person: unlike a target a sync missed, no grace period
         kind = getattr(target, "kind", None)
         if kind not in COLLECT_KINDS:
-            return (f"{kind or 'this'} targets are not collected by fleet policies (Linux hosts are); its cloud "
-                    "account source covers it")
+            return (f"{kind or 'this'} targets are not collected by fleet policies (Linux and Windows hosts are); "
+                    "its cloud account source covers it")
+        if kind == "windows_host" and action["transport"] != "winrm":
+            return "windows_host targets require a WINRM fleet policy (SSH/AWX/Salt/SSM collect Linux hosts)"
+        if kind == "linux_host" and action["transport"] == "winrm":
+            return "WINRM fleet policies apply to Windows hosts only"
         if not addresses and not hostname:
             return "the target has no address or host name to connect to"
         missing = getattr(target, "missing_since", None)
@@ -521,7 +525,7 @@ class PolicyEngine:
         if not self.refs.checked:
             return None
         refs = self.refs
-        if action["transport"] == "ssh":
+        if action["transport"] in ("ssh", "winrm"):
             cid = action["credential_id"]
             if cid not in refs.credentials:
                 return f"credential #{cid} not found"

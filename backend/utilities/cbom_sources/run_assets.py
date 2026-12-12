@@ -64,6 +64,7 @@ TYPE_LABEL = {
     "storage_encryption": "Storage encryption", "load_balancer_tls": "Load balancer TLS", "cdn_tls": "CDN TLS",
     "api_tls": "API TLS", "cloud_ca": "Certificate authority", "iam_certificate": "IAM certificate",
     "identity_provider": "Identity provider", "signing_key": "Signing key", "open_port": "Open port",
+    "discovered_host": "Discovered host",
     "glue_catalog": "Glue Data Catalog", "glue_connection": "Glue connection", "key_vault": "Key vault",
     # scan-node key, database, CA and network packages (classify_ext/node_keys.py, node_net.py)
     "managed_key": "Managed key", "key_store": "Key store", "db_encryption": "Database encryption",
@@ -90,7 +91,7 @@ TYPE_LABEL_PLURAL = {
     "storage_encryption": "Storage encryption settings", "load_balancer_tls": "Load balancer TLS settings",
     "cdn_tls": "CDN TLS settings", "api_tls": "API TLS settings", "cloud_ca": "Certificate authorities",
     "iam_certificate": "IAM certificates", "identity_provider": "Identity providers", "signing_key": "Signing keys",
-    "open_port": "Open ports", "glue_catalog": "Glue Data Catalogs", "glue_connection": "Glue connections",
+    "open_port": "Open ports", "discovered_host": "Discovered hosts", "glue_catalog": "Glue Data Catalogs", "glue_connection": "Glue connections",
     "key_vault": "Key vaults", "managed_key": "Managed keys", "key_store": "Key stores",
     "db_encryption": "Database encryption settings", "db_login_policy": "Database login policies",
     "db_crypto_policy": "Database transport policies", "ca_authority": "CAs", "ca_template": "CA templates",

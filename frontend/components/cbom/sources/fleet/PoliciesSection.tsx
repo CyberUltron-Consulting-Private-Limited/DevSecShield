@@ -118,9 +118,9 @@ function bodyOf(d: Draft): CbomPolicyWrite {
       throw new Error("The selector is not valid JSON");
     }
   }
-  // SSH logs in with a credential; a transport needs none, and SSM runs from ZeroShield with no scan node
-  const how: CbomPolicyAction = d.transport === "ssh"
-    ? { transport: "ssh", credential_id: d.credentialId, node_id: d.nodeId }
+  // SSH & WinRM log in with a credential; a transport needs none, and SSM runs from ZeroShield with no scan node
+  const how: CbomPolicyAction = d.transport === "ssh" || d.transport === "winrm"
+    ? { transport: d.transport, credential_id: d.credentialId, node_id: d.nodeId }
     : { transport: d.transport, transport_id: d.transportId, credential_id: null, node_id: d.transport === "ssm" ? null : d.nodeId };
   const action: CbomPolicyAction = d.neverScan
     ? { never_scan: true }
@@ -193,6 +193,11 @@ function PolicyForm({ teamId, editing, transportsOn, onDone, onCloseAutoFocus }:
   const transports = useQuery({ queryKey: cbomFleetKeys.transports(teamId), queryFn: () => listCbomTransports(teamId), enabled: transportsOn });
   const usable = (transports.data?.transports ?? []).filter((t) => t.enabled || t.id === d.transportId);
   const chooseThrough = (value: string) => {
+    if (value === "ssh" || value === "winrm") {
+      setD((cur) => ({ ...cur, transport: value, transportId: null }));
+      setPreview(null);
+      return;
+    }
     const t = usable.find((x) => String(x.id) === value);
     setD((cur) => ({ ...cur, transport: t ? t.kind : "ssh", transportId: t ? t.id : null }));
     setPreview(null);
@@ -311,17 +316,18 @@ function PolicyForm({ teamId, editing, transportsOn, onDone, onCloseAutoFocus }:
               <div className="grid sm:grid-cols-2 gap-3">
                 <Field infoId="fleet.pol.transport" label="Collect through" htmlFor="policy-transport" required className="sm:col-span-2"
                   hint={transportsOn ? "Add a transport in Transports below" : undefined}>
-                  <select id="policy-transport" value={d.transport === "ssh" ? "ssh" : String(d.transportId ?? "")} onChange={(e) => chooseThrough(e.target.value)}
+                  <select id="policy-transport" value={d.transport === "ssh" || d.transport === "winrm" ? d.transport : String(d.transportId ?? "")} onChange={(e) => chooseThrough(e.target.value)}
                     className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm shadow-xs cursor-pointer dark:bg-input/30">
-                    <option value="ssh">SSH (a credential, from a scan node)</option>
+                    <option value="ssh">SSH (Linux credential, from a scan node)</option>
+                    <option value="winrm">WinRM HTTPS (Windows credential, from a scan node)</option>
                     {usable.map((t) => <option key={t.id} value={String(t.id)}>{t.name} · {TRANSPORT_LABEL[t.kind]}</option>)}
-                    {d.transport !== "ssh" && !usable.some((t) => t.id === d.transportId) && (
+                    {d.transport !== "ssh" && d.transport !== "winrm" && !usable.some((t) => t.id === d.transportId) && (
                       <option value={String(d.transportId ?? "")}>{d.transport.toUpperCase()} transport #{d.transportId} (not available)</option>
                     )}
                   </select>
                 </Field>
-                {d.transport === "ssh" && (
-                <Field infoId="fleet.pol.credential" label="Credential (SSH)" htmlFor="policy-credential" required hint="Add one in Credentials below">
+                {(d.transport === "ssh" || d.transport === "winrm") && (
+                <Field infoId="fleet.pol.credential" label={d.transport === "winrm" ? "Credential (WinRM)" : "Credential (SSH)"} htmlFor="policy-credential" required hint="Add one in Credentials below">
                   <Select value={d.credentialId ? String(d.credentialId) : ""} onValueChange={(v) => set("credentialId", Number(v))}>
                     <SelectTrigger id="policy-credential" className="cursor-pointer"><SelectValue placeholder="Choose a credential" /></SelectTrigger>
                     <SelectContent>

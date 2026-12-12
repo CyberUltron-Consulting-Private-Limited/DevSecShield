@@ -1,0 +1,33 @@
+# escape=`
+# Native Windows Server 2019 (LTSC 2019 / Build 17763) container for the ZeroShield CBOM Scan Node.
+# Python and every pip dependency come from this build context (offline). The only network fetch
+# during `docker build` is the base image mcr.microsoft.com/windows/servercore:ltsc2019.
+
+FROM mcr.microsoft.com/windows/servercore:ltsc2019
+
+ARG ZS_NODE_VERSION=1.0.9
+ARG ZS_NODE_BUILD=unknown
+
+SHELL ["powershell", "-Command", "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';"]
+
+WORKDIR C:\app
+
+COPY vendor\python-3.11.9-embed-amd64.zip C:\build\python-embed.zip
+COPY vendor\get-pip.py C:\build\get-pip.py
+COPY wheels C:\build\wheels
+COPY requirements-windows.txt C:\build\requirements-windows.txt
+COPY install-python.ps1 C:\build\install-python.ps1
+RUN & 'C:\build\install-python.ps1'
+
+COPY zs_scan_node C:\app\zs_scan_node
+RUN & 'C:\Python311\python.exe' -c "import zs_scan_node.agent; print('import-ok', zs_scan_node.reported_version())"
+
+ENV PYTHONUNBUFFERED=1 `
+    PYTHONPATH=C:\app `
+    ZS_STATE_DIR=C:\var\lib\zs-node `
+    ZS_NODE_VERSION=${ZS_NODE_VERSION} `
+    ZS_NODE_BUILD=${ZS_NODE_BUILD}
+
+VOLUME ["C:\\var\\lib\\zs-node"]
+
+ENTRYPOINT ["C:\\Python311\\python.exe", "-m", "zs_scan_node"]

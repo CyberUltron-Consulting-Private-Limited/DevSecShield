@@ -109,7 +109,7 @@ import { VaultNodeSettings } from "./VaultNodeSettings";
 import { InfoTip } from "@/components/ui/info-tip";
 
 // ---------------------------------------------------------------------------- constants (mirror backend kinds.py / templates.py)
-type ServerKind = "linux_servers" | "windows_servers" | "active_directory";
+type ServerKind = "linux_servers" | "windows_servers" | "active_directory" | "vcenter";
 type CredType = "node_key" | "ssh_cert" | "vault" | "password" | "ssh_ca";
 type HostKeyPolicy = "tofu" | "pinned" | "host_ca";
 // policies that prove the server before a password goes to it (#59: a host certificate from a listed CA, like a pin)
@@ -132,6 +132,7 @@ const KINDS: KindInfo[] = [
   { value: "linux_servers", short: "linux", label: "Linux", port: 22, login: "zs-cbom", portLabel: "SSH port", defaultCred: "node_key", creds: ["node_key", "ssh_ca", "ssh_cert", "vault", "password"] },
   { value: "windows_servers", short: "windows", label: "Windows", port: 5986, login: "svc-zscbom", portLabel: "WinRM port (HTTPS)", defaultCred: "password", creds: ["vault", "password"] },
   { value: "active_directory", short: "ad", label: "Active Directory", port: 636, login: "svc-zscbom", portLabel: "LDAPS port", defaultCred: "password", creds: ["vault", "password"] },
+  { value: "vcenter", short: "vcenter", label: "VMware vCenter", port: 443, login: "zs-cbom@vsphere.local", portLabel: "vCenter HTTPS port", defaultCred: "password", creds: ["vault", "password"] },
 ];
 const KIND_INFO = Object.fromEntries(KINDS.map((k) => [k.value, k])) as Record<ServerKind, KindInfo>;
 
@@ -139,7 +140,7 @@ const CRED_TEXT: Record<CredType, { title: string; description: string }> = {
   node_key: { title: "Node-generated SSH key", description: "Recommended. The private key never leaves the node." },
   ssh_cert: { title: "SSH certificate", description: "Short-lived, signed by your SSH CA" },
   ssh_ca: { title: "SSH CA certificate", description: "ZeroShield's SSH CA signs the node's own key for each job (minutes)" },
-  vault: { title: "Vault reference", description: "HashiCorp Vault or AWS Secrets Manager, read by the scan node (CyberArk, Azure Key Vault: not available yet)" },
+  vault: { title: "Vault / PAM reference", description: "HashiCorp Vault, AWS Secrets Manager, or ARCON PAM, read by the scan node (CyberArk, Azure Key Vault: not available yet)" },
   password: { title: "Password", description: "Encrypted at rest by ZeroShield; sent only to the scan node that runs the job" },
 };
 
@@ -384,6 +385,7 @@ export const SERVER_TABLE_KINDS = [
   { value: "linux_servers", label: "Linux servers" },
   { value: "windows_servers", label: "Windows servers" },
   { value: "active_directory", label: "Active Directory" },
+  { value: "vcenter", label: "VMware vCenter" },
   { value: "awx_hosts", label: "Hosts through AWX/AAP" },
   { value: "salt_hosts", label: "Hosts through Salt" },
   { value: "ssm_hosts", label: "Hosts through AWS SSM" },
@@ -1302,7 +1304,9 @@ function ServerForm({
                 error={errors.caPem ?? errors.caFile}
                 hint={form.kind === "active_directory"
                   ? "The domain controller's certificate (LDAPS or StartTLS) is checked before the login is sent. Add the CA that issued it when it is an internal CA."
-                  : "WinRM runs over HTTPS and the server's certificate is checked before the login is sent. Add the CA that issued it when it is an internal CA."}
+                  : form.kind === "vcenter"
+                    ? "vCenter's HTTPS certificate is checked before the read-only login is sent. Add the CA that issued it when it is an internal CA."
+                    : "WinRM runs over HTTPS and the server's certificate is checked before the login is sent. Add the CA that issued it when it is an internal CA."}
               >
                 <Textarea
                   id="servers-ca"
@@ -1797,7 +1801,14 @@ function WhatRuns({ kind, login, tier }: { kind: ServerKind; login: string; tier
             "Only the targets in this source are touched, and the never-scan lists always win.",
             "Credentials are encrypted at rest by ZeroShield and sent only to the scan node that runs the job.",
           ]
-        : [
+        : kind === "vcenter"
+          ? [
+              `Read-only vSphere REST API discovery as ${login} over verified HTTPS.`,
+              "Lists virtual machines, guest OS families, VMware Tools FQDNs, and NIC IP addresses.",
+              "No VM power, console, or configuration endpoint is ever called.",
+              "Discovered hosts can be promoted straight into Linux/Windows sources or Fleet inventory.",
+            ]
+          : [
             `Read over LDAPS with the read-only directory account ${login}.`,
             "Nothing is changed in the directory.",
             "Only the domain controllers in this source are contacted, and the never-scan lists always win.",

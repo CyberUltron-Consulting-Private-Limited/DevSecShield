@@ -7,7 +7,7 @@
  */
 import type { CbomScanNode } from "@/utils/backend_api";
 
-export type VaultProviderId = "hashicorp" | "aws_secrets_manager" | "cyberark" | "azure_key_vault";
+export type VaultProviderId = "hashicorp" | "aws_secrets_manager" | "arcon_pam" | "cyberark" | "azure_key_vault";
 
 export interface VaultSetting {
   name: string;
@@ -27,10 +27,11 @@ export const PREFIX_ENV = "ZS_VAULT_PATH_PREFIX";
 const LABELS: Record<VaultProviderId, string> = {
   hashicorp: "HashiCorp Vault",
   aws_secrets_manager: "AWS Secrets Manager",
+  arcon_pam: "ARCON PAM",
   cyberark: "CyberArk",
   azure_key_vault: "Azure Key Vault",
 };
-const AVAILABLE: VaultProviderId[] = ["hashicorp", "aws_secrets_manager"];
+const AVAILABLE: VaultProviderId[] = ["hashicorp", "aws_secrets_manager", "arcon_pam"];
 
 export const VAULT_PROVIDERS: VaultProviderOption[] = (Object.keys(LABELS) as VaultProviderId[]).map((value) => ({
   value,
@@ -53,6 +54,12 @@ export const NODE_SETTINGS: Partial<Record<VaultProviderId, VaultSetting[]>> = {
       what: "the node's IAM role (or AWS_* credentials) allows secretsmanager:GetSecretValue on those secrets; AWS_REGION names the region",
     },
   ],
+  arcon_pam: [
+    { name: PREFIX_ENV, what: "the path prefix this node may read, e.g. cbom (paths like cbom/<host>/<user>)" },
+    { name: "ARCON_PAM_URL", what: "the internal ARCON PAM base URL, e.g. https://pam.corp.local" },
+    { name: "ARCON_PAM_TOKEN", what: "API bearer token (or set ARCON_PAM_USERNAME + ARCON_PAM_PASSWORD for token login)" },
+    { name: "ARCON_PAM_CA_FILE", what: "the CA certificate that issued ARCON PAM's TLS certificate (or ZS_VAULT_CA_FILE)" },
+  ],
 };
 
 export function vaultLabel(provider: string): string {
@@ -62,7 +69,7 @@ export function vaultLabel(provider: string): string {
 /** The backend's refusal for a vault no scan node reads, or null. */
 export function unavailableProblem(provider: string | null | undefined): string | null {
   if (!provider || AVAILABLE.includes(provider as VaultProviderId)) return null;
-  return `${vaultLabel(provider)} is not available yet: no scan node version reads it; use HashiCorp Vault or AWS Secrets Manager`;
+  return `${vaultLabel(provider)} is not available yet: no scan node version reads it; use HashiCorp Vault, AWS Secrets Manager, or ARCON PAM`;
 }
 
 function logical(path: string, provider: string): string[] {

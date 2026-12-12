@@ -26,10 +26,11 @@ def _segments(path: str) -> list[str]:
 
 # #364: what this scan node version can read. CyberArk and Azure Key Vault are offered by ZeroShield as "not available
 # yet": no reader exists here, so a source that names them can never collect.
-PROVIDERS = ("hashicorp", "aws_secrets_manager")
-LABELS = {"hashicorp": "HashiCorp Vault", "aws_secrets_manager": "AWS Secrets Manager", "cyberark": "CyberArk",
-          "azure_key_vault": "Azure Key Vault"}
+PROVIDERS = ("hashicorp", "aws_secrets_manager", "arcon_pam")
+LABELS = {"hashicorp": "HashiCorp Vault", "aws_secrets_manager": "AWS Secrets Manager", "arcon_pam": "ARCON PAM",
+          "cyberark": "CyberArk", "azure_key_vault": "Azure Key Vault"}
 CA_ENV = ("ZS_VAULT_CA_FILE", "VAULT_CACERT")  # a PEM file: ours first, then Vault's own variable
+ARCON_CA_ENV = ("ARCON_PAM_CA_FILE", "ZS_VAULT_CA_FILE", "VAULT_CACERT")
 CA_HINT = "set ZS_VAULT_CA_FILE to the CA certificate that issued it"
 
 
@@ -65,12 +66,12 @@ def check_prefix(path: str, prefix: str | None, provider: str = "hashicorp") -> 
     return logical
 
 
-def _vault_verify():
-    """#365: the trust for the Vault connection only: ZS_VAULT_CA_FILE (or VAULT_CACERT) a PEM file, VAULT_CAPATH a
-    hashed directory; else the default trust.  The ZeroShield API and the targets are not affected."""
+def _vault_verify(ca_vars: tuple[str, ...] = CA_ENV):
+    """#365: the trust for the Vault connection only: ZS_VAULT_CA_FILE (or VAULT_CACERT / ARCON_PAM_CA_FILE) a PEM
+    file, VAULT_CAPATH a hashed directory; else the default trust. The ZeroShield API and the targets are not affected."""
     import ssl
 
-    for name in CA_ENV:
+    for name in ca_vars:
         path = os.environ.get(name, "").strip()
         if path:
             try:
@@ -88,6 +89,14 @@ def _vault_verify():
     return True
 
 
+def _arcon_configured() -> tuple[str, str, str, str]:
+    url = os.environ.get("ARCON_PAM_URL", "").strip().rstrip("/")
+    token = os.environ.get("ARCON_PAM_TOKEN", "").strip()
+    user = os.environ.get("ARCON_PAM_USERNAME", "").strip()
+    pw = os.environ.get("ARCON_PAM_PASSWORD", "").strip()
+    return url, token, user, pw
+
+
 def setup_status(provider: str) -> str:
     """#364: whether this node is set up for ``provider``, for the heartbeat ("ready" or what is missing). Never a
     value: only whether variables are set and files readable."""
@@ -101,7 +110,119 @@ def setup_status(provider: str) -> str:
         return "ready"
     if provider == "aws_secrets_manager":
         return "ready"  # the node's own AWS credentials (IAM role); checked by the read itself
+    if provider == "arcon_pam":
+        url, token, user, pw = _arcon_configured()
+        if not url or (not token and not (user and pw)):
+            return "ARCON_PAM_URL and ARCON_PAM_TOKEN (or ARCON_PAM_USERNAME + ARCON_PAM_PASSWORD) are not set on this scan node"
+        try:
+            _vault_verify(ARCON_CA_ENV)
+        except ConfigError as exc:
+            return str(exc)
+        return "ready"
     return f"{LABELS.get(provider, provider)} is not available yet on scan nodes"
+
+
+def _extract_arcon_secret(payload: Any) -> dict[str, str]:
+    """Normalise common ARCON PAM App-to-App JSON responses into ``{password|private_key|...}``."""
+    if isinstance(payload, str) and payload:
+        return {"password": payload}
+    if not isinstance(payload, dict):
+        return {}
+    out: dict[str, str] = {}
+    # Unwrap nested envelopes (Result / result / data / Data) while keeping top-level string fields
+    sources: list[dict[str, Any]] = [payload]
+    for key in ("Result", "result", "data", "Data"):
+        nested = payload.get(key)
+        if isinstance(nested, dict):
+            sources.append(nested)
+        elif isinstance(nested, str) and nested and "password" not in out:
+            out["password"] = nested
+    key_map = {
+        "password": "password", "Password": "password", "Secret": "password", "secret": "password",
+        "ServicePassword": "password", "TargetPassword": "password",
+        "private_key": "private_key", "PrivateKey": "private_key", "ssh_key": "private_key", "SshKey": "private_key",
+        "ssh_certificate": "ssh_certificate", "SshCertificate": "ssh_certificate",
+        "username": "username", "UserName": "username",
+    }
+    for src in sources:
+        for k, v in src.items():
+            if not isinstance(v, (str, int)) or str(v) == "":
+                continue
+            mapped = key_map.get(str(k))
+            if mapped and mapped not in out:
+                out[mapped] = str(v)
+            elif str(k) not in out and isinstance(v, (str, int)):
+                out[str(k)] = str(v)
+    return out
+
+
+def _fetch_arcon(logical: list[str], timeout: float) -> dict[str, str]:
+    import httpx
+
+    from zs_scan_node import errtext
+
+    base_url, token, user, pw = _arcon_configured()
+    if not base_url or (not token and not (user and pw)):
+        raise ConfigError("ARCON_PAM_URL and ARCON_PAM_TOKEN (or ARCON_PAM_USERNAME + ARCON_PAM_PASSWORD) are not set "
+                          "on this scan node")
+    verify = _vault_verify(ARCON_CA_ENV)
+    auth_path = "/" + os.environ.get("ARCON_PAM_AUTH_PATH", "/arconToken").lstrip("/")
+    secret_path = "/" + os.environ.get("ARCON_PAM_SECRET_PATH", "/api/ServicePassword/GetTargetDevicePassword").lstrip("/")
+    method = os.environ.get("ARCON_PAM_METHOD", "POST").strip().upper()
+    if method not in ("GET", "POST"):
+        raise ConfigError("ARCON_PAM_METHOD must be GET or POST")
+    service_type = os.environ.get("ARCON_PAM_SERVICE_TYPE", "").strip()
+    path_str = "/".join(logical)
+    # Convention: <prefix>/<server>/<account> (or <prefix>/<secret_id>)
+    server_ip = logical[-2] if len(logical) >= 2 else ""
+    account = logical[-1] if logical else ""
+    try:
+        # trust_env=False: internal PAM never routes through the outbound internet proxy
+        with httpx.Client(trust_env=False, verify=verify, timeout=timeout, follow_redirects=False) as client:
+            bearer = token
+            if not bearer:
+                tr = client.post(
+                    f"{base_url}{auth_path}",
+                    data={"grant_type": "password", "username": user, "password": pw},
+                    headers={"Accept": "application/json"},
+                )
+                if tr.status_code in (401, 403):
+                    raise ConfigError(f"ARCON PAM refused authentication ({tr.status_code})")
+                if tr.status_code != 200:
+                    raise ConfigError(f"ARCON PAM auth endpoint answered {tr.status_code}")
+                tdata = tr.json() if tr.content else {}
+                bearer = str((tdata or {}).get("access_token") or (tdata or {}).get("token") or (tdata or {}).get("Token") or "")
+                if not bearer:
+                    raise ConfigError("ARCON PAM auth response contained no access_token")
+            headers = {"Authorization": f"Bearer {bearer}", "Accept": "application/json"}
+            if method == "GET":
+                r = client.get(f"{base_url}{secret_path.rstrip('/')}/{path_str}", headers=headers)
+            else:
+                body: dict[str, Any] = {"Path": path_str, "ServerIp": server_ip, "UserName": account}
+                if service_type:
+                    body["ServiceType"] = service_type
+                r = client.post(f"{base_url}{secret_path}", json=body, headers=headers)
+    except ConfigError:
+        raise
+    except httpx.HTTPError as exc:
+        verify_err = errtext.tls_verify_problem(exc)
+        if verify_err:
+            raise ConfigError(f"the ARCON PAM server certificate is not trusted ({verify_err}): {CA_HINT}") from None
+        host = urlsplit(base_url).hostname or base_url
+        raise ConfigError(f"ARCON PAM not reachable: {errtext.socket_problem(exc, host, urlsplit(base_url).port)[1]}") from None
+    if r.status_code in (401, 403, 404):
+        raise ConfigError(f"ARCON PAM refused the secret ({r.status_code})")
+    if r.status_code != 200:
+        raise ConfigError(f"ARCON PAM answered {r.status_code}")
+    try:
+        parsed = r.json()
+    except ValueError:
+        text = r.text.strip()
+        return {"password": text} if text else {}
+    out = _extract_arcon_secret(parsed)
+    if not out:
+        raise ConfigError("ARCON PAM returned an empty secret payload")
+    return out
 
 
 def capabilities(prefix: str | None) -> dict:
@@ -113,9 +234,11 @@ def capabilities(prefix: str | None) -> dict:
 
 def fetch(provider: str, path: str, prefix: str | None, timeout: float = 10.0) -> dict[str, str]:
     if provider not in PROVIDERS:
-        raise ConfigError(f"{LABELS.get(provider, provider)} is not available yet on scan nodes: use HashiCorp Vault or "
-                          "AWS Secrets Manager for this credential")
+        raise ConfigError(f"{LABELS.get(provider, provider)} is not available yet on scan nodes: use HashiCorp Vault, "
+                          "AWS Secrets Manager, or ARCON PAM for this credential")
     logical = check_prefix(path, prefix, provider)
+    if provider == "arcon_pam":
+        return _fetch_arcon(logical, timeout)
     if provider == "hashicorp":
         import httpx
 

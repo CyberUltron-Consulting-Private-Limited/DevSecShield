@@ -15,6 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import {
+  autoDetectCbomSubnets,
   createCbomSource,
   deleteCbomSource,
   getCbomJobAssets,
@@ -73,6 +74,7 @@ import {
 } from "./shared";
 import { refreshCreditBalance } from "@/utils/creditBalance";
 import { InfoTip } from "@/components/ui/info-tip";
+import PromoteDiscoveredDialog from "./PromoteDiscoveredDialog";
 import type { InfoTipId } from "@/content/infotips";
 
 // ---------------------------------------------------------------------------- constants
@@ -325,6 +327,14 @@ export default function NetworkTab({ teamId, onNavigate }: { teamId: number; onN
     onSettled: invalidate,
   });
 
+  const autoSubnetMutation = useMutation({
+    mutationFn: () => autoDetectCbomSubnets(teamId, { start_sweep: true }),
+    onSuccess: (data) => {
+      if (data.jobs?.length) setDiscoveryJobs(data.jobs);
+    },
+    onSettled: invalidate,
+  });
+
   const testMutation = useMutation({
     mutationFn: (source: CbomSource) => testCbomSource(teamId, source.id),
     onSettled: invalidate,
@@ -481,10 +491,23 @@ export default function NetworkTab({ teamId, onNavigate }: { teamId: number; onN
               title="Allowed ranges"
               actions={
                 !addingRange && (
-                  <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => setAddingRange(true)} data-testid="network-add-range">
-                    <Plus className="h-4 w-4" />
-                    Add range
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="cursor-pointer"
+                      disabled={autoSubnetMutation.isPending || stopped || nodes.length === 0}
+                      onClick={() => autoSubnetMutation.mutate()}
+                      data-testid="network-auto-subnets"
+                    >
+                      {autoSubnetMutation.isPending ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Radar className="h-4 w-4 mr-1" />}
+                      Auto-detect subnets
+                    </Button>
+                    <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => setAddingRange(true)} data-testid="network-add-range">
+                      <Plus className="h-4 w-4" />
+                      Add range
+                    </Button>
+                  </div>
                 )
               }
             >
@@ -1135,6 +1158,7 @@ function DiscoveryJobRow({ teamId, job }: { teamId: number; job: CbomJob }) {
   const live = polled.data ?? job;
   const note = live.error ?? live.waiting_reason;
   const [open, setOpen] = useState(false);
+  const [promoteOpen, setPromoteOpen] = useState(false);
   const found = useQuery({
     queryKey: cbomSourcesKeys.jobAssets(teamId, job.id),
     queryFn: () => getCbomJobAssets(teamId, job.id),
@@ -1149,9 +1173,21 @@ function DiscoveryJobRow({ teamId, job }: { teamId: number; job: CbomJob }) {
         <span className="font-medium text-zinc-900 dark:text-white">{live.node_name ?? "Scan node"}</span>
         <JobStatusBadge status={live.status} />
         {live.status === "success" && (
-          <button type="button" className="text-xs text-blue-600 dark:text-blue-400 cursor-pointer" onClick={() => setOpen(!open)}>
-            {pluralize(count, "open endpoint")} {open ? "(hide)" : "(show)"}
-          </button>
+          <>
+            <button type="button" className="text-xs text-blue-600 dark:text-blue-400 cursor-pointer" onClick={() => setOpen(!open)}>
+              {pluralize(count, "open endpoint")} {open ? "(hide)" : "(show)"}
+            </button>
+            {count > 0 && (
+              <button
+                type="button"
+                className="text-xs font-medium text-emerald-600 dark:text-emerald-400 cursor-pointer"
+                onClick={() => setPromoteOpen(true)}
+                data-testid={`network-discovery-promote-${job.id}`}
+              >
+                Promote to Server sources
+              </button>
+            )}
+          </>
         )}
         {note && <span className="text-xs text-zinc-500">{note}</span>}
         {progress && (
@@ -1168,12 +1204,17 @@ function DiscoveryJobRow({ teamId, job }: { teamId: number; job: CbomJob }) {
             (found.data?.items ?? []).map((a) => (
               <li key={a.id}>
                 {a.location}
+                {typeof a.facts?.hostname === "string" ? ` (${a.facts.hostname})` : ""}
+                {typeof a.facts?.os_guess === "string" ? ` · ${a.facts.os_guess}` : ""}
                 {typeof a.facts?.service === "string" ? ` · ${a.facts.service}` : ""}
               </li>
             ))
           )}
           {found.data && found.data.total > found.data.items.length && <li>… and {found.data.total - found.data.items.length} more</li>}
         </ul>
+      )}
+      {promoteOpen && (
+        <PromoteDiscoveredDialog teamId={teamId} jobId={job.id} open={promoteOpen} onOpenChange={setPromoteOpen} />
       )}
     </li>
   );

@@ -360,6 +360,12 @@ def render_env(app, app_user, collector, cfg, tag, principal=None):
         ("CBOM_ALLOW_LLM", "1"),
         ("CBOM_AI_PROVIDER", "bedrock"), ("CBOM_AI_BEDROCK_REGION", cfg["region"]),
         ("CBOM_AI_AWS_CREDENTIALS", "env"), ("CBOM_AI_MODEL", cbom_ai_model),
+        # Fleet auto-onboarding (inventory, tag policies, auto-materialization, AWX/Salt/SSM transports, SSH CA).
+        ("CBOM_FLEET_INVENTORY", str(app.get("CBOM_FLEET_INVENTORY") or "1")),
+        ("CBOM_FLEET_POLICIES", str(app.get("CBOM_FLEET_POLICIES") or "1")),
+        ("CBOM_FLEET_MATERIALIZE", str(app.get("CBOM_FLEET_MATERIALIZE") or "1")),
+        ("CBOM_FLEET_TRANSPORTS", str(app.get("CBOM_FLEET_TRANSPORTS") or "1")),
+        ("CBOM_SSH_CA", str(app.get("CBOM_SSH_CA") or "1")),
     ]
     c_id = json_field(collector, ACCESS_KEY_NAMES)
     c_secret = json_field(collector, SECRET_KEY_NAMES)

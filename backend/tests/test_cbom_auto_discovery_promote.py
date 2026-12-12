@@ -1,0 +1,299 @@
+"""End-to-end backend tests for Chola server auto-discovery & Fleet auto-onboarding:
+* WinRM HTTPS 5986 in DEFAULT_PORTS
+* VMware vCenter source CRUD, ARCON PAM vault provider, plain HTTP refusal, capability gate
+* GET /jobs/{id}/discovered + POST /jobs/{id}/promote (Network sweep, vCenter, Active Directory)
+  - Bills ONLY live hosts (0.20/server), never dead CIDR IPs
+  - Prefers FQDN/PTR hostname for Windows WinRM TLS verification
+  - Deduplicates already-covered hosts
+* Fleet Windows auto-materialization (winrm transport + Windows credential + PolicyEngine + materialize.reconcile)
+* Chola prod kit renders all 5 CBOM_FLEET_* / CBOM_SSH_CA flags
+"""
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+from pathlib import Path
+
+from sqlmodel import Session, select
+
+from tests import test_cbom_sources_api as H
+
+from backend.new_models import CbomCollectedAsset, CbomCollectionJob, CbomCollectionSource, CbomScanNode
+from backend.utilities.cbom_sources import capabilities as CAPS
+from backend.utilities.cbom_sources import settings as S
+from backend.utilities.cbom_sources.fleet import credentials as FCRED
+from backend.utilities.cbom_sources.fleet import flags as FFLAGS
+from backend.utilities.cbom_sources.fleet import materialize as MAT
+from backend.utilities.cbom_sources.fleet.models import CbomCredential, CbomFleetPolicy, CbomInventoryTarget
+
+api, world = H.api, H.world
+
+
+def _make_node(api, world, name="chola-scan-node") -> int:
+    r = api("POST", "/1/cbom/sources/nodes", json={"name": name, "segment": "chola-dc"})
+    assert r.status_code == 201, r.text
+    nid = r.json()["node"]["id"]
+    with Session(world[0]) as s:
+        node = s.get(CbomScanNode, nid)
+        node.node_token_hash = "enrolled-hash"
+        node.enrolled_at = dt.datetime.utcnow()
+        node.last_heartbeat_at = dt.datetime.utcnow()
+        node.capabilities = {
+            "collectors": ["linux_ssh", "windows_winrm", "ad_ldaps", "vcenter_api", "discovery"],
+            "vault": True,
+            "vault_providers": ["hashicorp", "aws_secrets_manager", "arcon_pam"],
+            "vault_prefix": "cbom",
+            "vault_setup": {"arcon_pam": "ready", "hashicorp": "ready", "aws_secrets_manager": "ready"},
+        }
+        s.add(node)
+        s.commit()
+    return nid
+
+
+def _seed_job_assets(engine, team_id: int, node_id: int, kind: str, rows: list[dict]) -> int:
+    now = dt.datetime.utcnow()
+    with Session(engine) as s:
+        job = CbomCollectionJob(
+            team_id=team_id, node_id=node_id, kind=kind, status="success",
+            attempts=1, created_at=now, finished_at=now,
+        )
+        s.add(job)
+        s.flush()
+        for idx, row in enumerate(rows):
+            s.add(CbomCollectedAsset(
+                team_id=team_id, job_id=job.id, attempt=1,
+                asset_key=f"k-{idx}",
+                asset_type=row["asset_type"],
+                cdx_type="other",
+                target=row.get("target"),
+                location=row["location"],
+                name=row.get("name"),
+                protocol=row.get("protocol"),
+                facts=row.get("facts") or {},
+            ))
+        s.commit()
+        return int(job.id)
+
+
+def test_default_ports_include_winrm_https_5986():
+    ports = {(p["port"], p["protocol"]) for p in S.DEFAULT_PORTS}
+    assert (5986, "tls") in ports
+    assert (22, "ssh") in ports
+    assert (3389, "rdp") in ports
+
+
+def test_vcenter_source_crud_and_arcon_pam_vault(api, world):
+    nid = _make_node(api, world)
+    # Plain HTTP port 80 is refused
+    bad = api("POST", "/1/cbom/sources/items", json={
+        "kind": "vcenter", "name": "vc-bad", "node_id": nid,
+        "config": {"targets": ["vcenter.chola.local"], "port": 80, "login_user": "zs-cbom@vsphere.local",
+                   "credential_type": "vault", "vault": {"provider": "arcon_pam", "path": "cbom/vcenter/ro"}},
+    })
+    assert bad.status_code == 400, bad.text
+
+    # Valid vCenter source backed by ARCON PAM runtime vault
+    ok = api("POST", "/1/cbom/sources/items", json={
+        "kind": "vcenter", "name": "chola-vcenter-prod", "node_id": nid,
+        "config": {"targets": ["vcenter.chola.local"], "port": 443, "login_user": "zs-cbom@vsphere.local",
+                   "credential_type": "vault", "vault": {"provider": "arcon_pam", "path": "cbom/vcenter/ro"}},
+    })
+    assert ok.status_code == 201, ok.text
+    src = ok.json()["source"]
+    assert src["kind"] == "vcenter"
+    assert src["config"]["vault"]["provider"] == "arcon_pam"
+    assert CAPS.required_capabilities("vcenter", src["config"]) == frozenset({"vcenter_api"})
+
+
+def test_network_discovery_promote_live_hosts_only_and_dedup(api, world):
+    nid = _make_node(api, world)
+    jid = _seed_job_assets(world[0], 1, nid, "discovery", [
+        {"asset_type": "open_port", "target": "10.9.20.11", "location": "10.9.20.11:22", "protocol": "ssh",
+         "facts": {"port": 22, "protocol": "ssh", "os_guess": "linux", "ssh": True, "services": ["ssh"]}},
+        {"asset_type": "open_port", "target": "10.9.20.22", "location": "10.9.20.22:5986", "protocol": "tls",
+         "facts": {"port": 5986, "protocol": "tls", "os_guess": "windows", "winrm_https": True,
+                   "hostname": "win-app01.chola.local", "services": ["winrm_https"]}},
+        {"asset_type": "open_port", "target": "10.9.20.23", "location": "10.9.20.23:3389", "protocol": "rdp",
+         "facts": {"port": 3389, "protocol": "rdp", "os_guess": "windows", "rdp": True, "services": ["rdp"]}},
+    ])
+
+    # 1. Inspect discovered inventory
+    disc = api("GET", f"/1/cbom/sources/jobs/{jid}/discovered")
+    assert disc.status_code == 200, disc.text
+    d = disc.json()
+    assert d["counts"]["total"] == 3
+    assert d["counts"]["linux"] == 1
+    assert d["counts"]["windows"] == 2
+    assert d["counts"]["windows_winrm_ready"] == 1
+    assert d["counts"]["windows_rdp_only"] == 1
+
+    # 2. Dry-run preview bills ONLY the 3 live hosts (0.60 credits), NOT 51.20 for a /24
+    prev = api("POST", f"/1/cbom/sources/discovery/{jid}/promote", json={
+        "dry_run": True,
+        "windows_credential_type": "vault",
+        "windows_vault": {"provider": "arcon_pam", "path": "cbom/win/svc-zscbom"},
+    })
+    assert prev.status_code == 200, prev.text
+    p = prev.json()
+    assert p["linux_targets"] == ["10.9.20.11"]
+    # Prefers PTR FQDN for WinRM TLS cert matching!
+    assert sorted(p["windows_targets"]) == ["10.9.20.23", "win-app01.chola.local"]
+    assert p["estimated_credits"] == 0.6
+    assert any("3389" in w for w in p["warnings"])
+    assert any("no DNS/FQDN" in w for w in p["warnings"])
+
+    # 3. Apply promotion creates real linux_servers and windows_servers sources
+    applied = api("POST", f"/1/cbom/sources/jobs/{jid}/promote", json={
+        "dry_run": False,
+        "linux_credential_type": "node_key",
+        "windows_credential_type": "vault",
+        "windows_vault": {"provider": "arcon_pam", "path": "cbom/win/svc-zscbom"},
+    })
+    assert applied.status_code == 200, applied.text
+    created = applied.json()["created_sources"]
+    assert {(c["kind"], c["targets"]) for c in created} == {("linux_servers", 1), ("windows_servers", 2)}
+
+    # 4. Re-promoting the same job skips already-covered hosts
+    again = api("POST", f"/1/cbom/sources/jobs/{jid}/promote", json={
+        "dry_run": True,
+        "windows_credential_type": "vault",
+        "windows_vault": {"provider": "arcon_pam", "path": "cbom/win/svc-zscbom"},
+    })
+    assert again.status_code == 200
+    assert again.json()["linux_targets"] == []
+    assert again.json()["windows_targets"] == []
+    assert len(again.json()["skipped_existing"]) == 3
+
+
+def test_vcenter_and_ad_promote_into_fleet_materializes_linux_and_windows(api, world, monkeypatch):
+    for var in ("CBOM_FLEET_INVENTORY", "CBOM_FLEET_POLICIES", "CBOM_FLEET_MATERIALIZE"):
+        monkeypatch.setenv(var, "1")
+    assert FFLAGS.materialize_enabled() is True
+
+    nid = _make_node(api, world)
+    now = dt.datetime.utcnow()
+
+    # Create Linux SSH credential + Windows WinRM ARCON PAM credential + two Fleet policies
+    with Session(world[0]) as s:
+        lcred = CbomCredential(
+            team_id=1, name="linux-node-key", credential_type="node_key",
+            config=FCRED.check_config("node_key", {"login_user": "zs-cbom", "port": 22}),
+            secret_fields=[], created_at=now, last_updated=now,
+        )
+        wcred = CbomCredential(
+            team_id=1, name="win-arcon-winrm", credential_type="vault",
+            config=FCRED.check_config("vault", {
+                "login_user": "svc-zscbom", "port": 5986,
+                "vault": {"provider": "arcon_pam", "path": "cbom/win/svc-zscbom"},
+            }),
+            secret_fields=[], created_at=now, last_updated=now,
+        )
+        s.add(lcred)
+        s.add(wcred)
+        s.flush()
+        s.add(CbomFleetPolicy(
+            team_id=1, name="auto-linux", enabled=True, priority=100,
+            selector={"field": "kind", "op": "eq", "value": "linux_host"},
+            action={"never_scan": False, "transport": "ssh", "credential_id": lcred.id, "node_id": nid, "tier": 2},
+            created_at=now, last_updated=now,
+        ))
+        s.add(CbomFleetPolicy(
+            team_id=1, name="auto-windows", enabled=True, priority=100,
+            selector={"field": "kind", "op": "eq", "value": "windows_host"},
+            action={"never_scan": False, "transport": "winrm", "credential_id": wcred.id, "node_id": nid, "tier": 1},
+            created_at=now, last_updated=now,
+        ))
+        s.commit()
+
+    # Seed vCenter + AD discovered_host assets
+    vc_jid = _seed_job_assets(world[0], 1, nid, "collect", [
+        {"asset_type": "discovered_host", "target": "vcenter.chola.local", "location": "vcenter:vcenter.chola.local/vm-1",
+         "name": "kali-vc-01.chola.local", "facts": {
+             "source": "vcenter", "vcenter": "vcenter.chola.local", "vm_id": "vm-1", "vm_name": "kali-vc-01",
+             "hostname": "kali-vc-01.chola.local", "ip": "10.9.30.11", "addresses": ["10.9.30.11"],
+             "os_family": "linux", "os_name": "Kali GNU/Linux", "power_state": "POWERED_ON",
+         }},
+        {"asset_type": "discovered_host", "target": "vcenter.chola.local", "location": "vcenter:vcenter.chola.local/vm-2",
+         "name": "win-vc-01.chola.local", "facts": {
+             "source": "vcenter", "vcenter": "vcenter.chola.local", "vm_id": "vm-2", "vm_name": "win-vc-01",
+             "hostname": "win-vc-01.chola.local", "ip": "10.9.30.22", "addresses": ["10.9.30.22"],
+             "os_family": "windows", "os_name": "Windows Server 2019", "power_state": "POWERED_ON",
+         }},
+    ])
+    ad_jid = _seed_job_assets(world[0], 1, nid, "collect", [
+        {"asset_type": "discovered_host", "target": "10.9.57.71", "location": "ad:cholamandalam.com/computer/app-win02.cholamandalam.com",
+         "name": "app-win02.cholamandalam.com", "facts": {
+             "source": "active_directory", "domain": "cholamandalam.com", "hostname": "app-win02.cholamandalam.com",
+             "account": "APP-WIN02", "os_family": "windows", "os_name": "Windows Server 2019 Standard",
+         }},
+    ])
+
+    # Sync both vCenter & AD discoveries into Fleet (with reconcile_fleet=True, direct source creation off)
+    for jid in (vc_jid, ad_jid):
+        r = api("POST", f"/1/cbom/sources/jobs/{jid}/promote", json={
+            "include_linux": False, "include_windows": False,
+            "sync_to_fleet": True, "reconcile_fleet": True,
+        })
+        assert r.status_code == 200, r.text
+        assert r.json()["fleet"]["upsert"]["created"] >= 1
+
+    with Session(world[0]) as s:
+        inv = s.exec(select(CbomInventoryTarget).where(CbomInventoryTarget.team_id == 1)).all()
+        assert len(inv) == 3
+        managed = s.exec(select(CbomCollectionSource).where(
+            CbomCollectionSource.team_id == 1,
+            CbomCollectionSource.managed_by_policy_id.is_not(None),  # type: ignore[union-attr]
+        )).all()
+        by_kind = {m.kind: m for m in managed}
+        assert set(by_kind.keys()) == {"linux_servers", "windows_servers"}
+        assert by_kind["linux_servers"].config["targets"] == ["10.9.30.11"]
+        # Windows managed source MUST use FQDN hostnames for WinRM HTTPS cert verification!
+        assert sorted(by_kind["windows_servers"].config["targets"]) == [
+            "app-win02.cholamandalam.com", "win-vc-01.chola.local",
+        ]
+
+
+def test_chola_prod_kit_enables_fleet_flags():
+    repo = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location("chola_kit_test", repo / "deploy" / "chola-prod" / "kit.py")
+    kit = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kit)  # type: ignore[union-attr]
+    app = {k: kit.generate(v) for k, v in kit.GENERATED.items()}
+    app.update(SMTP_USERNAME="u@example.com", SMTP_PASSWORD="p" * 20, MAIL_FROM="u@example.com")
+    files, _ = kit.render_env(
+        app, {"AWS_ACCESS_KEY_ID": "AKIA1", "AWS_SECRET_ACCESS_KEY": "S" * 30}, {},
+        {"image_prefix": "p", "frontend_host": "chola.zeroshield.ai", "api_host": "chola-api.zeroshield.ai",
+         "real_ip_from": "10.60.1.0/24", "region": "ap-south-1", "llm_model": "m",
+         "smtp_host": "smtp.gmail.com", "smtp_port": "465", "smtp_security": "ssl"},
+        "e4f71888e95a",
+    )
+    backend_env = kit.parse_dotenv(files["backend.env"])
+    for key in ("CBOM_FLEET_INVENTORY", "CBOM_FLEET_POLICIES", "CBOM_FLEET_MATERIALIZE",
+                "CBOM_FLEET_TRANSPORTS", "CBOM_SSH_CA"):
+        assert backend_env.get(key) == "1", f"{key} missing in chola-prod backend.env"
+
+
+def test_auto_subnets_from_scan_node_creates_ranges_and_queues_discovery(api, world):
+    nid = _make_node(api, world)
+    with Session(world[0]) as s:
+        node = s.get(CbomScanNode, nid)
+        node.capabilities = {
+            **(node.capabilities or {}),
+            "local_subnets": ["10.9.43.0/24", "10.9.57.0/24", "8.8.8.0/24"],  # public CIDR must be dropped
+        }
+        s.add(node)
+        s.commit()
+
+    r = api("POST", "/1/cbom/sources/discovery/auto-subnets", json={"start_sweep": True})
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert sorted(x["cidr"] for x in data["created_ranges"]) == ["10.9.43.0/24", "10.9.57.0/24"]
+    assert len(data["jobs"]) == 1
+    assert data["jobs"][0]["kind"] == "discovery"
+
+    # Calling a second time skips duplicates cleanly
+    r2 = api("POST", "/1/cbom/sources/discovery/auto-subnets", json={"start_sweep": False})
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["created_ranges"] == []
+    assert sorted(r2.json()["skipped_cidrs"]) == ["10.9.43.0/24", "10.9.57.0/24"]
+
