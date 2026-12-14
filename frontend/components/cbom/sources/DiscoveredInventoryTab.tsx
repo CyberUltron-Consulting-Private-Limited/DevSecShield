@@ -179,6 +179,7 @@ export default function DiscoveredInventoryTab({
   const [showUnreachable, setShowUnreachable] = useState(true);
   const [unreachSearch, setUnreachSearch] = useState("");
   const [unreachStatusFilter, setUnreachStatusFilter] = useState("all");
+  const [certSearch, setCertSearch] = useState("");
   const [lastTestAll, setLastTestAll] = useState<CbomTestAllReachabilityResponse | null>(null);
   const pageSize = 50;
 
@@ -1097,27 +1098,47 @@ export default function DiscoveredInventoryTab({
 
         <Card id="discovered-certificates-section">
           <CardHeader>
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <CardTitle className="text-base flex items-center gap-2">
                   <ShieldCheck className="h-4 w-4 text-violet-500" />
                   Discovered X.509 Certificates ({s.certificates})
                 </CardTitle>
                 <CardDescription>
-                  Certificates read directly from TLS, LDAPS, RDP, and DB endpoints ({s.tls_endpoints} TLS endpoints probed so far)
+                  Deduplicated certificates from TLS, LDAPS, RDP, DBs, and Certificate Transparency ({s.tls_endpoints} TLS endpoints)
                 </CardDescription>
               </div>
-              <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => onNavigate("network")}>
-                Network TLS
-              </Button>
+              <div className="flex items-center gap-2">
+                <Input
+                  value={certSearch}
+                  onChange={(e) => setCertSearch(e.target.value)}
+                  placeholder="Search subject, issuer, IP…"
+                  className="w-44 h-8 text-xs"
+                />
+                <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => onNavigate("network")}>
+                  Network TLS
+                </Button>
+              </div>
             </div>
           </CardHeader>
           <CardContent>
             {data.certificates.length === 0 ? (
-              <p className="text-sm text-zinc-500">Run a Network TLS collection to populate discovered certificates.</p>
+              <p className="text-sm text-zinc-500">Run a Network TLS or Certificate Transparency collection to populate discovered certificates.</p>
             ) : (
-              <div className="max-h-72 overflow-y-auto space-y-2 text-xs">
-                {data.certificates.slice(0, 60).map((cert, idx) => (
+              <div className="max-h-80 overflow-y-auto space-y-2 text-xs">
+                {data.certificates
+                  .filter((cert) => {
+                    const q = certSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      (cert.subject || "").toLowerCase().includes(q) ||
+                      (cert.issuer || "").toLowerCase().includes(q) ||
+                      (cert.location || "").toLowerCase().includes(q) ||
+                      (cert.target || "").toLowerCase().includes(q)
+                    );
+                  })
+                  .slice(0, 250)
+                  .map((cert, idx) => (
                   <div key={idx} className="rounded border border-zinc-200 dark:border-zinc-800 p-2.5 space-y-0.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium text-zinc-900 dark:text-white truncate">

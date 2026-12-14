@@ -479,6 +479,58 @@ def test_discovered_inventory_surfaces_test_connection_sample_errors_and_breakdo
     assert codes["silent_no_answer"] == 1
 
 
+def test_discovered_inventory_deduplicates_hosts_certs_and_endpoints_without_missing_any(api, world):
+    nid = _make_node(api, world)
+    # Seed the same server via hostname-only (AD), IP+hostname (sweep 1), IP-only (sweep 2), and repeated TLS/cert runs
+    _seed_job_assets(world[0], 1, nid, "collect", [
+        {"asset_type": "discovered_host", "target": "win01.cholamandalam.com", "location": "ad:win01",
+         "facts": {"source": "active_directory", "hostname": "win01.cholamandalam.com", "os_family": "windows", "os_name": "Windows Server 2019"}},
+        {"asset_type": "certificate", "target": "10.9.43.12", "location": "10.9.43.12:443#0", "name": "CN=win01",
+         "facts": {"fingerprint_sha256": "AA:BB:CC", "subject": "CN=win01.cholamandalam.com", "key_alg": "RSA", "key_size": 2048}},
+        {"asset_type": "tls_endpoint", "target": "10.9.43.12", "location": "10.9.43.12:443", "protocol": "tls",
+         "facts": {"port": 443, "negotiated_version": "TLSv1.2"}},
+        # Public CT certificate (no internal IP) must appear in certificates without creating a bogus IP host
+        {"asset_type": "certificate", "target": "portal.cholamandalam.com", "location": "ct:portal.cholamandalam.com#1",
+         "name": "CN=portal.cholamandalam.com",
+         "facts": {"fingerprint_sha256": "dd:ee:ff", "subject": "CN=portal.cholamandalam.com", "key_alg": "ECDSA", "key_size": 256}},
+    ])
+    _seed_job_assets(world[0], 1, nid, "discovery", [
+        {"asset_type": "open_port", "target": "10.9.43.12", "location": "10.9.43.12:3389", "protocol": "rdp",
+         "facts": {"port": 3389, "protocol": "rdp", "hostname": "win01.cholamandalam.com"}},
+        {"asset_type": "open_port", "target": "10.9.43.12", "location": "10.9.43.12:1433", "protocol": "tds",
+         "facts": {"port": 1433, "protocol": "tds"}},
+        # Second sweep repeats same cert fingerprint (lowercase) and same TLS endpoint
+        {"asset_type": "certificate", "target": "10.9.43.12", "location": "10.9.43.12:443#leaf",
+         "facts": {"fingerprint_sha256": "aa:bb:cc", "subject": "CN=win01.cholamandalam.com"}},
+        {"asset_type": "tls_endpoint", "target": "10.9.43.12", "location": "10.9.43.12:443/tls", "protocol": "tls",
+         "facts": {"port": 443, "negotiated_version": "TLSv1.3"}},
+    ])
+
+    r = api("GET", "/1/cbom/sources/inventory/discovered")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    # Hostname-only AD row + IP rows MUST merge into EXACTLY ONE host with ALL ports, DB, OS, certs, TLS versions
+    assert d["summary"]["total_hosts"] == 1
+    h = d["hosts"][0]
+    assert h["ip"] == "10.9.43.12"
+    assert h["hostname"] == "win01.cholamandalam.com"
+    assert h["os_family"] == "windows"
+    assert h["os_name"] == "Windows Server 2019"
+    assert set(h["ports"]) >= {443, 1433, 3389}
+    assert "SQL Server" in h["databases"]
+    assert set(h["tls_versions"]) == {"TLSv1.2", "TLSv1.3"}
+    # Deduplicated endpoints & certificates: 1 TLS endpoint, 2 unique certs (1 internal + 1 CT public)
+    assert d["summary"]["tls_endpoints"] == 1
+    assert d["summary"]["certificates"] == 2
+    assert len(d["certificates"]) == 2
+
+
+def test_chola_prod_kit_enables_ct_discovery():
+    kit_text = (Path(__file__).resolve().parents[2] / "deploy" / "chola-prod" / "kit.py").read_text()
+    assert '"CBOM_CT_DISCOVERY"' in kit_text
+
+
+
 
 
 

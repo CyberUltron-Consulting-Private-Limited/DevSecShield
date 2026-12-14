@@ -40,6 +40,10 @@ _INVENTORY_ASSET_TYPES = (
     "ssh_endpoint",
     "tls_endpoint",
     "certificate",
+    "k8s_certificate",
+    "iam_certificate",
+    "cloud_ca",
+    "k8s_tls_secret",
     "database_tls",
     "database_config",
     "ike_endpoint",
@@ -327,6 +331,13 @@ def _classify_host_readiness(
     return "not_scannable", blockers, primary_src
 
 
+def _endpoint_key(ip: str | None, port: int | None, fallback: str | None) -> str:
+    """Canonical deduplication key for TLS/SSH/IKE/K8s endpoints across repeated sweeps and runs."""
+    if ip and port:
+        return f"{ip}:{port}"
+    return (fallback or ip or "").strip().lower()
+
+
 def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]:
     now = utcnow()
     rows = session.exec(
@@ -335,8 +346,8 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
             CbomCollectedAsset.team_id == team_id,
             CbomCollectedAsset.asset_type.in_(_INVENTORY_ASSET_TYPES),  # type: ignore[attr-defined]
         )
-        .order_by(CbomCollectedAsset.id.desc())  # type: ignore[union-attr]
-        .limit(50_000)
+        .order_by(CbomCollectedAsset.id.asc())  # type: ignore[union-attr]
+        .limit(250_000)
     ).all()
 
     cov_rows = session.exec(
@@ -442,6 +453,7 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
         })
 
     hosts: dict[str, dict[str, Any]] = {}
+    hostname_to_key: dict[str, str] = {}
     certs_seen: dict[str, dict[str, Any]] = {}
     tls_seen: set[str] = set()
     ssh_seen: set[str] = set()
@@ -451,17 +463,62 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
     signing_keys_seen: set[str] = set()
     cloud_items: list[dict[str, Any]] = []
 
+    def _merge_records(dst: dict[str, Any], src: dict[str, Any]) -> None:
+        if src["hostname"] and not dst["hostname"]:
+            dst["hostname"] = src["hostname"]
+        if src["os_family"] != "network" and dst["os_family"] == "network":
+            dst["os_family"] = src["os_family"]
+        if src["os_name"] and not dst["os_name"]:
+            dst["os_name"] = src["os_name"]
+        dst["ports"] |= src["ports"]
+        dst["services"] |= src["services"]
+        dst["databases"] |= src["databases"]
+        dst["tls_versions"] |= src["tls_versions"]
+        dst["certificates"] |= src["certificates"]
+        dst["sources"] |= src["sources"]
+        dst["ssh"] = dst["ssh"] or src["ssh"]
+        dst["winrm_https"] = dst["winrm_https"] or src["winrm_https"]
+        dst["rdp"] = dst["rdp"] or src["rdp"]
+        dst["ike"] = dst["ike"] or src["ike"]
+        dst["network_cbom_collected"] = dst["network_cbom_collected"] or src["network_cbom_collected"]
+        if src["last_seen_at"] and (not dst["last_seen_at"] or src["last_seen_at"] > dst["last_seen_at"]):
+            dst["last_seen_at"] = src["last_seen_at"]
+
     def ensure_host(ip: str | None, hostname: str | None, source_tag: str, seen_at: Any) -> dict[str, Any] | None:
-        key = (ip or (hostname or "").lower()).strip()
-        if not key:
+        host_norm = (hostname or "").strip().rstrip(".").lower() or None
+        ip_norm = (ip or "").strip() or None
+        if not ip_norm and not host_norm:
             return None
-        rec = hosts.get(key)
+
+        # Deduplicate across IP-keyed and hostname-only records so the same server never appears twice
+        rec: dict[str, Any] | None = None
+        if ip_norm and ip_norm in hosts:
+            rec = hosts[ip_norm]
+            if host_norm and host_norm in hostname_to_key:
+                old_key = hostname_to_key[host_norm]
+                if old_key != ip_norm and old_key in hosts:
+                    old_rec = hosts.pop(old_key)
+                    _merge_records(rec, old_rec)
+                    hostname_to_key[host_norm] = ip_norm
+        elif host_norm and host_norm in hostname_to_key:
+            existing_key = hostname_to_key[host_norm]
+            rec = hosts.get(existing_key)
+            if rec is not None and ip_norm and not rec["ip"]:
+                # Upgrade hostname-only row to canonical IP key
+                hosts.pop(existing_key, None)
+                rec["key"] = ip_norm
+                rec["ip"] = ip_norm
+                rec["subnet"] = _subnet_24(ip_norm)
+                hosts[ip_norm] = rec
+                hostname_to_key[host_norm] = ip_norm
+
         if rec is None:
+            key = ip_norm or host_norm or ""
             rec = {
                 "key": key,
-                "ip": ip,
-                "hostname": hostname,
-                "subnet": _subnet_24(ip),
+                "ip": ip_norm,
+                "hostname": hostname.strip().rstrip(".") if hostname else None,
+                "subnet": _subnet_24(ip_norm),
                 "os_family": "network",
                 "os_name": None,
                 "ports": set(),
@@ -479,10 +536,12 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
             }
             hosts[key] = rec
         if hostname and not rec["hostname"]:
-            rec["hostname"] = hostname
-        if ip and not rec["ip"]:
-            rec["ip"] = ip
-            rec["subnet"] = _subnet_24(ip)
+            rec["hostname"] = hostname.strip().rstrip(".")
+        if host_norm:
+            hostname_to_key[host_norm] = rec["key"]
+        seen_iso = iso_z(seen_at)
+        if seen_iso and (not rec["last_seen_at"] or seen_iso > rec["last_seen_at"]):
+            rec["last_seen_at"] = seen_iso
         rec["sources"].add(source_tag)
         return rec
 
@@ -518,7 +577,7 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
                 rec["services"].add("tls")
             if port == 6443:
                 rec["services"].add("kubernetes")
-                k8s_seen.add(row.location)
+                k8s_seen.add(_endpoint_key(ip, 6443, row.location))
             if port in (500, 4500) or proto == "ike":
                 rec["ike"] = True
                 rec["services"].add("ike")
@@ -535,7 +594,7 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
                     rec["os_name"] = str(facts["os_name"])
 
         elif atype == "ssh_endpoint":
-            ssh_seen.add(row.location or row.target or str(row.id))
+            ssh_seen.add(_endpoint_key(ip, port or 22, row.location or row.target or str(row.id)))
             rec = ensure_host(ip, hostname, "Network TLS/SSH", row.created_at)
             if rec is not None:
                 rec["ssh"] = True
@@ -545,7 +604,7 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
                     rec["ports"].add(port)
 
         elif atype in ("tls_endpoint", "load_balancer_tls", "database_tls"):
-            tls_seen.add(row.location or str(row.id))
+            tls_seen.add(_endpoint_key(ip, port, row.location or str(row.id)))
             rec = ensure_host(ip, hostname, "Network TLS/SSH", row.created_at)
             if rec is not None:
                 rec["services"].add("tls")
@@ -564,35 +623,41 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
                 if ver:
                     rec["tls_versions"].add(str(ver))
 
-        elif atype == "certificate":
-            fp = str(facts.get("fingerprint_sha256") or row.location or row.id)
+        elif atype in ("certificate", "k8s_certificate", "iam_certificate", "cloud_ca", "k8s_tls_secret"):
+            raw_fp = str(facts.get("fingerprint_sha256") or "").strip().lower()
+            subj = str(facts.get("subject") or row.name or "").strip()
+            iss = str(facts.get("issuer") or "").strip()
+            na = str(facts.get("not_after") or "").strip()
+            fp = raw_fp or f"{subj.lower()}|{iss.lower()}|{na}|{(row.location or '').strip().lower()}" or str(row.id)
             if fp not in certs_seen:
                 certs_seen[fp] = {
                     "target": ip or row.target,
                     "location": row.location,
-                    "subject": str(facts.get("subject") or row.name or ""),
-                    "issuer": str(facts.get("issuer") or ""),
+                    "subject": subj,
+                    "issuer": iss,
                     "algorithm": row.algorithm or facts.get("key_alg"),
                     "key_size": row.key_size or facts.get("key_size"),
-                    "not_after": str(facts.get("not_after") or "") or None,
+                    "not_after": na or None,
                     "self_signed": bool(facts.get("self_signed")),
                 }
-            rec = ensure_host(ip, hostname, "X.509 Certificate", row.created_at)
-            if rec is not None:
-                rec["certificates"].add(fp)
-                rec["network_cbom_collected"] = True
-                if port:
-                    rec["ports"].add(port)
-                    if port in (389, 636, 3268, 3269):
-                        rec["services"].add("ldap")
-                    elif port == 3389:
-                        rec["rdp"] = True
-                        rec["services"].add("rdp")
-                    else:
-                        rec["services"].add("tls")
+            # CT log certificates carry public hostnames (not internal IPs); keep them in certificates without inflating IP host table
+            if ip:
+                rec = ensure_host(ip, hostname, "X.509 Certificate", row.created_at)
+                if rec is not None:
+                    rec["certificates"].add(fp)
+                    rec["network_cbom_collected"] = True
+                    if port:
+                        rec["ports"].add(port)
+                        if port in (389, 636, 3268, 3269):
+                            rec["services"].add("ldap")
+                        elif port == 3389:
+                            rec["rdp"] = True
+                            rec["services"].add("rdp")
+                        else:
+                            rec["services"].add("tls")
 
         elif atype == "ike_endpoint":
-            ike_seen.add(row.location or row.target or str(row.id))
+            ike_seen.add(_endpoint_key(ip, port or 500, row.location or row.target or str(row.id)))
             rec = ensure_host(ip, hostname, "IKE/VPN", row.created_at)
             if rec is not None:
                 rec["ike"] = True
@@ -901,8 +966,8 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
         },
         "hosts": host_list,
         "unreachable_hosts": unreachable_hosts,
-        "certificates": list(certs_seen.values())[:200],
-        "identity_and_cloud": [*idps_seen.values(), *cloud_items[:50]],
+        "certificates": list(certs_seen.values())[:2_000],
+        "identity_and_cloud": [*idps_seen.values(), *cloud_items[:200]],
     }
 
 
@@ -960,80 +1025,80 @@ def sync_discovered_draft_sources(
     if primary_node is None:
         return {"created": created, "updated": updated, "active_subnets": [], "inventory": inv}
 
-    # 1. Linux discovered draft (uses node_key, stays disabled until SSH key authorized)
+    # 1. Linux discovered drafts (chunked by 1,000 targets so >1,000 hosts are never dropped; deduplicated)
     linux_ips = sorted({h["ip"] for h in hosts if h["os_family"] in ("linux", "mixed") and h.get("ip")})
     if linux_ips:
-        linux_chunk = linux_ips[:1000]
-        existing_lin = next(
-            (s for s in by_kind.get("linux_servers", []) if "discovered" in s.name.lower()),
-            None,
-        )
-        if existing_lin is not None:
-            cfg = dict(existing_lin.config or {})
-            if cfg.get("targets") != linux_chunk:
-                cfg["targets"] = linux_chunk
-                existing_lin.config = cfg
-                existing_lin.last_updated = now
-                session.add(existing_lin)
-                updated.append({"id": existing_lin.id, "kind": "linux_servers", "name": existing_lin.name, "targets": len(linux_chunk)})
-        elif not by_kind.get("linux_servers"):
-            name = _unique_source_name(session, team_id, "Discovered Linux Servers")
-            src = CbomCollectionSource(
-                team_id=team_id, owner_user_id=user_id, updated_by_user_id=user_id,
-                kind="linux_servers", name=name, name_lower=name.lower(), node_id=primary_node.id,
-                enabled=False, secret_fields=[],
-                config={"targets": linux_chunk, "port": 22, "login_user": "zs-cbom", "credential_type": "node_key",
-                        "host_key_policy": "tofu", "tier": 1, "parallel": 8, "timeout_s": 300, "window": "network"},
-                last_test_status="never",
-                last_test_summary=f"{len(linux_chunk)} Linux SSH host(s) discovered — authorize scan node SSH key to scan",
-                created_at=now, last_updated=now,
-            )
-            session.add(src)
-            session.flush()
-            created.append({"id": src.id, "kind": "linux_servers", "name": src.name, "targets": len(linux_chunk)})
+        existing_lin = [s for s in by_kind.get("linux_servers", []) if "discovered" in s.name.lower()]
+        chunks = [linux_ips[i:i + 1000] for i in range(0, len(linux_ips), 1000)]
+        for idx, chunk in enumerate(chunks):
+            if idx < len(existing_lin):
+                src = existing_lin[idx]
+                cfg = dict(src.config or {})
+                if cfg.get("targets") != chunk:
+                    cfg["targets"] = chunk
+                    src.config = cfg
+                    src.last_updated = now
+                    session.add(src)
+                    updated.append({"id": src.id, "kind": "linux_servers", "name": src.name, "targets": len(chunk)})
+            elif idx > 0 or not by_kind.get("linux_servers"):
+                base_name = "Discovered Linux Servers" if idx == 0 else f"Discovered Linux Servers {idx + 1}"
+                name = _unique_source_name(session, team_id, base_name)
+                src = CbomCollectionSource(
+                    team_id=team_id, owner_user_id=user_id, updated_by_user_id=user_id,
+                    kind="linux_servers", name=name, name_lower=name.lower(), node_id=primary_node.id,
+                    enabled=False, secret_fields=[],
+                    config={"targets": chunk, "port": 22, "login_user": "zs-cbom", "credential_type": "node_key",
+                            "host_key_policy": "tofu", "tier": 1, "parallel": 8, "timeout_s": 300, "window": "network"},
+                    last_test_status="never",
+                    last_test_summary=f"{len(chunk)} Linux SSH host(s) discovered — authorize scan node SSH key to scan",
+                    created_at=now, last_updated=now,
+                )
+                session.add(src)
+                session.flush()
+                created.append({"id": src.id, "kind": "linux_servers", "name": src.name, "targets": len(chunk)})
 
-    # 2. Windows discovered draft (disabled, pending WinRM 5986 + credentials)
+    # 2. Windows discovered drafts (chunked by 1,000 targets; disabled, pending WinRM 5986 + credentials)
     win_targets = sorted({
         (h.get("hostname") or h["ip"])
         for h in hosts
         if h["os_family"] in ("windows", "mixed") and (h.get("hostname") or h.get("ip"))
     })
     if win_targets:
-        win_chunk = win_targets[:1000]
         winrm_cnt = sum(1 for h in hosts if h["os_family"] in ("windows", "mixed") and h.get("winrm_https"))
         rdp_cnt = sum(1 for h in hosts if h["os_family"] in ("windows", "mixed") and not h.get("winrm_https"))
-        win_summary = (
-            f"{len(win_chunk)} Windows host(s) discovered ({winrm_cnt} WinRM 5986 ready, {rdp_cnt} RDP-only) — "
-            "enable WinRM HTTPS 5986 & add read-only Windows credentials"
-        )
-        existing_win = next(
-            (s for s in by_kind.get("windows_servers", []) if "discovered" in s.name.lower()),
-            None,
-        )
-        if existing_win is not None:
-            cfg = dict(existing_win.config or {})
-            cfg["targets"] = win_chunk
-            existing_win.config = cfg
-            if not existing_win.enabled:
-                existing_win.last_test_status = "failed"
-                existing_win.last_test_summary = win_summary
-            existing_win.last_updated = now
-            session.add(existing_win)
-            updated.append({"id": existing_win.id, "kind": "windows_servers", "name": existing_win.name, "targets": len(win_chunk)})
-        elif not by_kind.get("windows_servers"):
-            name = _unique_source_name(session, team_id, "Discovered Windows Servers")
-            src = CbomCollectionSource(
-                team_id=team_id, owner_user_id=user_id, updated_by_user_id=user_id,
-                kind="windows_servers", name=name, name_lower=name.lower(), node_id=primary_node.id,
-                enabled=False, secret_fields=[],
-                config={"targets": win_chunk, "port": 5986, "login_user": "svc-zscbom", "credential_type": "password",
-                        "host_key_policy": "tofu", "tier": 1, "parallel": 8, "timeout_s": 300, "window": "network"},
-                last_test_status="failed", last_test_at=now, last_test_summary=win_summary,
-                created_at=now, last_updated=now,
+        existing_win = [s for s in by_kind.get("windows_servers", []) if "discovered" in s.name.lower()]
+        w_chunks = [win_targets[i:i + 1000] for i in range(0, len(win_targets), 1000)]
+        for idx, win_chunk in enumerate(w_chunks):
+            win_summary = (
+                f"{len(win_chunk)} Windows host(s) discovered ({winrm_cnt} WinRM 5986 ready, {rdp_cnt} RDP-only) — "
+                "enable WinRM HTTPS 5986 & add read-only Windows credentials"
             )
-            session.add(src)
-            session.flush()
-            created.append({"id": src.id, "kind": "windows_servers", "name": src.name, "targets": len(win_chunk)})
+            if idx < len(existing_win):
+                src = existing_win[idx]
+                cfg = dict(src.config or {})
+                cfg["targets"] = win_chunk
+                src.config = cfg
+                if not src.enabled:
+                    src.last_test_status = "failed"
+                    src.last_test_summary = win_summary
+                src.last_updated = now
+                session.add(src)
+                updated.append({"id": src.id, "kind": "windows_servers", "name": src.name, "targets": len(win_chunk)})
+            elif idx > 0 or not by_kind.get("windows_servers"):
+                base_name = "Discovered Windows Servers" if idx == 0 else f"Discovered Windows Servers {idx + 1}"
+                name = _unique_source_name(session, team_id, base_name)
+                src = CbomCollectionSource(
+                    team_id=team_id, owner_user_id=user_id, updated_by_user_id=user_id,
+                    kind="windows_servers", name=name, name_lower=name.lower(), node_id=primary_node.id,
+                    enabled=False, secret_fields=[],
+                    config={"targets": win_chunk, "port": 5986, "login_user": "svc-zscbom", "credential_type": "password",
+                            "host_key_policy": "tofu", "tier": 1, "parallel": 8, "timeout_s": 300, "window": "network"},
+                    last_test_status="failed", last_test_at=now, last_test_summary=win_summary,
+                    created_at=now, last_updated=now,
+                )
+                session.add(src)
+                session.flush()
+                created.append({"id": src.id, "kind": "windows_servers", "name": src.name, "targets": len(win_chunk)})
 
     # 3. Active Directory / LDAPS discovered draft
     ad_targets = sorted({
@@ -1075,14 +1140,14 @@ def sync_discovered_draft_sources(
             session.flush()
             created.append({"id": src.id, "kind": "active_directory", "name": src.name, "targets": len(ad_targets[:100])})
 
-    # 4. Discovered Databases (disabled draft per host+engine, capped at 100)
+    # 4. Discovered Databases (disabled draft per host+engine, deduplicated, up to 1,000)
     existing_db_keys = {
         (str((s.config or {}).get("host") or "").lower(), str((s.config or {}).get("engine") or "").lower())
         for s in by_kind.get("database", [])
     }
     db_created = 0
     for h in hosts:
-        if db_created >= 100:
+        if db_created >= 1_000:
             break
         host_addr = h.get("ip") or h.get("hostname")
         if not host_addr:
@@ -1114,14 +1179,14 @@ def sync_discovered_draft_sources(
             created.append({"id": src.id, "kind": "database", "name": src.name, "host": host_addr, "engine": eng})
             db_created += 1
 
-    # 5. Discovered Kubernetes API endpoints (disabled draft per host, capped at 50)
+    # 5. Discovered Kubernetes API endpoints (disabled draft per host, deduplicated, up to 200)
     existing_k8s_urls = {
         str((s.config or {}).get("api_url") or "").lower().rstrip("/")
         for s in by_kind.get("kubernetes", [])
     }
     k8s_created = 0
     for h in hosts:
-        if k8s_created >= 50:
+        if k8s_created >= 200:
             break
         if "kubernetes" not in (h.get("services") or []) and 6443 not in (h.get("ports") or []):
             continue

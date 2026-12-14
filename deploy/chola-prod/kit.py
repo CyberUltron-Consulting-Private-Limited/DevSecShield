@@ -366,6 +366,7 @@ def render_env(app, app_user, collector, cfg, tag, principal=None):
         ("CBOM_FLEET_MATERIALIZE", str(app.get("CBOM_FLEET_MATERIALIZE") or "1")),
         ("CBOM_FLEET_TRANSPORTS", str(app.get("CBOM_FLEET_TRANSPORTS") or "1")),
         ("CBOM_SSH_CA", str(app.get("CBOM_SSH_CA") or "1")),
+        ("CBOM_CT_DISCOVERY", str(app.get("CBOM_CT_DISCOVERY") or "1")),
     ]
     c_id = json_field(collector, ACCESS_KEY_NAMES)
     c_secret = json_field(collector, SECRET_KEY_NAMES)
