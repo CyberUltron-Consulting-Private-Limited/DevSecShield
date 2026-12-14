@@ -214,6 +214,47 @@ def _filter_storage_for_seed(storage: dict[str, str]) -> dict[str, str]:
     }
 
 
+# Keys a verify browser may rotate (csrf/jwt/session). Substring "user" is intentionally
+# absent: it also matches one-shot Flutter flags (user_seen_intro, userDeviceId) whose
+# overwrite hides the logged-in surface on the next Session Import.
+_ROTATING_AUTH_STORAGE_TOKENS: tuple[str, ...] = (
+    "token",
+    "csrf",
+    "xsrf",
+    "jwt",
+    "bearer",
+    "refresh",
+    "access",
+    "sess",
+    "sid",
+    "auth",
+    "logged",
+    "login",
+)
+
+
+def _is_rotating_auth_storage_key(key: str) -> bool:
+    """True when a verify browser is allowed to overwrite this storage key."""
+    if _is_ephemeral_tab_lock_key(key):
+        return False
+    lowered = (key or "").lower()
+    return any(tok in lowered for tok in _ROTATING_AUTH_STORAGE_TOKENS)
+
+
+def _merge_refreshed_storage(dest: dict[str, str], refreshed: dict[str, str]) -> None:
+    """Copy only rotated credential keys from the verify browser.
+
+    One-shot UI flags (intro seen, consent, device id) stay at their login-time
+    values, including when the verify browser creates them. Otherwise Session
+    Import replays a dismissed Flutter greeting and the logged-in indicator is gone.
+    """
+    for key, value in _filter_storage_for_seed(refreshed).items():
+        if value == "":
+            continue
+        if _is_rotating_auth_storage_key(key):
+            dest[key] = value
+
+
 def _has_seed_storage(session: CapturedSession) -> bool:
     return bool(
         _filter_storage_for_seed(session.local_storage)
@@ -1891,21 +1932,40 @@ def _route_key(url: str) -> str:
     return path
 
 
+def _has_hash_route(parsed: urllib.parse.ParseResult) -> bool:
+    """Return True when the URL carries an active SPA hash route (e.g. '#/dashboard', '#!/home')."""
+    raw_frag = (parsed.fragment or "").strip()
+    return raw_frag.startswith("/") or raw_frag.startswith("!/")
+
+
 def _is_login_redirect(check_url: str, final_url: str, login_url: str | None) -> bool:
     check_key = _route_key(check_url)
     final_key = _route_key(final_url)
     if final_key == check_key:
         return False
-    final_path = (urllib.parse.urlparse(final_url).path or "").rstrip("/").lower()
-    final_frag = "/" + (urllib.parse.urlparse(final_url).fragment or "").lstrip("/").rstrip("/").lower()
+    p_final = urllib.parse.urlparse(final_url or "")
+    final_path = (p_final.path or "").rstrip("/").lower()
+    raw_frag = (p_final.fragment or "").strip()
+    has_hash_route = _has_hash_route(p_final)
+    final_frag = "/" + raw_frag.lstrip("!/").rstrip("/").lower()
     if login_url:
         login_key = _route_key(login_url)
         login_path = (urllib.parse.urlparse(login_url).path or "").rstrip("/").lower()
         if login_key and final_key == login_key:
             return True
-        if login_path and login_path != "" and final_path == login_path and not urllib.parse.urlparse(login_url).fragment:
+        if (
+            login_path
+            and login_path != ""
+            and final_path == login_path
+            and not urllib.parse.urlparse(login_url).fragment
+            and not has_hash_route
+        ):
             return True
-    for candidate in (final_path, final_frag):
+    # In hash-routed SPAs (Flutter/Angular/Vue), the hash fragment IS the active route while
+    # the shell HTML path stays unchanged after login (e.g. /login#/dashboard). Only inspect
+    # the shell path when no active hash route is present.
+    candidates = (final_frag,) if has_hash_route else (final_path, final_frag)
+    for candidate in candidates:
         if any(tok in candidate for tok in ("/login", "/signin", "/sign-in", "/otp")):
             return True
     return False
@@ -1930,6 +1990,35 @@ _COLLECT_ARIA_TEXT_JS = """() => {
     };
     walk(document);
     return out.join('\\n');
+}"""
+
+# Nuclei headless extractors read the script return value, not Playwright's aria tree.
+# Flutter CanvasKit keeps dashboard labels in shadow roots / split semantics nodes, so
+# outerHTML alone omits text that verify_session already matched (Loan Application Status).
+_PAGE_EXTRACT_JS = """() => {
+    const html = document.documentElement ? document.documentElement.outerHTML : '';
+    const extra = [];
+    const walk = (root) => {
+        if (!root || !root.querySelectorAll) return;
+        let nodes;
+        try { nodes = root.querySelectorAll('[aria-label], flt-semantics, [role]'); }
+        catch (e) { nodes = []; }
+        for (const el of nodes) {
+            const label = el.getAttribute && el.getAttribute('aria-label');
+            if (label) extra.push(label);
+            const txt = (el.textContent || '').trim();
+            if (txt && txt.length <= 500) extra.push(txt);
+            if (el.shadowRoot) walk(el.shadowRoot);
+        }
+        let hosts;
+        try { hosts = root.querySelectorAll('*'); }
+        catch (e) { hosts = []; }
+        for (const el of hosts) {
+            if (el.shadowRoot) walk(el.shadowRoot);
+        }
+    };
+    try { walk(document); } catch (e) {}
+    return html + '\\n<!-- dast-a11y-text -->\\n' + extra.join('\\n');
 }"""
 
 
@@ -2006,6 +2095,39 @@ def page_has_logged_in_indicator(page: Any, indicator: str) -> bool:
         pass
 
     return False
+
+
+def _visible_text_hint(page: Any, session: CapturedSession) -> str:
+    """Short scrubbed aria/text sample for DAST_AUTH_TEXT_DEBUG verify misses. Empty in production."""
+    try:
+        blob = page.evaluate(_COLLECT_ARIA_TEXT_JS) or ""
+    except Exception:
+        return ""
+    if not isinstance(blob, str) or not blob.strip():
+        return ""
+    lines: list[str] = []
+    seen: set[str] = set()
+    for raw in blob.splitlines():
+        text = " ".join(raw.split())
+        if not text or len(text) > 90:
+            continue
+        if sum(ch.isdigit() for ch in text) >= 6:
+            continue
+        lowered = text.lower()
+        if lowered in seen:
+            continue
+        seen.add(lowered)
+        lines.append(text)
+        if len(lines) >= 12:
+            break
+    if not lines:
+        return ""
+    hint = " Visible text: " + " | ".join(lines)
+    try:
+        hint = session.scrub_auth_error(hint)
+    except Exception:
+        pass
+    return hint[:500]
 
 
 def _pin_auth_login_cdn(egress: ScanEgress) -> None:
@@ -2111,8 +2233,11 @@ def _origin_init_storage_js(session: CapturedSession) -> str:
         "  try {\n"
         f"    const allowed = {json.dumps(origins)};\n"
         "    if (!allowed.includes(window.location.origin)) return;\n"
-        "    const route = ((window.location.pathname || '') + '#' + (window.location.hash || '')).toLowerCase();\n"
-        "    if (/(?:^|[#/])(login|signin|sign-in|otp)(?:$|[/?#&])/.test(route)) return;\n"
+        "    const hash = (window.location.hash || '');\n"
+        "    const path = (window.location.pathname || '').toLowerCase();\n"
+        "    const hashRoute = hash.startsWith('#/') || hash.startsWith('#!/');\n"
+        "    const route = hashRoute ? hash.replace(/^#!?/, '').toLowerCase() : path;\n"
+        "    if (/(?:^|\\/)(login|signin|sign-in|otp)(?:$|[/?#&])/.test(route)) return;\n"
         "    if (window.sessionStorage.length > 0) return;\n"
         f"    {body}\n"
         "  } catch (e) {}\n"
@@ -2180,6 +2305,7 @@ def _verify_session_browser(
     timeout_ms = max(10_000, int(timeout_seconds) * 1000)
     safe_check_url = _sanitize_url_for_log(check_url)
     found_indicator = False
+    miss_hint = ""
     verify_allowed_keys = _allowed_origin_keys(check_url, session.origin)
     refreshed_auth_headers: dict[str, str] = {}
     refreshed_cookies: list[dict[str, Any]] = []
@@ -2262,22 +2388,23 @@ def _verify_session_browser(
                         if (now - last_a11y_attempt) >= 2.5:
                             last_a11y_attempt = now
                             try:
-                                has_flt_sem = False
-                                has_placeholder = False
-                                try:
-                                    has_flt_sem = page.locator("flt-semantics").count() > 0
-                                    has_placeholder = page.locator("flt-semantics-placeholder").count() > 0
-                                except Exception:
-                                    pass
-                                if not has_flt_sem or has_placeholder:
-                                    rem_ms = max(400, min(2_000, int((poll_deadline - time.monotonic()) * 1000)))
-                                    enable_assistive_login_surface(page, timeout_ms=rem_ms)
+                                # Keep unlocking semantics until the indicator appears. A partial
+                                # flt-semantics tree (shell only) used to stop the retry, so the
+                                # dashboard greeting never materialized on Session Import.
+                                rem_ms = max(400, min(2_000, int((poll_deadline - time.monotonic()) * 1000)))
+                                enable_assistive_login_surface(page, timeout_ms=rem_ms)
                             except Exception:
                                 pass
                         try:
                             page.wait_for_timeout(400)
                         except Exception:
                             break
+                if (
+                    indicator
+                    and not found_indicator
+                    and os.environ.get("DAST_AUTH_TEXT_DEBUG", "").strip().lower() in {"1", "true", "yes"}
+                ):
+                    miss_hint = _visible_text_hint(page, session)
 
                 # Capture post-hydration cookies & storage before closing browser;
                 # merge onto session ONLY after verification checks succeed below.
@@ -2321,21 +2448,17 @@ def _verify_session_browser(
         )
     if indicator and not found_indicator:
         raise DastAuthError(
-            f"Session verification failed: expected logged-in text {indicator!r} was not found on {safe_check_url}."
+            f"Session verification failed: expected logged-in text {indicator!r} was not found on {safe_check_url}.{miss_hint}"
         )
 
-    # Verification succeeded: merge refreshed cookies, storage (excluding tab locks), and rotated
-    # same-origin Authorization headers so downstream crawl & Nuclei get the freshest tokens.
+    # Verification succeeded: merge refreshed cookies, rotated auth storage (not one-shot UI
+    # flags), and rotated same-origin Authorization headers.
     if refreshed_cookies:
         session.cookie_header = _merge_cookies(session.cookie_header, refreshed_cookies)
     if refreshed_ls:
-        for k, v in _filter_storage_for_seed(refreshed_ls).items():
-            if v != "":
-                session.local_storage[k] = v
+        _merge_refreshed_storage(session.local_storage, refreshed_ls)
     if refreshed_ss:
-        for k, v in _filter_storage_for_seed(refreshed_ss).items():
-            if v != "":
-                session.session_storage[k] = v
+        _merge_refreshed_storage(session.session_storage, refreshed_ss)
     if refreshed_auth_headers:
         for k, v in refreshed_auth_headers.items():
             if v and v.strip():
@@ -2367,12 +2490,46 @@ def verify_session(
 
     # Browser storage sessions must be verified in Chromium so JS can read localStorage/sessionStorage.
     if (session.local_storage or session.session_storage) and egress_proxy:
-        _verify_session_browser(
-            session, check_url, auth.login_url, indicator, egress_proxy=egress_proxy, timeout_seconds=timeout_seconds
-        )
-        session.verified = True
-        session.verify_url = check_url
-        return
+        try:
+            _verify_session_browser(
+                session, check_url, auth.login_url, indicator, egress_proxy=egress_proxy, timeout_seconds=timeout_seconds
+            )
+            session.verified = True
+            session.verify_url = check_url
+            return
+        except DastAuthError as first_err:
+            # If the user entered the bare root URL (e.g. https://app.example.com/) as
+            # session_check_url on a Flutter/SPA app whose root splash redirects to /#/login
+            # even when authenticated, fall back once to the captured non-login post_login_url.
+            # Verification remains strictly fail-closed (redirect + logged_in_indicator required).
+            p_chk = urllib.parse.urlparse(check_url)
+            chk_is_bare_root = (
+                (p_chk.path or "").rstrip("/") == ""
+                and not (p_chk.query or "").strip()
+                and not (p_chk.fragment or "").strip()
+            )
+            post_login = (session.post_login_url or "").strip()
+            allowed_keys = _allowed_origin_keys(target_url, session.origin)
+            if (
+                chk_is_bare_root
+                and "redirected to login" in str(first_err).lower()
+                and post_login
+                and post_login != check_url
+                and _normalized_origin_tuple(post_login) in allowed_keys
+                and not _is_login_redirect(target_url, post_login, auth.login_url)
+            ):
+                _verify_session_browser(
+                    session,
+                    post_login,
+                    auth.login_url,
+                    indicator,
+                    egress_proxy=egress_proxy,
+                    timeout_seconds=timeout_seconds,
+                )
+                session.verified = True
+                session.verify_url = post_login
+                return
+            raise
 
     headers = {"User-Agent": _USER_AGENT, "Accept": "text/html,application/json,*/*", **session.http_headers()}
     req = urllib.request.Request(check_url, headers=headers, method="GET")
@@ -2505,10 +2662,13 @@ _JSON_API_PATH_RE = re.compile(
 def _route_looks_like_login(url: str) -> bool:
     parsed = urllib.parse.urlparse(url or "")
     path = (parsed.path or "").rstrip("/").lower()
-    frag = "/" + (parsed.fragment or "").lstrip("/").rstrip("/").lower()
+    raw_frag = (parsed.fragment or "").strip()
+    has_hash_route = _has_hash_route(parsed)
+    frag = "/" + raw_frag.lstrip("!/").rstrip("/").lower()
+    candidates = (frag,) if has_hash_route else (path, frag)
     return any(
         any(tok in cand for tok in ("/login", "/signin", "/sign-in", "/otp"))
-        for cand in (path, frag)
+        for cand in candidates
     )
 
 
@@ -2683,21 +2843,60 @@ def _header_placeholder(name: str) -> str:
 
 
 _FLUTTER_A11Y_ACTIVATE_JS = (
-    "() => {\n"
+    "async () => {\n"
     "  try {\n"
     "    const sel = 'flt-semantics-placeholder[role=\"button\"], flt-semantics-placeholder';\n"
-    "    let ph = document.querySelector(sel);\n"
-    "    if (!ph) {\n"
-    "      const gp = document.querySelector('flt-glass-pane');\n"
-    "      if (gp && gp.shadowRoot) ph = gp.shadowRoot.querySelector(sel);\n"
+    "    const findPh = () => {\n"
+    "      let ph = document.querySelector(sel);\n"
+    "      if (!ph) {\n"
+    "        const gp = document.querySelector('flt-glass-pane');\n"
+    "        if (gp && gp.shadowRoot) ph = gp.shadowRoot.querySelector(sel);\n"
+    "      }\n"
+    "      return ph;\n"
+    "    };\n"
+    "    const isFlutter = () => Boolean(\n"
+    "      findPh() || document.querySelector('flt-glass-pane, flt-semantics, script[src*=\"main.dart.js\"], script[src*=\"flutter\"]')\n"
+    "    );\n"
+    "    if (!isFlutter()) return;\n"
+    "    const deadline = Date.now() + 6000;\n"
+    "    while (Date.now() < deadline) {\n"
+    "      const ph = findPh();\n"
+    "      if (ph && typeof ph.click === 'function') {\n"
+    "        ph.click();\n"
+    "        await new Promise(r => setTimeout(r, 800));\n"
+    "        return;\n"
+    "      }\n"
+    "      if (document.querySelector('flt-semantics') && !findPh()) return;\n"
+    "      await new Promise(r => setTimeout(r, 250));\n"
     "    }\n"
-    "    if (ph && typeof ph.click === 'function') ph.click();\n"
     "  } catch (e) {}\n"
     "}"
 )
 
 
-def _session_steps(session: CapturedSession, *, placeholder: bool) -> list[dict[str, Any]]:
+def _storage_seed_url(origin: str, target_url: str | None = None) -> str:
+    """Same-origin non-app URL used to seed localStorage/sessionStorage in Nuclei before target_url.
+
+    Navigating to a lightweight path (``/robots.txt``, or ``/favicon.ico`` if target_url itself
+    is ``/robots.txt``) establishes the target origin for ``window.localStorage``/``sessionStorage``
+    writes AND guarantees that the subsequent ``navigate`` to ``target_url`` is a true path-changing
+    frame-0 document load (even for ``origin/`` or hash-routed SPAs like ``origin/#/dashboard`` or
+    ``origin/login#/dashboard``). Using ``about:blank`` fails in Nuclei v3.4.x headless mode with
+    ``-32000 Cannot navigate to invalid URL /about:blank``.
+    """
+    base = (origin or "").rstrip("/")
+    target_path = (urllib.parse.urlparse(target_url or "").path or "").rstrip("/").lower()
+    if target_path == "/robots.txt":
+        return f"{base}/favicon.ico"
+    return f"{base}/robots.txt"
+
+
+def _session_steps(
+    session: CapturedSession,
+    *,
+    placeholder: bool,
+    target_url: str | None = None,
+) -> list[dict[str, Any]]:
     steps: list[dict[str, Any]] = []
     if session.cookie_header:
         steps.append(
@@ -2722,7 +2921,7 @@ def _session_steps(session: CapturedSession, *, placeholder: bool) -> list[dict[
             }
         )
     if _has_seed_storage(session):
-        steps.append({"action": "navigate", "args": {"url": session.origin}})
+        steps.append({"action": "navigate", "args": {"url": _storage_seed_url(session.origin, target_url)}})
         steps.append({"action": "waitload"})
         code = (
             f"() => {{ /* {STORAGE_SCRIPT_PLACEHOLDER} */ }}"
@@ -2730,9 +2929,6 @@ def _session_steps(session: CapturedSession, *, placeholder: bool) -> list[dict[
             else f"() => {{\n{session.storage_init_js()}\n}}"
         )
         steps.append({"action": "script", "args": {"code": code}})
-        # Navigate through about:blank so Chromium performs a true frame-0 document load
-        # onto target_url (avoiding same-document hashchange no-op when target_url is origin/#/...).
-        steps.append({"action": "navigate", "args": {"url": "about:blank"}})
     return steps
 
 
@@ -2744,7 +2940,7 @@ def build_session_nuclei_template(
     placeholder: bool = False,
 ) -> str:
     """Build a valid Nuclei headless template that injects the captured session and navigates to target_url."""
-    steps = _session_steps(session, placeholder=placeholder)
+    steps = _session_steps(session, placeholder=placeholder, target_url=target_url)
     steps.append({"action": "navigate", "args": {"url": target_url}})
     steps.append({"action": "waitload"})
     headless_entry: dict[str, Any] = {"steps": steps}
@@ -2760,7 +2956,7 @@ def build_session_nuclei_template(
             {
                 "action": "script",
                 "name": "extract_html",
-                "args": {"code": "() => {\n  return document.documentElement.outerHTML;\n}"},
+                "args": {"code": _PAGE_EXTRACT_JS},
             }
         )
         headless_entry["extractors"] = [
@@ -2848,10 +3044,9 @@ def materialize_session_template(yaml_text: str, session: CapturedSession | None
             if k.lower() not in block_headers_lower:
                 missing.append({"action": "setheader", "args": {"part": "request", "key": k, "value": v}})
         if has_seed_storage and not block_has_storage:
-            missing.append({"action": "navigate", "args": {"url": session.origin}})
+            missing.append({"action": "navigate", "args": {"url": _storage_seed_url(session.origin)}})
             missing.append({"action": "waitload"})
             missing.append({"action": "script", "args": {"code": f"() => {{\n{session.storage_init_js()}\n}}"}})
-            missing.append({"action": "navigate", "args": {"url": "about:blank"}})
         if missing:
             block["steps"] = missing + block["steps"]
 
