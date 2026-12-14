@@ -524,6 +524,18 @@ def test_discovered_inventory_deduplicates_hosts_certs_and_endpoints_without_mis
     assert d["summary"]["certificates"] == 2
     assert len(d["certificates"]) == 2
 
+    # Two DIFFERENT IPs sharing the same PTR/LB hostname must stay TWO distinct hosts (never drop an IP!)
+    _seed_job_assets(world[0], 1, nid, "discovery", [
+        {"asset_type": "open_port", "target": "10.9.8.14", "location": "10.9.8.14:443", "protocol": "tls",
+         "facts": {"port": 443, "protocol": "tls", "hostname": "shared-vip.cholamandalam.com"}},
+        {"asset_type": "open_port", "target": "10.9.8.15", "location": "10.9.8.15:443", "protocol": "tls",
+         "facts": {"port": 443, "protocol": "tls", "hostname": "shared-vip.cholamandalam.com"}},
+    ])
+    r2 = api("GET", "/1/cbom/sources/inventory/discovered")
+    assert r2.status_code == 200
+    ips2 = {h["ip"] for h in r2.json()["hosts"]}
+    assert {"10.9.43.12", "10.9.8.14", "10.9.8.15"} == ips2
+
 
 def test_chola_prod_kit_enables_ct_discovery():
     kit_text = (Path(__file__).resolve().parents[2] / "deploy" / "chola-prod" / "kit.py").read_text()

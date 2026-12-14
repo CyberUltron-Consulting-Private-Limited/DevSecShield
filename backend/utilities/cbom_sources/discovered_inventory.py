@@ -490,27 +490,32 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
         if not ip_norm and not host_norm:
             return None
 
-        # Deduplicate across IP-keyed and hostname-only records so the same server never appears twice
+        # Deduplicate ONLY hostname-only records into IP records (never merge two distinct IPs sharing a PTR/LB hostname)
         rec: dict[str, Any] | None = None
         if ip_norm and ip_norm in hosts:
             rec = hosts[ip_norm]
             if host_norm and host_norm in hostname_to_key:
                 old_key = hostname_to_key[host_norm]
-                if old_key != ip_norm and old_key in hosts:
-                    old_rec = hosts.pop(old_key)
-                    _merge_records(rec, old_rec)
+                old_candidate = hosts.get(old_key)
+                if old_key != ip_norm and old_candidate is not None and not old_candidate["ip"]:
+                    hosts.pop(old_key, None)
+                    _merge_records(rec, old_candidate)
                     hostname_to_key[host_norm] = ip_norm
         elif host_norm and host_norm in hostname_to_key:
             existing_key = hostname_to_key[host_norm]
-            rec = hosts.get(existing_key)
-            if rec is not None and ip_norm and not rec["ip"]:
-                # Upgrade hostname-only row to canonical IP key
-                hosts.pop(existing_key, None)
-                rec["key"] = ip_norm
-                rec["ip"] = ip_norm
-                rec["subnet"] = _subnet_24(ip_norm)
-                hosts[ip_norm] = rec
-                hostname_to_key[host_norm] = ip_norm
+            existing = hosts.get(existing_key)
+            if existing is not None:
+                if not ip_norm:
+                    rec = existing
+                elif not existing["ip"]:
+                    # Upgrade hostname-only row to canonical IP key
+                    hosts.pop(existing_key, None)
+                    existing["key"] = ip_norm
+                    existing["ip"] = ip_norm
+                    existing["subnet"] = _subnet_24(ip_norm)
+                    hosts[ip_norm] = existing
+                    hostname_to_key[host_norm] = ip_norm
+                    rec = existing
 
         if rec is None:
             key = ip_norm or host_norm or ""
