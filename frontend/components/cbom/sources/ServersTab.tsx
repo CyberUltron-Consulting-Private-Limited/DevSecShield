@@ -1,6 +1,5 @@
 "use client";
 
-import { isSourceName, SOURCE_NAME_ERROR } from "./sourceName";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronDown,
@@ -35,6 +34,7 @@ import {
   createCbomHostKeyReset,
   createCbomSource,
   deleteCbomSource,
+  getCbomDiscoveredInventory,
   getCbomSourcesOverview,
   getCbomSourcesSettings,
   getCbomTemplate,
@@ -180,8 +180,8 @@ const TIER2_COMMANDS = [
   "/usr/bin/find /etc /opt /srv /home /root /usr/local -xdev -type f -size -1024k -regextype posix-extended -regex .+(\\.pem|\\.crt|\\.cer|\\.der|\\.key|\\.p8|\\.pk8|\\.p12|\\.pfx|\\.jks|\\.jceks|\\.bks|\\.keystore|\\.truststore|/id_rsa|/id_dsa|/id_ecdsa|/id_ed25519|/authorized_keys|/ssh_host_.+_key) -print0",
 ];
 
-// staging QA round 4 R3-08: a source's name may be in any script (sourceName.ts, the backend's rule)
-const NAME_ERROR = SOURCE_NAME_ERROR;
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
+const NAME_ERROR = "Use 1-64 letters, digits, spaces, dots, dashes or underscores, starting with a letter or digit.";
 const LOGIN_RE = /^[A-Za-z0-9._@$\\-]{1,64}$/;
 const SSH_PRINCIPAL_RE = /^zs-(0|[1-9]\d{0,9})-[a-z0-9][a-z0-9._-]{0,47}$/; // F1.4: mirrors sshca/certs.py (one spelling)
 const MAX_TARGET_LINES = 1000;
@@ -420,6 +420,13 @@ export default function ServersTab({ teamId, onNavigate }: { teamId: number; onN
     enabled: Number.isFinite(teamId),
     retry: 1,
   });
+  const discoveredQuery = useQuery({
+    queryKey: ["cbom-discovered-inventory", teamId],
+    queryFn: () => getCbomDiscoveredInventory(teamId),
+    enabled: Number.isFinite(teamId) && teamId > 0,
+    retry: 1,
+    staleTime: 30_000,
+  });
   const nodes = useMemo(() => nodesQuery.data?.nodes ?? [], [nodesQuery.data]);
   const sources = paged.sources;
   const serverNow = paged.serverTime;
@@ -507,8 +514,29 @@ export default function ServersTab({ teamId, onNavigate }: { teamId: number; onN
     );
   }
 
+  const discSummary = discoveredQuery.data?.summary;
+
   return (
     <div className="space-y-6">
+      {discSummary && (discSummary.linux_servers > 0 || discSummary.windows_servers > 0) && (
+        <div
+          className="rounded-lg border border-blue-500/30 bg-blue-500/5 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm"
+          data-testid="servers-discovered-banner"
+        >
+          <div className="space-y-0.5">
+            <p className="font-medium text-zinc-900 dark:text-white">
+              Discovered on network: {discSummary.linux_servers} Linux (SSH 22) · {discSummary.windows_servers} Windows ({discSummary.winrm_ready} WinRM · {discSummary.rdp_only} RDP only)
+            </p>
+            <p className="text-xs text-zinc-500">
+              Discovered servers appear below once saved as a server connection with a read-only SSH or WinRM login.
+              Currently {discSummary.scannable_hosts ?? 0} host(s) are full-CBOM scannable.
+            </p>
+          </div>
+          <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => onNavigate("inventory")}>
+            Inspect in Discovered Inventory
+          </Button>
+        </div>
+      )}
       {nodes.length === 0 ? (
         <SectionCard infoId="cbsrc.servers.form" title="Add servers" description="Servers are read over SSH or WinRM by your scan node, with a read-only account.">
           <EmptyState
@@ -864,7 +892,7 @@ function ServerForm({
 
   const validate = (): Errors => {
     const e: Errors = {};
-    if (!isSourceName(form.name.trim())) e.name = NAME_ERROR;
+    if (!NAME_RE.test(form.name.trim())) e.name = NAME_ERROR;
     const lines = splitLines(form.targets);
     if (lines.length === 0) e.targets = "Add at least one IP address, CIDR range or hostname";
     else if (lines.length > MAX_TARGET_LINES) e.targets = `${lines.length.toLocaleString()} lines; the limit is ${MAX_TARGET_LINES.toLocaleString()} per source`;

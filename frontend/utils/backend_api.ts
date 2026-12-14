@@ -5380,6 +5380,15 @@ const autoDetectCbomSubnets = async (
     }
 }
 
+export interface CbomDiscoveredSourceRef {
+    id: number | null
+    name: string
+    kind: string
+    enabled: boolean
+    last_test_status: string
+    last_test_summary?: string | null
+}
+
 export interface CbomDiscoveredInventoryHost {
     key: string
     ip: string | null
@@ -5395,6 +5404,43 @@ export interface CbomDiscoveredInventoryHost {
     winrm_https: boolean
     sources: string[]
     last_seen_at: string | null
+    network_cbom_collected?: boolean
+    scan_status?: "scannable" | "network_only" | "not_scannable"
+    scan_blockers?: string[]
+    configured_source?: CbomDiscoveredSourceRef | null
+    last_probe_status?: string | null
+    last_probe_error?: string | null
+}
+
+export interface CbomDiscoveredUnreachableHost {
+    ip: string
+    subnet: string
+    status: string
+    reason: string
+    source: string
+    seen_at: string | null
+}
+
+export interface CbomDiscoveredNodeStatus {
+    id: number | null
+    name: string
+    hostname: string | null
+    status: "online" | "offline"
+    source_ips: string[]
+    last_heartbeat_at: string | null
+    last_error: string | null
+    local_subnets: string[]
+}
+
+export interface CbomDiscoveredProgress {
+    job_id: number | null
+    status: string
+    done: number
+    total: number
+    remaining: number
+    pct: number
+    updated_at: string | null
+    cidrs: string[]
 }
 
 export interface CbomDiscoveredInventoryCert {
@@ -5406,6 +5452,26 @@ export interface CbomDiscoveredInventoryCert {
     key_size: number | null
     not_after: string | null
     self_signed: boolean
+}
+
+export interface CbomNonReachabilityItem {
+    code: string
+    label: string
+    category: "auth" | "protocol" | "credential" | "network" | string
+    detail: string
+    count: number
+}
+
+export interface CbomActiveJobItem {
+    job_id: number
+    kind: string
+    status: string
+    label: string
+    done: number
+    total: number
+    remaining: number
+    pct: number
+    updated_at: string | null
 }
 
 export interface CbomDiscoveredInventory {
@@ -5428,8 +5494,23 @@ export interface CbomDiscoveredInventory {
         winrm_ready: number
         rdp_only: number
         scan_nodes: number
+        nodes_online?: number
+        nodes_offline?: number
         configured_sources: number
+        scannable_hosts?: number
+        network_only_hosts?: number
+        not_scannable_hosts?: number
+        unreachable_hosts?: number
+        discovery_done?: number
+        discovery_total?: number
+        source_kind_counts?: Record<string, number>
+        pending_jobs?: Record<string, number>
     }
+    nodes?: CbomDiscoveredNodeStatus[]
+    discovery_status?: CbomDiscoveredProgress | null
+    active_jobs?: CbomActiveJobItem[]
+    pending_jobs?: Record<string, number>
+    non_reachability_breakdown?: CbomNonReachabilityItem[]
     charts: {
         by_category: { category: string; count: number }[]
         by_os: { name: string; value: number; key: string }[]
@@ -5437,13 +5518,41 @@ export interface CbomDiscoveredInventory {
         by_service: { service: string; key: string; count: number }[]
     }
     hosts: CbomDiscoveredInventoryHost[]
+    unreachable_hosts?: CbomDiscoveredUnreachableHost[]
     certificates: CbomDiscoveredInventoryCert[]
-    identity_and_cloud: { kind: string; name: string; location: string; provider: string; details: string }[]
+    identity_and_cloud: {
+        kind: string
+        name: string
+        location: string
+        provider: string
+        details: string
+        scan_status?: string
+        reason?: string
+    }[]
 }
 
 const getCbomDiscoveredInventory = async (team_id: number): Promise<CbomDiscoveredInventory> => {
     const response = await api.get(`${cbomSourcesBase(team_id)}/inventory/discovered`)
     return response.data as CbomDiscoveredInventory
+}
+
+export interface CbomTestAllReachabilityResponse {
+    draft_sources_created: number
+    draft_sources_updated: number
+    created_by_kind: Record<string, number>
+    network_subnets_queued: number
+    server_tests_queued: number
+    idp_tests: { source_id: number; status?: string; message?: string }[]
+}
+
+const testAllCbomDiscoveredReachability = async (team_id: number): Promise<CbomTestAllReachabilityResponse> => {
+    try {
+        const response = await api.post(`${cbomSourcesBase(team_id)}/inventory/test-all`)
+        return response.data as CbomTestAllReachabilityResponse
+    } catch (error) {
+        showErrorToast(error, "Error starting all-asset reachability test")
+        throw error
+    }
 }
 
 const getCbomJobDiscovered = async (team_id: number, job_id: number): Promise<CbomDiscoveredSummary> => {
@@ -6033,6 +6142,7 @@ export {
     startCbomDiscovery,
     autoDetectCbomSubnets,
     getCbomDiscoveredInventory,
+    testAllCbomDiscoveredReachability,
     getCbomJobDiscovered,
     promoteCbomJobDiscovered,
     updateCbomEvidenceArea,

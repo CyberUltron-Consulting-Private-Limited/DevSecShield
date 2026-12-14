@@ -16,7 +16,7 @@ from pathlib import Path
 
 from sqlmodel import Session, select
 
-from tests import test_cbom_sources_api as H
+import test_cbom_sources_api as H
 
 from backend.new_models import CbomCollectedAsset, CbomCollectionJob, CbomCollectionSource, CbomScanNode
 from backend.utilities.cbom_sources import capabilities as CAPS
@@ -331,5 +331,154 @@ def test_discovered_inventory_dashboard_aggregates_hosts_certs_dbs_and_idp(api, 
     assert d["summary"]["signing_keys"] == 1
     assert len(d["charts"]["by_subnet"]) == 3
     assert len(d["identity_and_cloud"]) == 1
+    # Reachability & scan readiness fields
+    by_ip = {h["ip"]: h for h in d["hosts"]}
+    assert by_ip["10.9.20.11"]["scan_status"] == "not_scannable"
+    assert any("SSH (22)" in b for b in by_ip["10.9.20.11"]["scan_blockers"])
+    assert by_ip["10.9.43.12"]["scan_status"] == "not_scannable"
+    assert any("WinRM HTTPS (5986)" in b for b in by_ip["10.9.43.12"]["scan_blockers"])
+    assert any("SQL Server" in b for b in by_ip["10.9.43.12"]["scan_blockers"])
+    assert by_ip["10.9.57.71"]["scan_status"] == "network_only"
+    assert by_ip["10.9.57.71"]["network_cbom_collected"] is True
+    assert d["summary"]["scannable_hosts"] == 0
+    assert d["summary"]["network_only_hosts"] == 1
+    assert d["summary"]["not_scannable_hosts"] == 2
+    assert len(d["nodes"]) == 1
+    assert d["identity_and_cloud"][0]["scan_status"] == "scannable"
+
+
+def test_discovered_inventory_tracks_unreachable_hosts_and_validated_source(api, world):
+    from sqlmodel import Session
+    from backend.new_models import CbomCollectionSource, CbomCollectionJob
+
+    nid = _make_node(api, world)
+    _seed_job_assets(world[0], 1, nid, "discovery", [
+        {"asset_type": "open_port", "target": "10.9.20.15", "location": "10.9.20.15:22", "protocol": "ssh",
+         "facts": {"port": 22, "protocol": "ssh", "os_guess": "linux"}},
+        {"asset_type": "coverage", "target": "10.9.20.99", "location": "10.9.20.99", "name": "no answer",
+         "facts": {"status": "unreachable", "detail": "10.9.20.99 did not answer on any listed port"}},
+    ])
+    with Session(world[0]) as s:
+        s.add(CbomCollectionSource(
+            team_id=1, owner_user_id=1, kind="linux_servers", name="Validated Linux", name_lower="validated linux",
+            node_id=nid, enabled=True, config={"targets": ["10.9.20.15"]}, last_test_status="passed",
+        ))
+        s.add(CbomCollectionJob(
+            team_id=1, node_id=nid, kind="discovery", status="pending",
+            params={"ranges": [{"cidr": "10.9.0.0/16"}]},
+            result={"progress": {"done": 20000, "total": 65534, "at": "2026-12-14T08:26:28Z"}},
+        ))
+        s.commit()
+
+    r = api("GET", "/1/cbom/sources/inventory/discovered")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    by_ip = {h["ip"]: h for h in d["hosts"]}
+    assert by_ip["10.9.20.15"]["scan_status"] == "scannable"
+    assert by_ip["10.9.20.15"]["scan_blockers"] == []
+    assert by_ip["10.9.20.15"]["configured_source"]["name"] == "Validated Linux"
+    assert d["summary"]["scannable_hosts"] == 1
+    assert d["summary"]["unreachable_hosts"] == 1
+    assert d["unreachable_hosts"][0]["ip"] == "10.9.20.99"
+    assert d["discovery_status"]["done"] == 20000
+    assert d["discovery_status"]["remaining"] == 45534
+
+
+def test_inventory_test_all_creates_drafts_for_all_asset_types_and_queues_probes(api, world):
+    from sqlmodel import Session, select
+    from backend.new_models import CbomCollectionJob, CbomCollectionSource
+    from backend.utilities.cbom_sources.planning import plan_run
+    from backend.utilities.cbom_sources.settings import get_or_create_settings
+    from backend.utilities.cbom_sources.common import utcnow
+
+    nid = _make_node(api, world)
+    _seed_job_assets(world[0], 1, nid, "discovery", [
+        {"asset_type": "open_port", "target": "10.9.18.10", "location": "10.9.18.10:22", "protocol": "ssh",
+         "facts": {"port": 22, "protocol": "ssh", "os_guess": "linux"}},
+        {"asset_type": "open_port", "target": "10.9.18.20", "location": "10.9.18.20:3389", "protocol": "rdp",
+         "facts": {"port": 3389, "protocol": "rdp", "os_guess": "windows", "hostname": "win01.chola.local"}},
+        {"asset_type": "open_port", "target": "10.9.18.30", "location": "10.9.18.30:1433", "protocol": "tds",
+         "facts": {"port": 1433, "protocol": "tds", "os_guess": "windows"}},
+        {"asset_type": "open_port", "target": "10.9.18.40", "location": "10.9.18.40:6443", "protocol": "tls",
+         "facts": {"port": 6443, "protocol": "tls", "os_guess": "network"}},
+        {"asset_type": "open_port", "target": "10.9.57.71", "location": "10.9.57.71:636", "protocol": "tls",
+         "facts": {"port": 636, "protocol": "tls", "os_guess": "network", "hostname": "dc05.chola.local"}},
+    ])
+
+    r = api("POST", "/1/cbom/sources/inventory/test-all")
+    assert r.status_code == 200, r.text
+    res = r.json()
+    assert res["draft_sources_created"] >= 6  # linux, windows, ad, db, k8s, 2 active /24 network ranges
+    assert res["network_subnets_queued"] == 2  # 10.9.18.0/24 and 10.9.57.0/24
+    assert res["server_tests_queued"] == 1     # linux node_key test queued
+
+    with Session(world[0]) as s:
+        sources = s.exec(select(CbomCollectionSource).where(CbomCollectionSource.team_id == 1)).all()
+        kinds = {x.kind for x in sources}
+        assert {"linux_servers", "windows_servers", "active_directory", "database", "kubernetes", "network_range"} <= kinds
+        # All discovered non-network drafts must be disabled so they are never billed
+        for x in sources:
+            if x.kind != "network_range":
+                assert x.enabled is False, f"{x.kind}:{x.name} should stay disabled until credentials are added"
+        # Plan run must not bill disabled drafts
+        plan = plan_run(s, 1, get_or_create_settings(s, 1), utcnow())
+        for item in plan.items:
+            if item.kind != "network_range":
+                assert item.credits_c == 0
+        # Collect jobs queued with weight_c=0
+        collect_jobs = s.exec(select(CbomCollectionJob).where(CbomCollectionJob.team_id == 1, CbomCollectionJob.kind == "collect")).all()
+        assert len(collect_jobs) == 2
+        assert all(j.weight_c == 0 for j in collect_jobs)
+
+    # Every created draft source must serialize cleanly through the public sources API (Servers, K8s & DBs tabs)
+    for grp in ("servers", "databases", "kubernetes", "network"):
+        rl = api("GET", f"/1/cbom/sources/items?group={grp}")
+        assert rl.status_code == 200, rl.text
+        assert len(rl.json()["sources"]) >= 1
+
+
+def test_discovered_inventory_surfaces_test_connection_sample_errors_and_breakdown(api, world):
+    from sqlmodel import Session
+    from backend.new_models import CbomCollectionJob
+
+    nid = _make_node(api, world)
+    _seed_job_assets(world[0], 1, nid, "discovery", [
+        {"asset_type": "open_port", "target": "10.9.3.81", "location": "10.9.3.81:22", "protocol": "ssh",
+         "facts": {"port": 22, "protocol": "ssh", "os_guess": "linux"}},
+        {"asset_type": "open_port", "target": "10.9.2.253", "location": "10.9.2.253:22", "protocol": "ssh",
+         "facts": {"port": 22, "protocol": "ssh", "os_guess": "linux"}},
+        {"asset_type": "coverage", "target": "10.9.2.200", "location": "10.9.2.200", "name": "no answer",
+         "facts": {"status": "unreachable", "detail": "did not answer on any listed port"}},
+    ])
+    with Session(world[0]) as s:
+        s.add(CbomCollectionJob(
+            team_id=1, node_id=nid, kind="test_connection", status="success", outcome="ok",
+            result={"samples": [
+                {"target": "10.9.3.81", "status": "auth_failed", "reachable": True, "login": False,
+                 "note": "login as zs-cbom was refused"},
+                {"target": "10.9.2.253", "status": "timeout", "reachable": False, "login": False,
+                 "note": "no answer from 10.9.2.253 on port 22"},
+            ]},
+        ))
+        s.commit()
+
+    r = api("GET", "/1/cbom/sources/inventory/discovered")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    by_ip = {h["ip"]: h for h in d["hosts"]}
+    assert by_ip["10.9.3.81"]["last_probe_status"] == "auth_failed"
+    assert by_ip["10.9.3.81"]["last_probe_error"] == "login as zs-cbom was refused"
+    assert by_ip["10.9.2.253"]["last_probe_status"] == "timeout"
+    assert by_ip["10.9.2.253"]["last_probe_error"] == "no answer from 10.9.2.253 on port 22"
+    # auth_failed & timeout MUST sort ahead of generic unreachable rows
+    assert d["unreachable_hosts"][0]["status"] == "auth_failed"
+    assert d["unreachable_hosts"][0]["reason"] == "login as zs-cbom was refused"
+    codes = {b["code"]: b["count"] for b in d["non_reachability_breakdown"]}
+    assert codes["auth_failed"] == 1
+    assert codes["probe_timeout"] == 1
+    assert codes["silent_no_answer"] == 1
+
+
+
 
 

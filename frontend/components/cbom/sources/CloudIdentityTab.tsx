@@ -1,6 +1,5 @@
 "use client";
 
-import { isSourceName, SOURCE_NAME_ERROR } from "./sourceName";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, ExternalLink, Loader2, MoreVertical, Pencil, Plus, ShieldCheck, Tags, Trash2, X } from "lucide-react";
 import { Fragment, useState, type ReactNode } from "react";
@@ -180,8 +179,8 @@ const CHECK_BADGE: Record<CbomAwsCheck["status"], [Tone, string]> = {
   warning: ["amber", "Warning"], // a grant the reader script adds; the run reports the service as a coverage gap
 };
 
-// staging QA round 4 R3-08: a source's name may be in any script (sourceName.ts, the backend's rule)
-const NAME_ERROR = SOURCE_NAME_ERROR;
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
+const NAME_ERROR = "Use 1-64 letters, digits, spaces, dots, dashes or underscores, starting with a letter or digit.";
 const ROLE_ARN_RE = /^arn:aws(-cn|-us-gov)?:iam::(\d{12}):role\/[A-Za-z0-9+=,.@_/-]{1,512}$/;
 const REGION_RE = /^[a-z]{2}(-gov|-iso[a-z]?)?-[a-z]+-\d$/; // same as the server's AWS_REGION_RE
 const GUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -261,7 +260,7 @@ function cfgNumber(source: CbomSource | null | undefined, key: string): number |
 }
 
 function nameError(name: string): string | null {
-  return isSourceName(name.trim()) ? null : NAME_ERROR;
+  return NAME_RE.test(name.trim()) ? null : NAME_ERROR;
 }
 
 function awsAccountId(roleArn: string): string | null {
@@ -530,8 +529,14 @@ export default function CloudIdentityTab({ teamId, onNavigate }: { teamId: numbe
   const awsSources = cloudSources.filter((s) => s.kind === "aws_account");
   const caSources = identitySources.filter((s) => s.kind === "ca_connector");
   const idpSources = identitySources.filter((s) => s.kind === "idp");
-  // every IdP source is listed somewhere: on its provider's row, or with the metadata URLs (any provider without a row)
-  const metadataSources = idpSources.filter((s) => !IDP_ROW_PROVIDERS.has(String(s.config?.provider ?? "")));
+  const isEntraMetadata = (s: CbomSource) =>
+    s.config?.provider === "oidc_discovery" &&
+    typeof s.config?.metadata_url === "string" &&
+    s.config.metadata_url.toLowerCase().includes("login.microsoftonline.com");
+  // every IdP source is listed somewhere: on its provider's row (including Entra OIDC discovery URLs), or with metadata URLs
+  const metadataSources = idpSources.filter(
+    (s) => !IDP_ROW_PROVIDERS.has(String(s.config?.provider ?? "")) && !isEntraMetadata(s)
+  );
   const identityNames = idpSources.map((s) => s.name);
 
   // The result this browser just received stays shown while the server still holds it (or while the account, just
@@ -851,7 +856,11 @@ export default function CloudIdentityTab({ teamId, onNavigate }: { teamId: numbe
                   testId={`cloud-idp-${row.provider}`}
                   label={row.label}
                   detail={row.detail}
-                  sources={idpSources.filter((s) => s.config?.provider === row.provider)}
+                  sources={idpSources.filter(
+                    (s) =>
+                      s.config?.provider === row.provider ||
+                      (row.provider === "entra_id" && isEntraMetadata(s))
+                  )}
                   canTest
                   testing={testMutation.isPending ? testMutation.variables?.id ?? null : null}
                   onConnect={() => setIdpDialog({ row, source: null, nonce: Date.now() })}

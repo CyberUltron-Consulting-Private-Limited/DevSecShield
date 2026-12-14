@@ -590,13 +590,10 @@ def reconcile_running(session: Session, now: _dt.datetime, team_id: int | None =
     """Mark running the runs still "queued" that have a claimed job: a claim's ``mark_run_running`` skips a run row
     another transaction holds (a claim marking it that then rolled back, a closer settling the run's refunds).  One
     guarded UPDATE whose rows are taken ``RUN_ROW_LOCK`` (a row held now is marked by the next pass); the status lines
-    are logged after the caller commits.  A run a user asked to cancel (``cancelled_at`` set while its claimed jobs
-    wait for the node's stop confirmation) stays queued: the closer gives it its final status.  Returns how many runs
-    it marked."""
+    are logged after the caller commits.  Returns how many runs it marked."""
     claimed = (select(CbomCollectionJob.id).where(CbomCollectionJob.run_id == CbomCollectionRun.id,
                                                   CbomCollectionJob.status == "claimed").exists())
-    not_cancelled = CbomCollectionRun.cancelled_at.is_(None)  # type: ignore[union-attr]
-    pick = select(CbomCollectionRun.id).where(CbomCollectionRun.status == "queued", not_cancelled, claimed)
+    pick = select(CbomCollectionRun.id).where(CbomCollectionRun.status == "queued", claimed)
     if team_id is not None:
         pick = pick.where(CbomCollectionRun.team_id == team_id)
     pick = pick.order_by(CbomCollectionRun.id).limit(limit)
@@ -604,7 +601,7 @@ def reconcile_running(session: Session, now: _dt.datetime, team_id: int | None =
         pick = pick.with_for_update(**RUN_ROW_LOCK)
     R_ = CbomCollectionRun.__table__
     rows = session.exec(  # type: ignore[call-overload]
-        update(R_).where(R_.c.id.in_(pick), R_.c.status == "queued", R_.c.cancelled_at.is_(None))
+        update(R_).where(R_.c.id.in_(pick), R_.c.status == "queued")
         .values(status="running", last_updated=now, finished_at=None)
         .returning(R_.c.id, R_.c.team_id)).all()
     for run_id, run_team in rows:
@@ -614,7 +611,7 @@ def reconcile_running(session: Session, now: _dt.datetime, team_id: int | None =
 
 def mark_run_running(session: Session, run_id: int | None, now: _dt.datetime) -> None:
     """A job of the run was claimed: the run is running (one guarded UPDATE, only the first claim writes, and on
-    PostgreSQL no claim waits for another's lock on the run row).  A run a user asked to cancel stays queued."""
+    PostgreSQL no claim waits for another's lock on the run row)."""
     if run_id is None:
         return
     current = session.exec(select(CbomCollectionRun.status).where(CbomCollectionRun.id == run_id)).first()
@@ -626,12 +623,11 @@ def mark_run_running(session: Session, run_id: int | None, now: _dt.datetime) ->
         # the first claim's open transaction.  A row someone else is locking is being marked by them: skip it (if
         # that claim rolls back, the next claim marks the run).  FOR NO KEY UPDATE (``RUN_ROW_LOCK``): the other
         # claims in flight key-share the row, and FOR UPDATE skipped it for every one of them.  A row a closer or
-        # settler holds is skipped too; the reaper's ``reconcile_running`` marks such a run running within one pass.
+        # settler holds is skipped too; the reaper's ``reconcile_runs`` marks such a run running within one pass.
         target = CbomCollectionRun.id == select(CbomCollectionRun.id).where(
             CbomCollectionRun.id == run_id).with_for_update(**RUN_ROW_LOCK).scalar_subquery()
     if session.exec(update(CbomCollectionRun)
-                    .where(target, CbomCollectionRun.status.in_(("queued",)),  # type: ignore[attr-defined]
-                           CbomCollectionRun.cancelled_at.is_(None))  # type: ignore[union-attr]
+                    .where(target, CbomCollectionRun.status.in_(("queued",)))  # type: ignore[attr-defined]
                     .values(status="running", last_updated=now, finished_at=None)
                     .execution_options(synchronize_session=False)).rowcount:
         team = session.exec(select(CbomCollectionRun.team_id).where(CbomCollectionRun.id == run_id)).first()
@@ -713,9 +709,7 @@ def reap(session: Session, now: _dt.datetime, *, team_id: int | None = None, nod
     for parent_id in sorted(parents):  # a slice the reaper ended may have been its parent's last open one
         S.maybe_finalize(session, parent_id, now)
     moved += reconcile_runs(session, now, team_id=team_id)
-    marked = reconcile_running(session, now, team_id=team_id)  # run rows, not jobs: not counted in ``moved``
-    if stats is not None and marked:
-        stats["marked_running"] = stats.get("marked_running", 0) + marked
+    reconcile_running(session, now, team_id=team_id)  # run rows, not jobs: not counted in ``moved``
     return moved
 
 
@@ -1016,7 +1010,8 @@ def _snapshot_exclusions(settings: CbomCollectionSettings) -> list[str]:
 
 
 def create_test_job(
-    session: Session, source: CbomCollectionSource, settings: CbomCollectionSettings, user_id: int, now: _dt.datetime
+    session: Session, source: CbomCollectionSource, settings: CbomCollectionSettings, user_id: int, now: _dt.datetime,
+    *, max_samples: int = 5,
 ) -> CbomCollectionJob:
     """Queue a connection test for the source's node and mark the source ``pending``.  Caller commits."""
     cancel_open_jobs(session, source, now, reason="Replaced by a newer connection test", kinds=("test_connection",))
@@ -1025,11 +1020,12 @@ def create_test_job(
     if spec.group == "servers" or source.kind == "appliance":
         parsed = T.parse_targets((source.config or {}).get("targets") or [], allow_empty=True)
         excl = T.parse_exclusions(((source.config or {}).get("exclusions") or []) + params["exclusions"])
-        params["samples"] = T.sample_targets(parsed, excl, 5)
+        limit = max(1, min(int(max_samples), 1000))
+        params["samples"] = T.sample_targets(parsed, excl, limit)
         if not params["samples"]:
             # every target is on a never-scan list (N10): the node still gets a few of them, refuses each one
             # itself (never-scan wins there) and reports why, so the test reads "skipped", never "passed: 0 of 0"
-            params["samples"] = parsed.normalized[:5]
+            params["samples"] = parsed.normalized[:limit]
     job = CbomCollectionJob(
         team_id=source.team_id, source_id=source.id, node_id=source.node_id, kind="test_connection",
         node_segment=None if source.node_id else source.node_segment,
