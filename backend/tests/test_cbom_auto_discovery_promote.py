@@ -437,5 +437,48 @@ def test_inventory_test_all_creates_drafts_for_all_asset_types_and_queues_probes
         assert len(rl.json()["sources"]) >= 1
 
 
+def test_discovered_inventory_surfaces_test_connection_sample_errors_and_breakdown(api, world):
+    from sqlmodel import Session
+    from backend.new_models import CbomCollectionJob
+
+    nid = _make_node(api, world)
+    _seed_job_assets(world[0], 1, nid, "discovery", [
+        {"asset_type": "open_port", "target": "10.9.3.81", "location": "10.9.3.81:22", "protocol": "ssh",
+         "facts": {"port": 22, "protocol": "ssh", "os_guess": "linux"}},
+        {"asset_type": "open_port", "target": "10.9.2.253", "location": "10.9.2.253:22", "protocol": "ssh",
+         "facts": {"port": 22, "protocol": "ssh", "os_guess": "linux"}},
+        {"asset_type": "coverage", "target": "10.9.2.200", "location": "10.9.2.200", "name": "no answer",
+         "facts": {"status": "unreachable", "detail": "did not answer on any listed port"}},
+    ])
+    with Session(world[0]) as s:
+        s.add(CbomCollectionJob(
+            team_id=1, node_id=nid, kind="test_connection", status="success", outcome="ok",
+            result={"samples": [
+                {"target": "10.9.3.81", "status": "auth_failed", "reachable": True, "login": False,
+                 "note": "login as zs-cbom was refused"},
+                {"target": "10.9.2.253", "status": "timeout", "reachable": False, "login": False,
+                 "note": "no answer from 10.9.2.253 on port 22"},
+            ]},
+        ))
+        s.commit()
+
+    r = api("GET", "/1/cbom/sources/inventory/discovered")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    by_ip = {h["ip"]: h for h in d["hosts"]}
+    assert by_ip["10.9.3.81"]["last_probe_status"] == "auth_failed"
+    assert by_ip["10.9.3.81"]["last_probe_error"] == "login as zs-cbom was refused"
+    assert by_ip["10.9.2.253"]["last_probe_status"] == "timeout"
+    assert by_ip["10.9.2.253"]["last_probe_error"] == "no answer from 10.9.2.253 on port 22"
+    # auth_failed & timeout MUST sort ahead of generic unreachable rows
+    assert d["unreachable_hosts"][0]["status"] == "auth_failed"
+    assert d["unreachable_hosts"][0]["reason"] == "login as zs-cbom was refused"
+    codes = {b["code"]: b["count"] for b in d["non_reachability_breakdown"]}
+    assert codes["auth_failed"] == 1
+    assert codes["probe_timeout"] == 1
+    assert codes["silent_no_answer"] == 1
+
+
+
 
 

@@ -5454,6 +5454,26 @@ export interface CbomDiscoveredInventoryCert {
     self_signed: boolean
 }
 
+export interface CbomNonReachabilityItem {
+    code: string
+    label: string
+    category: "auth" | "protocol" | "credential" | "network" | string
+    detail: string
+    count: number
+}
+
+export interface CbomActiveJobItem {
+    job_id: number
+    kind: string
+    status: string
+    label: string
+    done: number
+    total: number
+    remaining: number
+    pct: number
+    updated_at: string | null
+}
+
 export interface CbomDiscoveredInventory {
     summary: {
         total_hosts: number
@@ -5484,9 +5504,13 @@ export interface CbomDiscoveredInventory {
         discovery_done?: number
         discovery_total?: number
         source_kind_counts?: Record<string, number>
+        pending_jobs?: Record<string, number>
     }
     nodes?: CbomDiscoveredNodeStatus[]
     discovery_status?: CbomDiscoveredProgress | null
+    active_jobs?: CbomActiveJobItem[]
+    pending_jobs?: Record<string, number>
+    non_reachability_breakdown?: CbomNonReachabilityItem[]
     charts: {
         by_category: { category: string; count: number }[]
         by_os: { name: string; value: number; key: string }[]

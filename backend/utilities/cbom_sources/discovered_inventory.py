@@ -163,7 +163,7 @@ def _index_configured_sources(
 def _extract_job_outcomes(
     session: Session, team_id: int
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    """Read per-target probe outcomes from the most recent non-discovery jobs."""
+    """Read per-target probe outcomes from the most recent non-discovery jobs (targets, outcomes, AND test samples)."""
     recent_jobs = session.exec(
         select(CbomCollectionJob)
         .where(
@@ -171,7 +171,7 @@ def _extract_job_outcomes(
             CbomCollectionJob.kind.in_(("test_connection", "collect")),  # type: ignore[attr-defined]
         )
         .order_by(CbomCollectionJob.id.desc())  # type: ignore[union-attr]
-        .limit(40)
+        .limit(80)
     ).all()
     by_target: dict[str, dict[str, Any]] = {}
     failed_list: list[dict[str, Any]] = []
@@ -179,8 +179,12 @@ def _extract_job_outcomes(
 
     for job in recent_jobs:
         res = job.result if isinstance(job.result, dict) else {}
-        entries = res.get("targets") or res.get("outcomes") or []
-        if not isinstance(entries, list):
+        entries: list[Any] = []
+        for field in ("samples", "targets", "outcomes"):
+            val = res.get(field)
+            if isinstance(val, list):
+                entries.extend(val)
+        if not entries:
             continue
         ts = iso_z(job.finished_at or job.created_at)
         for item in entries:
@@ -191,9 +195,17 @@ def _extract_job_outcomes(
                 continue
             key = _clean_ip(raw_t) or raw_t.lower()
             status = str(item.get("status") or "").lower()
-            err = str(item.get("error") or item.get("detail") or "").strip() or None
+            err = str(item.get("note") or item.get("error") or item.get("detail") or "").strip() or None
             if key not in by_target and status:
-                by_target[key] = {"status": status, "error": err, "job_kind": job.kind, "at": ts}
+                by_target[key] = {
+                    "status": status,
+                    "error": err,
+                    "reachable": item.get("reachable"),
+                    "login": item.get("login"),
+                    "job_kind": job.kind,
+                    "job_id": job.id,
+                    "at": ts,
+                }
             if status in _FAILURE_STATUSES:
                 fk = (key, status)
                 if fk not in seen_failed and len(failed_list) < 500:
@@ -342,7 +354,43 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
     sources_by_target, source_kind_counts = _index_configured_sources(configured_sources)
     job_outcomes, failed_outcomes = _extract_job_outcomes(session, team_id)
 
-    # Latest discovery sweep progress
+    # Latest discovery sweep progress + all active running / pending jobs summary
+    open_jobs = session.exec(
+        select(CbomCollectionJob)
+        .where(
+            CbomCollectionJob.team_id == team_id,
+            CbomCollectionJob.status.in_(("claimed", "pending")),  # type: ignore[attr-defined]
+        )
+        .order_by(CbomCollectionJob.id.asc())  # type: ignore[union-attr]
+        .limit(200)
+    ).all()
+    active_jobs: list[dict[str, Any]] = []
+    pending_counts: dict[str, int] = {}
+    for oj in open_jobs:
+        if oj.status == "claimed":
+            prog = (oj.result or {}).get("progress") if isinstance(oj.result, dict) else None
+            done = int((prog or {}).get("done") or 0)
+            total = int((prog or {}).get("total") or 0)
+            cidrs = [
+                str(r.get("cidr"))
+                for r in ((oj.params or {}).get("ranges") or [])
+                if isinstance(r, dict) and r.get("cidr")
+            ]
+            label = ", ".join(cidrs[:4]) if cidrs else str((oj.params or {}).get("source_name") or f"source #{oj.source_id or oj.id}")
+            active_jobs.append({
+                "job_id": oj.id,
+                "kind": oj.kind,
+                "status": oj.status,
+                "label": label,
+                "done": done,
+                "total": total,
+                "remaining": max(total - done, 0) if total else 0,
+                "pct": round(100.0 * done / total, 1) if total > 0 else 0.0,
+                "updated_at": (prog or {}).get("at") or iso_z(oj.claimed_at or oj.created_at),
+            })
+        else:
+            pending_counts[oj.kind] = pending_counts.get(oj.kind, 0) + 1
+
     latest_disc = session.exec(
         select(CbomCollectionJob)
         .where(CbomCollectionJob.team_id == team_id, CbomCollectionJob.kind == "discovery")
@@ -610,17 +658,26 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
     except Exception:
         pass
 
-    # Unreachable / silent addresses from coverage rows + failed job outcomes
+    # Unreachable / silent addresses from failed job outcomes + coverage rows
+    # Keep specific probe failures (auth_failed / refused / timeout / error) FIRST before generic silent IPs
     unreachable_hosts: list[dict[str, Any]] = list(failed_outcomes)
-    seen_unreach: set[str] = {u["ip"] for u in unreachable_hosts}
+    seen_unreach: set[str] = {f"{u['ip']}:{u['status']}" for u in unreachable_hosts}
+    unreach_ips: set[str] = {u["ip"] for u in unreachable_hosts}
     for crow in cov_rows:
         cip = _clean_ip(crow.target)
-        if not cip or cip in hosts or cip in seen_unreach:
+        if not cip or cip in unreach_ips:
             continue
         facts = crow.facts if isinstance(crow.facts, dict) else {}
         status = str(facts.get("status") or facts.get("reason") or "unreachable").lower()
+        # Keep silent/no-answer rows only for hosts that never answered; keep real error/timeout coverage even for live hosts
+        if status == "unreachable" and cip in hosts:
+            continue
         detail = str(facts.get("detail") or facts.get("message") or crow.name or _UNREACHABLE_REASONS.get(status, "Did not answer on listed ports"))
-        seen_unreach.add(cip)
+        uk = f"{cip}:{status}"
+        if uk in seen_unreach:
+            continue
+        seen_unreach.add(uk)
+        unreach_ips.add(cip)
         if len(unreachable_hosts) < 500:
             unreachable_hosts.append({
                 "ip": cip,
@@ -630,6 +687,10 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
                 "source": "Network sweep coverage",
                 "seen_at": iso_z(crow.created_at),
             })
+
+    _PRIORITY = {"auth_failed": 0, "mfa_required": 1, "host_key_changed": 2, "identity_unverified": 3,
+                 "refused": 4, "timeout": 5, "no_route": 6, "error": 7, "failed": 8, "unreachable": 9}
+    unreachable_hosts.sort(key=lambda u: (_PRIORITY.get(u["status"], 8), u["subnet"], u["ip"]))
 
     # Finalize host list & compute summary + chart series
     host_list: list[dict[str, Any]] = []
@@ -739,11 +800,64 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
         "scannable_hosts": scannable_hosts,
         "network_only_hosts": network_only_hosts,
         "not_scannable_hosts": not_scannable_hosts,
-        "unreachable_hosts": len(seen_unreach),
+        "unreachable_hosts": len(unreach_ips),
         "discovery_done": discovery_status["done"] if discovery_status else 0,
         "discovery_total": discovery_status["total"] if discovery_status else 0,
         "source_kind_counts": source_kind_counts,
+        "pending_jobs": pending_counts,
     }
+
+    # Build a crisp Non-Reachability & Blocker Breakdown so every failure vector is immediately visible on the dashboard
+    breakdown_counts: dict[str, dict[str, Any]] = {}
+
+    def _bump(code: str, label: str, category: str, detail: str, n: int = 1) -> None:
+        if n <= 0:
+            return
+        entry = breakdown_counts.get(code)
+        if entry is None:
+            breakdown_counts[code] = {"code": code, "label": label, "category": category, "detail": detail, "count": n}
+        else:
+            entry["count"] += n
+
+    for h in host_list:
+        ps = h.get("last_probe_status")
+        if ps == "auth_failed":
+            _bump("auth_failed", "SSH / Login authentication failed", "auth", "Host reachable on TCP, but scan-node login/key was refused")
+        elif ps == "timeout":
+            _bump("probe_timeout", "Connection test timed out", "network", "No answer during active connection test probe")
+        elif ps == "refused":
+            _bump("probe_refused", "Connection refused / banner closed", "network", "Target closed connection before banner or handshake completed")
+        elif ps in _FAILURE_STATUSES:
+            _bump(f"probe_{ps}", f"Probe error: {ps}", "network", h.get("last_probe_error") or _UNREACHABLE_REASONS.get(ps, ps))
+
+        if h["scan_status"] != "scannable":
+            if h["os_family"] in ("linux", "mixed"):
+                _bump("linux_no_ssh_auth", "Linux SSH: key/login not authorized", "credential", "Port 22 open; authorize scan-node SSH public key or read-only user")
+            if h["os_family"] in ("windows", "mixed") and not h["winrm_https"]:
+                _bump("windows_no_winrm", "Windows: WinRM HTTPS (5986) closed (RDP only)", "protocol", "Only RDP 3389 answered; enable WinRM HTTPS 5986 + enterprise CA cert")
+            if h["os_family"] in ("windows", "mixed"):
+                _bump("windows_no_cred", "Windows: no read-only login saved", "credential", "Provide read-only Windows service account or ARCON PAM vault path")
+            if h["databases"]:
+                _bump("db_no_cred", "Databases: read-only DB login missing", "credential", "DB port open (SQL Server/Postgres/MySQL/Redis/Oracle); read-only login needed")
+            if "kubernetes" in h["services"]:
+                _bump("k8s_no_kubeconfig", "Kubernetes: read-only kubeconfig missing", "credential", "Port 6443 open; upload read-only kubeconfig to inspect cluster secrets/TLS")
+            if "ldap" in h["services"]:
+                _bump("ad_no_bind", "Active Directory: read-only LDAPS bind missing", "credential", "LDAPS 636 / LDAP 389 open; add read-only AD bind account + CA cert")
+            if h["scan_status"] == "not_scannable" and h["os_family"] == "network" and not h["databases"] and "kubernetes" not in h["services"] and "ldap" not in h["services"]:
+                _bump("tls_probe_pending", "HTTPS / Network: TLS handshake probe pending", "network", "Port answered during sweep; queued for passwordless TLS/certificate probe")
+
+    for u in unreachable_hosts:
+        st = u["status"]
+        if st == "unreachable":
+            _bump("silent_no_answer", "Silent / Filtered / No answer", "network", "Did not answer on any listed TCP/UDP port (firewall drop, down, or unassigned)")
+        elif st == "refused":
+            _bump("net_refused", "TCP / SSH banner refused", "network", "Remote host closed the socket before completing handshake")
+        elif st == "timeout":
+            _bump("net_timeout", "Handshake / Port timeout", "network", "Connection timed out while probing target")
+        elif st not in ("auth_failed",):
+            _bump(f"unreach_{st}", f"Unreachable ({st})", "network", _UNREACHABLE_REASONS.get(st, st))
+
+    non_reachability_breakdown = sorted(breakdown_counts.values(), key=lambda x: (-x["count"], x["label"]))
 
     by_category = [
         {"category": "Linux Servers", "count": os_counts["linux"]},
@@ -776,6 +890,9 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
         "summary": summary,
         "nodes": node_list,
         "discovery_status": discovery_status,
+        "active_jobs": active_jobs,
+        "pending_jobs": pending_counts,
+        "non_reachability_breakdown": non_reachability_breakdown,
         "charts": {
             "by_category": [c for c in by_category if c["count"] > 0] or by_category[:4],
             "by_os": [o for o in by_os if o["value"] > 0],
@@ -1144,7 +1261,7 @@ def queue_all_asset_reachability_tests(
         has_creds = bool(src.secret_fields) or cfg.get("credential_type") in ("node_key", "vault", "ssh_ca")
         if not (is_node_key_linux or (src.enabled and has_creds)):
             continue
-        job = J.create_test_job(session, src, settings, user_id, now)
+        job = J.create_test_job(session, src, settings, user_id, now, max_samples=1000)
         source_tests_queued.append({"job_id": job.id, "source_id": src.id, "kind": src.kind, "name": src.name})
 
     return {

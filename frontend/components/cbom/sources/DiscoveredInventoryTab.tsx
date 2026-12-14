@@ -42,6 +42,7 @@ import {
   getCbomDiscoveredInventory,
   testAllCbomDiscoveredReachability,
   type CbomDiscoveredInventoryHost,
+  type CbomDiscoveredUnreachableHost,
   type CbomTestAllReachabilityResponse,
 } from "@/utils/backend_api";
 
@@ -146,6 +147,19 @@ function downloadCsv(hosts: CbomDiscoveredInventoryHost[]) {
   URL.revokeObjectURL(url);
 }
 
+function downloadUnreachableCsv(items: CbomDiscoveredUnreachableHost[]) {
+  const header = ["Address", "Subnet", "Failure Status", "Error / Reason", "Source", "Observed At"];
+  const rows = items.map((u) => [u.ip, u.subnet, u.status, u.reason, u.source, u.seen_at ?? ""]);
+  const text = [header, ...rows].map((r) => r.map(csvEscape).join(",")).join("\n");
+  const blob = new Blob([text], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "zeroshield-unreachable-and-failed-probes.csv";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export default function DiscoveredInventoryTab({
   teamId,
   onNavigate,
@@ -162,7 +176,9 @@ export default function DiscoveredInventoryTab({
   const [cardFilter, setCardFilter] = useState<CardFilter>("all");
   const [namedOnly, setNamedOnly] = useState(false);
   const [page, setPage] = useState(1);
-  const [showUnreachable, setShowUnreachable] = useState(false);
+  const [showUnreachable, setShowUnreachable] = useState(true);
+  const [unreachSearch, setUnreachSearch] = useState("");
+  const [unreachStatusFilter, setUnreachStatusFilter] = useState("all");
   const [lastTestAll, setLastTestAll] = useState<CbomTestAllReachabilityResponse | null>(null);
   const pageSize = 50;
 
@@ -188,9 +204,31 @@ export default function DiscoveredInventoryTab({
   const data = query.data;
   const hosts = useMemo(() => data?.hosts ?? [], [data]);
   const unreachable = useMemo(() => data?.unreachable_hosts ?? [], [data]);
+  const breakdown = useMemo(() => data?.non_reachability_breakdown ?? [], [data]);
+  const activeJobs = useMemo(() => data?.active_jobs ?? [], [data]);
+  const pendingJobs = useMemo(() => data?.pending_jobs ?? {}, [data]);
   const nodes = useMemo(() => data?.nodes ?? [], [data]);
   const subnets = useMemo(() => Array.from(new Set(hosts.map((h) => h.subnet))).sort(), [hosts]);
   const services = useMemo(() => Array.from(new Set(hosts.flatMap((h) => h.services))).sort(), [hosts]);
+  const unreachStatuses = useMemo(
+    () => Array.from(new Set(unreachable.map((u) => u.status))).sort(),
+    [unreachable]
+  );
+
+  const filteredUnreachable = useMemo(() => {
+    const q = unreachSearch.trim().toLowerCase();
+    return unreachable.filter((u) => {
+      if (unreachStatusFilter !== "all" && u.status !== unreachStatusFilter) return false;
+      if (!q) return true;
+      return (
+        u.ip.toLowerCase().includes(q) ||
+        u.subnet.toLowerCase().includes(q) ||
+        u.status.toLowerCase().includes(q) ||
+        u.reason.toLowerCase().includes(q) ||
+        u.source.toLowerCase().includes(q)
+      );
+    });
+  }, [unreachable, unreachSearch, unreachStatusFilter]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -340,7 +378,7 @@ export default function DiscoveredInventoryTab({
       )}
 
       {/* Live Scan Node & Sweep Status Banner */}
-      {(offlineNodes.length > 0 || (disc && disc.total > 0 && disc.remaining > 0)) && (
+      {(offlineNodes.length > 0 || activeJobs.length > 0 || Object.keys(pendingJobs).length > 0 || (disc && disc.total > 0 && disc.remaining > 0)) && (
         <div
           className={`rounded-lg border px-4 py-3 text-sm flex flex-wrap items-center justify-between gap-3 ${
             offlineNodes.length > 0
@@ -355,7 +393,7 @@ export default function DiscoveredInventoryTab({
             ) : (
               <Loader2 className="h-4 w-4 mt-0.5 shrink-0 animate-spin text-blue-500" />
             )}
-            <div className="space-y-0.5">
+            <div className="space-y-1">
               {offlineNodes.length > 0 ? (
                 <p className="font-medium">
                   Scan node{" "}
@@ -366,16 +404,40 @@ export default function DiscoveredInventoryTab({
                   {offlineNodes[0]?.last_heartbeat_at ? ` (last heartbeat: ${offlineNodes[0].last_heartbeat_at})` : ""}.
                 </p>
               ) : (
-                <p className="font-medium">Active network discovery sweep in progress on enrolled scan node.</p>
+                <p className="font-medium">
+                  Live discovery & reachability jobs running on{" "}
+                  <span className="font-mono">{nodes.map((n) => n.name).join(", ") || "scan node"}</span>
+                </p>
               )}
-              {disc && disc.total > 0 && (
-                <p className="text-xs opacity-90">
-                  Sweep job #{disc.job_id} ({disc.status}):{" "}
-                  <strong>
-                    {disc.done.toLocaleString()} / {disc.total.toLocaleString()}
-                  </strong>{" "}
-                  addresses checked ({disc.pct}%) — <strong>{disc.remaining.toLocaleString()}</strong> addresses still unswept
-                  {disc.cidrs.length > 0 ? ` across ${disc.cidrs.join(", ")}` : ""}. More hosts will appear once the node resumes.
+              {activeJobs.length > 0 ? (
+                <ul className="text-xs space-y-0.5 opacity-90">
+                  {activeJobs.map((aj) => (
+                    <li key={aj.job_id}>
+                      • <strong>Job #{aj.job_id}</strong> ({aj.kind}): <span className="font-mono">{aj.label}</span>
+                      {aj.total > 0
+                        ? ` — ${aj.done.toLocaleString()} / ${aj.total.toLocaleString()} (${aj.pct}%, ${aj.remaining.toLocaleString()} remaining)`
+                        : " — running"}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                disc &&
+                disc.total > 0 && (
+                  <p className="text-xs opacity-90">
+                    Sweep job #{disc.job_id} ({disc.status}):{" "}
+                    <strong>
+                      {disc.done.toLocaleString()} / {disc.total.toLocaleString()}
+                    </strong>{" "}
+                    addresses checked ({disc.pct}%) — <strong>{disc.remaining.toLocaleString()}</strong> remaining.
+                  </p>
+                )
+              )}
+              {Object.keys(pendingJobs).length > 0 && (
+                <p className="text-xs opacity-80">
+                  Queued next:{" "}
+                  {Object.entries(pendingJobs)
+                    .map(([k, v]) => `${v} ${k.replace("_", " ")}`)
+                    .join(" · ")}
                 </p>
               )}
             </div>
@@ -605,6 +667,75 @@ export default function DiscoveredInventoryTab({
         </Card>
       )}
 
+      {/* Non-Reachability & Failure Reasons Breakdown */}
+      {breakdown.length > 0 && (
+        <Card data-testid="non-reachability-breakdown-card">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base flex items-center gap-2">
+              <ShieldAlert className="h-4 w-4 text-amber-500" />
+              Non-Reachability & Scan Blocker Breakdown
+            </CardTitle>
+            <CardDescription>
+              Exact reasons why discovered or probed assets cannot be fully CBOM-scanned yet (protocol gaps, refused auth, missing credentials, and network errors)
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              {breakdown.map((item) => {
+                const badgeTone: Tone =
+                  item.category === "auth"
+                    ? "red"
+                    : item.category === "protocol"
+                      ? "amber"
+                      : item.category === "credential"
+                        ? "blue"
+                        : "zinc";
+                return (
+                  <button
+                    key={item.code}
+                    type="button"
+                    onClick={() => {
+                      if (item.code === "auth_failed" || item.code.startsWith("net_") || item.code.startsWith("probe_") || item.code === "silent_no_answer") {
+                        setShowUnreachable(true);
+                        const st =
+                          item.code === "auth_failed"
+                            ? "auth_failed"
+                            : item.code.includes("refused")
+                              ? "refused"
+                              : item.code.includes("timeout")
+                                ? "timeout"
+                                : item.code === "silent_no_answer"
+                                  ? "unreachable"
+                                  : "all";
+                        setUnreachStatusFilter(st);
+                        document.getElementById("discovered-unreachable-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                      } else if (item.code.startsWith("linux")) {
+                        pickCard("linux");
+                      } else if (item.code.startsWith("windows")) {
+                        pickCard("windows");
+                      } else if (item.code.startsWith("db_")) {
+                        pickCard("database");
+                      } else if (item.code.startsWith("k8s_") || item.code.startsWith("ad_")) {
+                        pickCard("identity");
+                      } else {
+                        pickCard("tls");
+                      }
+                    }}
+                    className="cursor-pointer text-left rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-blue-500/60 p-3 space-y-1 transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-zinc-900 dark:text-white">{item.label}</span>
+                      <StatusBadge tone={badgeTone}>{item.count.toLocaleString()}</StatusBadge>
+                    </div>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">{item.detail}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Searchable, Filterable Complete Host Table with Reachability & Scan Readiness */}
       <Card id="discovered-hosts-table">
         <CardHeader>
@@ -752,12 +883,20 @@ export default function DiscoveredInventoryTab({
                           <TableCell className="text-xs max-w-sm">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <StatusBadge tone={rs.tone}>{rs.label}</StatusBadge>
+                              {h.last_probe_status && h.last_probe_status !== "ok" && h.last_probe_status !== "ready" && (
+                                <StatusBadge tone="red">Probe: {h.last_probe_status}</StatusBadge>
+                              )}
                               {h.configured_source && (
                                 <span className="text-[11px] text-zinc-500">
                                   {h.configured_source.name} ({h.configured_source.enabled ? h.configured_source.last_test_status : "disabled"})
                                 </span>
                               )}
                             </div>
+                            {h.last_probe_error && (
+                              <p className="mt-1 text-[11px] font-medium text-red-600 dark:text-red-400">
+                                Error: {h.last_probe_error}
+                              </p>
+                            )}
                             {rs.blockers.length > 0 && (
                               <ul className="mt-1 space-y-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
                                 {rs.blockers.map((b, i) => (
@@ -816,54 +955,92 @@ export default function DiscoveredInventoryTab({
         </CardContent>
       </Card>
 
-      {/* Unreachable / Silent / Failed Addresses */}
-      <Card id="discovered-unreachable-section">
+      {/* Unreachable / Silent / Failed Connection Probes */}
+      <Card id="discovered-unreachable-section" data-testid="unreachable-probes-card">
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <CardTitle className="text-base flex items-center gap-2">
-                <ShieldAlert className="h-4 w-4 text-amber-500" />
-                Unreachable / Silent Addresses ({s.unreachable_hosts ?? unreachable.length})
+                <ShieldAlert className="h-4 w-4 text-red-500" />
+                Unreachable & Failed Connection Probes ({filteredUnreachable.length} of {s.unreachable_hosts ?? unreachable.length})
               </CardTitle>
               <CardDescription>
-                Addresses that did not answer on any listed port (filtered, host down, or unassigned) or failed a connection probe — kept out of billable server connections
+                Live connection test failures (auth_failed, refused, timeout, TLS/host-key errors) and silent/filtered addresses with exact error messages
               </CardDescription>
             </div>
-            {unreachable.length > 0 && (
-              <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => setShowUnreachable((v) => !v)}>
-                {showUnreachable ? "Hide list" : `Show ${unreachable.length} recorded`}
-              </Button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {showUnreachable && unreachable.length > 0 && (
+                <>
+                  <Input
+                    value={unreachSearch}
+                    onChange={(e) => setUnreachSearch(e.target.value)}
+                    placeholder="Filter IP, error, status…"
+                    className="w-48 h-8 text-xs"
+                  />
+                  <Select value={unreachStatusFilter} onValueChange={setUnreachStatusFilter}>
+                    <SelectTrigger className="w-36 h-8 text-xs cursor-pointer">
+                      <SelectValue placeholder="Error status" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All error types</SelectItem>
+                      {unreachStatuses.map((st) => (
+                        <SelectItem key={st} value={st}>
+                          {st}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="cursor-pointer"
+                    onClick={() => downloadUnreachableCsv(filteredUnreachable)}
+                  >
+                    <Download className="h-3.5 w-3.5 mr-1.5" />
+                    Export Errors CSV
+                  </Button>
+                </>
+              )}
+              {unreachable.length > 0 && (
+                <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => setShowUnreachable((v) => !v)}>
+                  {showUnreachable ? "Collapse" : `Show ${unreachable.length} recorded`}
+                </Button>
+              )}
+            </div>
           </div>
         </CardHeader>
         {showUnreachable && unreachable.length > 0 && (
           <CardContent>
-            <div className="max-h-72 overflow-y-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Address</TableHead>
-                    <TableHead>Subnet</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Reason</TableHead>
-                    <TableHead>Source</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {unreachable.slice(0, 150).map((u, idx) => (
-                    <TableRow key={`${u.ip}-${idx}`}>
-                      <TableCell className="font-mono text-xs">{u.ip}</TableCell>
-                      <TableCell className="font-mono text-xs text-zinc-500">{u.subnet}</TableCell>
-                      <TableCell>
-                        <StatusBadge tone="red">{u.status}</StatusBadge>
-                      </TableCell>
-                      <TableCell className="text-xs text-zinc-600 dark:text-zinc-300">{u.reason}</TableCell>
-                      <TableCell className="text-xs text-zinc-500">{u.source}</TableCell>
+            {filteredUnreachable.length === 0 ? (
+              <p className="py-6 text-center text-sm text-zinc-500">No unreachable or failed probes match these filters.</p>
+            ) : (
+              <div className="max-h-96 overflow-y-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Address</TableHead>
+                      <TableHead>Subnet</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Exact Error / Non-Reachability Reason</TableHead>
+                      <TableHead>Source / Job</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredUnreachable.slice(0, 200).map((u, idx) => (
+                      <TableRow key={`${u.ip}-${u.status}-${idx}`}>
+                        <TableCell className="font-mono text-xs font-medium">{u.ip}</TableCell>
+                        <TableCell className="font-mono text-xs text-zinc-500">{u.subnet}</TableCell>
+                        <TableCell>
+                          <StatusBadge tone="red">{u.status}</StatusBadge>
+                        </TableCell>
+                        <TableCell className="text-xs text-zinc-700 dark:text-zinc-300">{u.reason}</TableCell>
+                        <TableCell className="text-xs text-zinc-500">{u.source}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
           </CardContent>
         )}
       </Card>
