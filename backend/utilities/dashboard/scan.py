@@ -130,6 +130,14 @@ DAST_CATEGORIES_FIVE = (
     "authorization",
     "session_and_state",
 )
+# Results charts also count the groups a real scan emits (headers, disclosure).
+# Limiting the chart to the five names above hid every finding on the Chola One scan.
+DAST_CHART_CATEGORIES = DAST_CATEGORIES_FIVE + (
+    "information_disclosure",
+    "security_headers_and_hardening",
+    "crypto_and_transport",
+    "api_security",
+)
 DAST_COMPLIANCE_STANDARDS = ("PCI DSS", "ISO 27001", "ISO 27002", "ISO 27003", "ISO 27004")
 DAST_CONFIDENCE_KEYS = ("high", "medium", "low")
 
@@ -1090,7 +1098,7 @@ def generate_scan_dashboard(
             compliance_status_counts = defaultdict(int)
             owasp_counts = defaultdict(int)
             category_counts = defaultdict(int)
-            risk_scores_per_category: dict[str, dict[str, int]] = {c: {"critical": 0, "high": 0, "medium": 0, "low": 0} for c in DAST_CATEGORIES_FIVE}
+            risk_scores_per_category: dict[str, dict[str, int]] = {c: {"critical": 0, "high": 0, "medium": 0, "low": 0} for c in DAST_CHART_CATEGORIES}
             confidence_counts = defaultdict(int)
             risk_sum_per_category: dict[str, float] = defaultdict(float)
             risk_count_per_category: dict[str, int] = defaultdict(int)
@@ -1158,7 +1166,7 @@ def generate_scan_dashboard(
                 cat = (fd.get("category") or "").strip().lower().replace(" ", "_")
                 if not cat:
                     cat = "injection"
-                if cat in DAST_CATEGORIES_FIVE:
+                if cat in DAST_CHART_CATEGORIES:
                     category_counts[cat] += 1
                     risk_scores_per_category[cat][imp] = risk_scores_per_category[cat].get(imp, 0) + 1
                     risk_sum_per_category[cat] += score
@@ -1179,12 +1187,12 @@ def generate_scan_dashboard(
             all_standards = list(DAST_COMPLIANCE_STANDARDS) + [s for s in compliance_status_counts if s not in DAST_COMPLIANCE_STANDARDS]
             compliance_status = {std: compliance_status_counts.get(std, 0) for std in all_standards}
             owasp_top_10_issues = {k: owasp_counts.get(k, 0) for k in OWASP_DAST_KEYS}
-            vulnerability_category_issues_distribution = {c: category_counts.get(c, 0) for c in DAST_CATEGORIES_FIVE}
-            risk_scores_per_category_out = {c: {s: risk_scores_per_category[c].get(s, 0) for s in ("critical", "high", "medium", "low")} for c in DAST_CATEGORIES_FIVE}
+            vulnerability_category_issues_distribution = {c: category_counts.get(c, 0) for c in DAST_CHART_CATEGORIES}
+            risk_scores_per_category_out = {c: {s: risk_scores_per_category[c].get(s, 0) for s in ("critical", "high", "medium", "low")} for c in DAST_CHART_CATEGORIES}
             confidence_distribution = {k: confidence_counts.get(k, 0) for k in DAST_CONFIDENCE_KEYS}
             security_category_assessment = {
                 c: round(risk_sum_per_category[c] / risk_count_per_category[c], 1) if risk_count_per_category[c] > 0 else 0.0
-                for c in DAST_CATEGORIES_FIVE
+                for c in DAST_CHART_CATEGORIES
             }
             compliance_risk_assessment = {
                 std: round(compliance_risk_sum[std] / compliance_risk_count[std], 1) if compliance_risk_count[std] > 0 else 0.0

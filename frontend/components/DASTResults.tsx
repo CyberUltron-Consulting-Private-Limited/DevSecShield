@@ -901,7 +901,7 @@ export default function DASTResults({
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Vulnerability Category Issues Distribution</CardTitle>
-            <CardDescription>Five categories</CardDescription>
+            <CardDescription>Issue count by category</CardDescription>
           </CardHeader>
           <CardContent>
             {vulnCategoryBarData.every((d) => d.count === 0) ? (
