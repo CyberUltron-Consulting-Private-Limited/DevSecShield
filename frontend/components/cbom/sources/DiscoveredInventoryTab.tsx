@@ -1,7 +1,8 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "@/utils/toast";
 import {
   Bar,
   BarChart,
@@ -20,6 +21,7 @@ import {
   Database,
   Download,
   ExternalLink,
+  FlaskConical,
   Globe,
   KeyRound,
   Loader2,
@@ -36,8 +38,14 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { getCbomDiscoveredInventory, type CbomDiscoveredInventoryHost } from "@/utils/backend_api";
+import {
+  getCbomDiscoveredInventory,
+  testAllCbomDiscoveredReachability,
+  type CbomDiscoveredInventoryHost,
+  type CbomTestAllReachabilityResponse,
+} from "@/utils/backend_api";
 
+import { cbomSourcesKeys } from "./keys";
 import { StatusBadge, type Tone } from "./shared";
 
 const OS_COLORS: Record<string, string> = {
@@ -81,12 +89,12 @@ function resolveScanStatus(h: CbomDiscoveredInventoryHost): {
   const status = h.scan_status ?? (h.network_cbom_collected ? "network_only" : "not_scannable");
   const blockers = h.scan_blockers ?? [];
   if (status === "scannable") {
-    return { status, label: "Scannable (Full CBOM)", tone: "green", blockers };
+    return { status, label: "Full CBOM ready", tone: "green", blockers };
   }
   if (status === "network_only") {
-    return { status, label: "Network CBOM only", tone: "blue", blockers };
+    return { status, label: "Network TLS ready", tone: "blue", blockers };
   }
-  return { status, label: "Not scannable", tone: "amber", blockers };
+  return { status, label: "Blocked", tone: "amber", blockers };
 }
 
 function csvEscape(v: string): string {
@@ -145,6 +153,7 @@ export default function DiscoveredInventoryTab({
   teamId: number;
   onNavigate: (tab: string) => void;
 }) {
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [osFilter, setOsFilter] = useState("all");
   const [subnetFilter, setSubnetFilter] = useState("all");
@@ -154,6 +163,7 @@ export default function DiscoveredInventoryTab({
   const [namedOnly, setNamedOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [showUnreachable, setShowUnreachable] = useState(false);
+  const [lastTestAll, setLastTestAll] = useState<CbomTestAllReachabilityResponse | null>(null);
   const pageSize = 50;
 
   const query = useQuery({
@@ -161,6 +171,18 @@ export default function DiscoveredInventoryTab({
     queryFn: () => getCbomDiscoveredInventory(teamId),
     enabled: Number.isFinite(teamId) && teamId > 0,
     refetchInterval: 30_000,
+  });
+
+  const testAllMutation = useMutation({
+    mutationFn: () => testAllCbomDiscoveredReachability(teamId),
+    onSuccess: (res) => {
+      setLastTestAll(res);
+      toast.success(
+        `All-asset reachability started: ${res.network_subnets_queued} subnet TLS/SSH/DB probes queued, ${res.server_tests_queued} server test(s), ${res.idp_tests.length} IdP test(s), ${res.draft_sources_created} draft source(s) synced.`
+      );
+      query.refetch();
+      queryClient.invalidateQueries({ queryKey: cbomSourcesKeys.all(teamId) });
+    },
   });
 
   const data = query.data;
@@ -265,6 +287,20 @@ export default function DiscoveredInventoryTab({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+            disabled={testAllMutation.isPending || hosts.length === 0}
+            onClick={() => testAllMutation.mutate()}
+            data-testid="btn-test-all-reachability"
+          >
+            {testAllMutation.isPending ? (
+              <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
+            ) : (
+              <FlaskConical className="h-4 w-4 mr-1.5" />
+            )}
+            Test Reachability (All Assets)
+          </Button>
           <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => onNavigate("network")}>
             <Network className="h-4 w-4 mr-1.5" />
             Add subnets / sweep
@@ -285,6 +321,23 @@ export default function DiscoveredInventoryTab({
           </Button>
         </div>
       </div>
+
+      {/* Last Test-All Reachability Run Summary */}
+      {lastTestAll && (
+        <div
+          className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2"
+          data-testid="test-all-result-banner"
+        >
+          <span>
+            <strong>All-Asset Reachability Queued:</strong> {lastTestAll.network_subnets_queued} active /24 TLS/SSH/Cert/DB-TLS/LDAPS/K8s-TLS probes ·{" "}
+            {lastTestAll.server_tests_queued} server auth test(s) · {lastTestAll.idp_tests.length} IdP test(s) ·{" "}
+            {lastTestAll.draft_sources_created} draft source(s) created ({lastTestAll.draft_sources_updated} updated).
+          </span>
+          <Button variant="ghost" size="sm" className="h-6 text-xs cursor-pointer" onClick={() => setLastTestAll(null)}>
+            Dismiss
+          </Button>
+        </div>
+      )}
 
       {/* Live Scan Node & Sweep Status Banner */}
       {(offlineNodes.length > 0 || (disc && disc.total > 0 && disc.remaining > 0)) && (
@@ -584,9 +637,9 @@ export default function DiscoveredInventoryTab({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All readiness states</SelectItem>
-                  <SelectItem value="scannable">Scannable (Full CBOM)</SelectItem>
-                  <SelectItem value="network_only">Network CBOM only</SelectItem>
-                  <SelectItem value="not_scannable">Not scannable</SelectItem>
+                  <SelectItem value="scannable">Full CBOM ready</SelectItem>
+                  <SelectItem value="network_only">Network TLS ready</SelectItem>
+                  <SelectItem value="not_scannable">Blocked</SelectItem>
                 </SelectContent>
               </Select>
               <Select

@@ -787,3 +787,382 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
         "certificates": list(certs_seen.values())[:200],
         "identity_and_cloud": [*idps_seen.values(), *cloud_items[:50]],
     }
+
+
+_ENGINE_LABEL_TO_KEY = {
+    "SQL Server": ("mssql", 1433),
+    "Oracle": ("oracle", 1521),
+    "MySQL": ("mysql", 3306),
+    "PostgreSQL": ("postgres", 5432),
+    "Redis": ("redis", 6379),
+    "MongoDB": ("mongodb", 27017),
+}
+
+
+def _unique_source_name(session: Session, team_id: int, base: str) -> str:
+    clean = base.strip()[:60]
+    taken = {
+        str(n).lower()
+        for n in session.exec(select(CbomCollectionSource.name).where(CbomCollectionSource.team_id == team_id)).all()
+    }
+    if clean.lower() not in taken:
+        return clean
+    for i in range(2, 500):
+        cand = f"{clean[:55]}-{i}"
+        if cand.lower() not in taken:
+            return cand
+    return f"{clean[:50]}-{int(utcnow().timestamp()) % 10000}"
+
+
+def sync_discovered_draft_sources(
+    session: Session, team_id: int, user_id: int, now: _dt.datetime
+) -> dict[str, Any]:
+    """Create or refresh disabled draft connections for every discovered asset category (Linux, Windows, AD,
+    Databases, Kubernetes) plus active /24 network_range sources so every asset type shows on its own tab with
+    exact reachability / blocker status without ever billing unconfigured drafts."""
+    inv = build_discovered_inventory(session, team_id)
+    hosts = inv["hosts"]
+
+    nodes = [
+        n for n in session.exec(select(CbomScanNode).where(CbomScanNode.team_id == team_id)).all()
+        if (n.mode or "agentless") != "agent" and n.enrolled_at is not None
+    ]
+    online_nodes = [n for n in nodes if _node_online(n, now)]
+    primary_node = (online_nodes or nodes)[0] if (online_nodes or nodes) else None
+
+    existing = session.exec(
+        select(CbomCollectionSource).where(CbomCollectionSource.team_id == team_id)
+    ).all()
+    by_kind: dict[str, list[CbomCollectionSource]] = {}
+    for s in existing:
+        by_kind.setdefault(s.kind, []).append(s)
+
+    created: list[dict[str, Any]] = []
+    updated: list[dict[str, Any]] = []
+
+    if primary_node is None:
+        return {"created": created, "updated": updated, "active_subnets": [], "inventory": inv}
+
+    # 1. Linux discovered draft (uses node_key, stays disabled until SSH key authorized)
+    linux_ips = sorted({h["ip"] for h in hosts if h["os_family"] in ("linux", "mixed") and h.get("ip")})
+    if linux_ips:
+        linux_chunk = linux_ips[:1000]
+        existing_lin = next(
+            (s for s in by_kind.get("linux_servers", []) if "discovered" in s.name.lower()),
+            None,
+        )
+        if existing_lin is not None:
+            cfg = dict(existing_lin.config or {})
+            if cfg.get("targets") != linux_chunk:
+                cfg["targets"] = linux_chunk
+                existing_lin.config = cfg
+                existing_lin.last_updated = now
+                session.add(existing_lin)
+                updated.append({"id": existing_lin.id, "kind": "linux_servers", "name": existing_lin.name, "targets": len(linux_chunk)})
+        elif not by_kind.get("linux_servers"):
+            name = _unique_source_name(session, team_id, "Discovered Linux Servers")
+            src = CbomCollectionSource(
+                team_id=team_id, owner_user_id=user_id, updated_by_user_id=user_id,
+                kind="linux_servers", name=name, name_lower=name.lower(), node_id=primary_node.id,
+                enabled=False, secret_fields=[],
+                config={"targets": linux_chunk, "port": 22, "login_user": "zs-cbom", "credential_type": "node_key",
+                        "host_key_policy": "tofu", "tier": 1, "parallel": 8, "timeout_s": 300, "window": "network"},
+                last_test_status="never",
+                last_test_summary=f"{len(linux_chunk)} Linux SSH host(s) discovered — authorize scan node SSH key to scan",
+                created_at=now, last_updated=now,
+            )
+            session.add(src)
+            session.flush()
+            created.append({"id": src.id, "kind": "linux_servers", "name": src.name, "targets": len(linux_chunk)})
+
+    # 2. Windows discovered draft (disabled, pending WinRM 5986 + credentials)
+    win_targets = sorted({
+        (h.get("hostname") or h["ip"])
+        for h in hosts
+        if h["os_family"] in ("windows", "mixed") and (h.get("hostname") or h.get("ip"))
+    })
+    if win_targets:
+        win_chunk = win_targets[:1000]
+        winrm_cnt = sum(1 for h in hosts if h["os_family"] in ("windows", "mixed") and h.get("winrm_https"))
+        rdp_cnt = sum(1 for h in hosts if h["os_family"] in ("windows", "mixed") and not h.get("winrm_https"))
+        win_summary = (
+            f"{len(win_chunk)} Windows host(s) discovered ({winrm_cnt} WinRM 5986 ready, {rdp_cnt} RDP-only) — "
+            "enable WinRM HTTPS 5986 & add read-only Windows credentials"
+        )
+        existing_win = next(
+            (s for s in by_kind.get("windows_servers", []) if "discovered" in s.name.lower()),
+            None,
+        )
+        if existing_win is not None:
+            cfg = dict(existing_win.config or {})
+            cfg["targets"] = win_chunk
+            existing_win.config = cfg
+            if not existing_win.enabled:
+                existing_win.last_test_status = "failed"
+                existing_win.last_test_summary = win_summary
+            existing_win.last_updated = now
+            session.add(existing_win)
+            updated.append({"id": existing_win.id, "kind": "windows_servers", "name": existing_win.name, "targets": len(win_chunk)})
+        elif not by_kind.get("windows_servers"):
+            name = _unique_source_name(session, team_id, "Discovered Windows Servers")
+            src = CbomCollectionSource(
+                team_id=team_id, owner_user_id=user_id, updated_by_user_id=user_id,
+                kind="windows_servers", name=name, name_lower=name.lower(), node_id=primary_node.id,
+                enabled=False, secret_fields=[],
+                config={"targets": win_chunk, "port": 5986, "login_user": "svc-zscbom", "credential_type": "password",
+                        "host_key_policy": "tofu", "tier": 1, "parallel": 8, "timeout_s": 300, "window": "network"},
+                last_test_status="failed", last_test_at=now, last_test_summary=win_summary,
+                created_at=now, last_updated=now,
+            )
+            session.add(src)
+            session.flush()
+            created.append({"id": src.id, "kind": "windows_servers", "name": src.name, "targets": len(win_chunk)})
+
+    # 3. Active Directory / LDAPS discovered draft
+    ad_targets = sorted({
+        (h.get("hostname") or h["ip"])
+        for h in hosts
+        if "ldap" in (h.get("services") or []) and (h.get("hostname") or h.get("ip"))
+    })
+    if ad_targets:
+        ad_summary = (
+            f"{len(ad_targets)} Active Directory / LDAPS endpoint(s) discovered — "
+            "add read-only AD bind credentials & enterprise CA PEM"
+        )
+        existing_ad = next(
+            (s for s in by_kind.get("active_directory", []) if "discovered" in s.name.lower()),
+            None,
+        )
+        if existing_ad is not None:
+            cfg = dict(existing_ad.config or {})
+            cfg["targets"] = ad_targets[:100]
+            existing_ad.config = cfg
+            if not existing_ad.enabled:
+                existing_ad.last_test_status = "failed"
+                existing_ad.last_test_summary = ad_summary
+            existing_ad.last_updated = now
+            session.add(existing_ad)
+            updated.append({"id": existing_ad.id, "kind": "active_directory", "name": existing_ad.name, "targets": len(ad_targets[:100])})
+        elif not by_kind.get("active_directory"):
+            name = _unique_source_name(session, team_id, "Discovered Active Directory")
+            src = CbomCollectionSource(
+                team_id=team_id, owner_user_id=user_id, updated_by_user_id=user_id,
+                kind="active_directory", name=name, name_lower=name.lower(), node_id=primary_node.id,
+                enabled=False, secret_fields=[],
+                config={"targets": ad_targets[:100], "port": 636, "login_user": "svc-zscbom", "credential_type": "password",
+                        "host_key_policy": "tofu", "tier": 1, "parallel": 4, "timeout_s": 300, "window": "network"},
+                last_test_status="failed", last_test_at=now, last_test_summary=ad_summary,
+                created_at=now, last_updated=now,
+            )
+            session.add(src)
+            session.flush()
+            created.append({"id": src.id, "kind": "active_directory", "name": src.name, "targets": len(ad_targets[:100])})
+
+    # 4. Discovered Databases (disabled draft per host+engine, capped at 100)
+    existing_db_keys = {
+        (str((s.config or {}).get("host") or "").lower(), str((s.config or {}).get("engine") or "").lower())
+        for s in by_kind.get("database", [])
+    }
+    db_created = 0
+    for h in hosts:
+        if db_created >= 100:
+            break
+        host_addr = h.get("ip") or h.get("hostname")
+        if not host_addr:
+            continue
+        for label in h.get("databases") or []:
+            mapped = _ENGINE_LABEL_TO_KEY.get(label)
+            if not mapped:
+                continue
+            eng, default_port = mapped
+            key = (host_addr.lower(), eng)
+            if key in existing_db_keys:
+                continue
+            existing_db_keys.add(key)
+            name = _unique_source_name(session, team_id, f"Discovered {label} {host_addr}")
+            extra_hint = " & Oracle service name" if eng == "oracle" else ""
+            summary_txt = f"Port {default_port} ({label}) open — add read-only database login{extra_hint} to scan"
+            src = CbomCollectionSource(
+                team_id=team_id, owner_user_id=user_id, updated_by_user_id=user_id,
+                kind="database", name=name, name_lower=name.lower(), node_id=primary_node.id,
+                enabled=False, secret_fields=[],
+                config={"engine": eng, "host": host_addr, "port": default_port, "login": "zs_cbom_ro",
+                        "credential_type": "password", "require_tls": True,
+                        "database_name": "ORCL" if eng == "oracle" else None},
+                last_test_status="failed", last_test_at=now, last_test_summary=summary_txt,
+                created_at=now, last_updated=now,
+            )
+            session.add(src)
+            session.flush()
+            created.append({"id": src.id, "kind": "database", "name": src.name, "host": host_addr, "engine": eng})
+            db_created += 1
+
+    # 5. Discovered Kubernetes API endpoints (disabled draft per host, capped at 50)
+    existing_k8s_urls = {
+        str((s.config or {}).get("api_url") or "").lower().rstrip("/")
+        for s in by_kind.get("kubernetes", [])
+    }
+    k8s_created = 0
+    for h in hosts:
+        if k8s_created >= 50:
+            break
+        if "kubernetes" not in (h.get("services") or []) and 6443 not in (h.get("ports") or []):
+            continue
+        host_addr = h.get("ip") or h.get("hostname")
+        if not host_addr:
+            continue
+        api_url = f"https://{host_addr}:6443"
+        if api_url.lower() in existing_k8s_urls:
+            continue
+        existing_k8s_urls.add(api_url.lower())
+        name = _unique_source_name(session, team_id, f"Discovered K8s {host_addr}")
+        src = CbomCollectionSource(
+            team_id=team_id, owner_user_id=user_id, updated_by_user_id=user_id,
+            kind="kubernetes", name=name, name_lower=name.lower(), node_id=primary_node.id,
+            enabled=False, secret_fields=[],
+            config={"api_url": api_url, "credential_type": "kubeconfig", "tier": 1},
+            last_test_status="failed", last_test_at=now,
+            last_test_summary="Kubernetes API 6443 open — upload read-only kubeconfig to scan",
+            created_at=now, last_updated=now,
+        )
+        session.add(src)
+        session.flush()
+        created.append({"id": src.id, "kind": "kubernetes", "name": src.name, "api_url": api_url})
+        k8s_created += 1
+
+    # 6. Active /24 network_range sources for passwordless TLS/Cert/SSH/DB-TLS/LDAPS/K8s-TLS/IKE probing
+    existing_cidrs = {
+        str((s.config or {}).get("cidr") or "").strip(): s
+        for s in by_kind.get("network_range", [])
+    }
+    active_24_sources: list[CbomCollectionSource] = []
+    seen_24: set[str] = set()
+    for h in hosts:
+        sub = h.get("subnet") or ""
+        if not sub.endswith("/24") or sub in seen_24:
+            continue
+        seen_24.add(sub)
+        if sub in existing_cidrs:
+            active_24_sources.append(existing_cidrs[sub])
+        else:
+            name = _unique_source_name(session, team_id, f"discovered-{sub.replace('/', '-')}")
+            src = CbomCollectionSource(
+                team_id=team_id, owner_user_id=user_id, updated_by_user_id=user_id,
+                kind="network_range", name=name, name_lower=name.lower(), node_id=primary_node.id,
+                enabled=True, secret_fields=[], config={"cidr": sub, "mode": "full"},
+                last_test_status="never", created_at=now, last_updated=now,
+            )
+            session.add(src)
+            session.flush()
+            existing_cidrs[sub] = src
+            active_24_sources.append(src)
+            created.append({"id": src.id, "kind": "network_range", "name": src.name, "cidr": sub})
+
+    return {
+        "created": created,
+        "updated": updated,
+        "active_24_sources": active_24_sources,
+        "primary_node": primary_node,
+        "inventory": inv,
+    }
+
+
+def queue_all_asset_reachability_tests(
+    session: Session, team_id: int, user_id: int, now: _dt.datetime
+) -> dict[str, Any]:
+    """One-click all-asset reachability & protocol verification:
+    1. Syncs disabled draft sources for Windows, AD, Databases, Kubernetes, Linux, and active /24 ranges.
+    2. Queues passwordless TLS/Cert/SSH/RDP-TLS/DB-TLS/LDAPS/K8s-TLS/IKE collect probes on every active /24 subnet
+       (skipping ranges already collected in the last 6h or already queued).
+    3. Queues live auth/connection tests on runnable server/DB/K8s/AD sources (including Linux node_key).
+    (Live cloud IdP tests are executed by the router immediately after commit.)"""
+    from backend.utilities.cbom_sources import jobs as J
+    from backend.utilities.cbom_sources.settings import get_or_create_settings
+
+    synced = sync_discovered_draft_sources(session, team_id, user_id, now)
+    settings = get_or_create_settings(session, team_id)
+    exclusions = J._snapshot_exclusions(settings)
+
+    # Active /24 subnets: queue passwordless protocol/TLS/SSH/Cert/DB-TLS/LDAPS/K8s-TLS/IKE collect jobs
+    open_collect_source_ids = {
+        int(sid)
+        for sid in session.exec(
+            select(CbomCollectionJob.source_id).where(
+                CbomCollectionJob.team_id == team_id,
+                CbomCollectionJob.kind == "collect",
+                CbomCollectionJob.status.in_(("pending", "claimed")),  # type: ignore[attr-defined]
+                CbomCollectionJob.source_id.is_not(None),  # type: ignore[union-attr]
+            )
+        ).all()
+        if sid is not None
+    }
+    cutoff = now - _dt.timedelta(hours=6)
+    recently_collected_ids = {
+        int(sid)
+        for sid in session.exec(
+            select(CbomCollectionJob.source_id).where(
+                CbomCollectionJob.team_id == team_id,
+                CbomCollectionJob.kind == "collect",
+                CbomCollectionJob.status == "success",
+                CbomCollectionJob.finished_at >= cutoff,  # type: ignore[operator]
+                CbomCollectionJob.source_id.is_not(None),  # type: ignore[union-attr]
+            )
+        ).all()
+        if sid is not None
+    }
+
+    network_jobs_queued: list[dict[str, Any]] = []
+    if not settings.stop_all_network:
+        for src in synced["active_24_sources"]:
+            if not src.enabled or src.node_id is None or src.id is None:
+                continue
+            if src.id in open_collect_source_ids or src.id in recently_collected_ids:
+                continue
+            job = CbomCollectionJob(
+                team_id=team_id, source_id=src.id, node_id=src.node_id, kind="collect",
+                params={"exclusions": exclusions, "conn_v": J.connection_version(src), "source_name": src.name},
+                source_version=src.row_version, weight_c=0, created_by_user_id=user_id, created_at=now,
+            )
+            session.add(job)
+            session.flush()
+            network_jobs_queued.append({"job_id": job.id, "source_id": src.id, "cidr": (src.config or {}).get("cidr")})
+
+    # Queue test_connection for runnable non-network node sources (enabled sources with secrets, or linux node_key)
+    all_sources = session.exec(
+        select(CbomCollectionSource).where(CbomCollectionSource.team_id == team_id)
+    ).all()
+    source_tests_queued: list[dict[str, Any]] = []
+    idp_source_ids: list[int] = []
+    for src in all_sources:
+        if src.kind == "idp" and src.enabled and src.id is not None:
+            idp_source_ids.append(src.id)
+            continue
+        if src.kind == "network_range" or src.node_id is None or src.id is None:
+            continue
+        cfg = src.config if isinstance(src.config, dict) else {}
+        is_node_key_linux = src.kind == "linux_servers" and cfg.get("credential_type") == "node_key"
+        has_creds = bool(src.secret_fields) or cfg.get("credential_type") in ("node_key", "vault", "ssh_ca")
+        if not (is_node_key_linux or (src.enabled and has_creds)):
+            continue
+        job = J.create_test_job(session, src, settings, user_id, now)
+        source_tests_queued.append({"job_id": job.id, "source_id": src.id, "kind": src.kind, "name": src.name})
+
+    return {
+        "draft_sources_created": len(synced["created"]),
+        "draft_sources_updated": len(synced["updated"]),
+        "created_by_kind": _count_by_kind(synced["created"]),
+        "network_subnets_queued": len(network_jobs_queued),
+        "network_jobs": network_jobs_queued[:20],
+        "server_tests_queued": len(source_tests_queued),
+        "server_test_jobs": source_tests_queued,
+        "idp_source_ids": idp_source_ids,
+    }
+
+
+def _count_by_kind(items: list[dict[str, Any]]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for item in items:
+        k = str(item.get("kind") or "other")
+        out[k] = out.get(k, 0) + 1
+    return out
+

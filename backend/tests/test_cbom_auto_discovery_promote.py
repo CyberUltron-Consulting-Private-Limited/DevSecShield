@@ -384,4 +384,58 @@ def test_discovered_inventory_tracks_unreachable_hosts_and_validated_source(api,
     assert d["discovery_status"]["remaining"] == 45534
 
 
+def test_inventory_test_all_creates_drafts_for_all_asset_types_and_queues_probes(api, world):
+    from sqlmodel import Session, select
+    from backend.new_models import CbomCollectionJob, CbomCollectionSource
+    from backend.utilities.cbom_sources.planning import plan_run
+    from backend.utilities.cbom_sources.settings import get_or_create_settings
+    from backend.utilities.cbom_sources.common import utcnow
+
+    nid = _make_node(api, world)
+    _seed_job_assets(world[0], 1, nid, "discovery", [
+        {"asset_type": "open_port", "target": "10.9.18.10", "location": "10.9.18.10:22", "protocol": "ssh",
+         "facts": {"port": 22, "protocol": "ssh", "os_guess": "linux"}},
+        {"asset_type": "open_port", "target": "10.9.18.20", "location": "10.9.18.20:3389", "protocol": "rdp",
+         "facts": {"port": 3389, "protocol": "rdp", "os_guess": "windows", "hostname": "win01.chola.local"}},
+        {"asset_type": "open_port", "target": "10.9.18.30", "location": "10.9.18.30:1433", "protocol": "tds",
+         "facts": {"port": 1433, "protocol": "tds", "os_guess": "windows"}},
+        {"asset_type": "open_port", "target": "10.9.18.40", "location": "10.9.18.40:6443", "protocol": "tls",
+         "facts": {"port": 6443, "protocol": "tls", "os_guess": "network"}},
+        {"asset_type": "open_port", "target": "10.9.57.71", "location": "10.9.57.71:636", "protocol": "tls",
+         "facts": {"port": 636, "protocol": "tls", "os_guess": "network", "hostname": "dc05.chola.local"}},
+    ])
+
+    r = api("POST", "/1/cbom/sources/inventory/test-all")
+    assert r.status_code == 200, r.text
+    res = r.json()
+    assert res["draft_sources_created"] >= 6  # linux, windows, ad, db, k8s, 2 active /24 network ranges
+    assert res["network_subnets_queued"] == 2  # 10.9.18.0/24 and 10.9.57.0/24
+    assert res["server_tests_queued"] == 1     # linux node_key test queued
+
+    with Session(world[0]) as s:
+        sources = s.exec(select(CbomCollectionSource).where(CbomCollectionSource.team_id == 1)).all()
+        kinds = {x.kind for x in sources}
+        assert {"linux_servers", "windows_servers", "active_directory", "database", "kubernetes", "network_range"} <= kinds
+        # All discovered non-network drafts must be disabled so they are never billed
+        for x in sources:
+            if x.kind != "network_range":
+                assert x.enabled is False, f"{x.kind}:{x.name} should stay disabled until credentials are added"
+        # Plan run must not bill disabled drafts
+        plan = plan_run(s, 1, get_or_create_settings(s, 1), utcnow())
+        for item in plan.items:
+            if item.kind != "network_range":
+                assert item.credits_c == 0
+        # Collect jobs queued with weight_c=0
+        collect_jobs = s.exec(select(CbomCollectionJob).where(CbomCollectionJob.team_id == 1, CbomCollectionJob.kind == "collect")).all()
+        assert len(collect_jobs) == 2
+        assert all(j.weight_c == 0 for j in collect_jobs)
+
+    # Every created draft source must serialize cleanly through the public sources API (Servers, K8s & DBs tabs)
+    for grp in ("servers", "databases", "kubernetes", "network"):
+        rl = api("GET", f"/1/cbom/sources/items?group={grp}")
+        assert rl.status_code == 200, rl.text
+        assert len(rl.json()["sources"]) >= 1
+
+
+
 

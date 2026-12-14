@@ -5512,6 +5512,25 @@ const getCbomDiscoveredInventory = async (team_id: number): Promise<CbomDiscover
     return response.data as CbomDiscoveredInventory
 }
 
+export interface CbomTestAllReachabilityResponse {
+    draft_sources_created: number
+    draft_sources_updated: number
+    created_by_kind: Record<string, number>
+    network_subnets_queued: number
+    server_tests_queued: number
+    idp_tests: { source_id: number; status?: string; message?: string }[]
+}
+
+const testAllCbomDiscoveredReachability = async (team_id: number): Promise<CbomTestAllReachabilityResponse> => {
+    try {
+        const response = await api.post(`${cbomSourcesBase(team_id)}/inventory/test-all`)
+        return response.data as CbomTestAllReachabilityResponse
+    } catch (error) {
+        showErrorToast(error, "Error starting all-asset reachability test")
+        throw error
+    }
+}
+
 const getCbomJobDiscovered = async (team_id: number, job_id: number): Promise<CbomDiscoveredSummary> => {
     const response = await api.get(`${cbomSourcesBase(team_id)}/jobs/${job_id}/discovered`)
     return response.data as CbomDiscoveredSummary
@@ -6099,6 +6118,7 @@ export {
     startCbomDiscovery,
     autoDetectCbomSubnets,
     getCbomDiscoveredInventory,
+    testAllCbomDiscoveredReachability,
     getCbomJobDiscovered,
     promoteCbomJobDiscovered,
     updateCbomEvidenceArea,
