@@ -43,9 +43,15 @@ const TEXT = {
     example: "RSA-1024 · asymmetric · weak · not quantum safe · High · payments-api.",
   },
   // ────────────────────────────────────────────────────────────── CBOM code-scan results (components/CbomResults.tsx)
+  // src: frontend/components/cbom/results/views/SummaryKpis.tsx:107-120 — the seven KPI tiles at the top of a code scan (pre-staging QA 3, N16)
+  "cbom.res.summary": {
+    what: "The scan's headline figures, first on the page: crypto assets, weak, quantum vulnerable, certificates, keys, quantum ready and the risk score, the same tiles and values a Sources run's summary shows.",
+    why: "Says how exposed the scanned code is before you scroll to any chart or finding.",
+    example: "57 crypto assets · 16 weak · 9 quantum vulnerable · risk score 52 · D (of 100, high risk).",
+  },
   // src: backend/utilities/cbom_sources/cbom_metrics.py:166-174, backend/utilities/dashboard/scan.py:1207-1208 — every row of the inventory table: findings and clean inventory
   "cbom.res.kpi.assets": {
-    what: "Every cryptographic asset this scan found: algorithms, keys, certificates, protocols and libraries in use, whether or not it is a finding.",
+    what: "Every row of the inventory table: algorithms, keys, certificates and protocols, plus the crypto libraries and TLS-verification settings in use, whether or not it is a finding. The CycloneDX file counts only its cryptographic-asset components (libraries are its library components, TLS-verification settings its platform components), so its count can be a few lower; the PDF counts the same rows as this tile.",
     why: "This is your cryptographic bill of materials; everything else on the page is a view of it.",
     example: "57 assets: 41 clean (such as AES-256-GCM) and 16 findings.",
   },
@@ -79,11 +85,11 @@ const TEXT = {
     why: "It tracks your post-quantum migration in one number.",
     example: "12 judged: 9 safe, 2 RSA, 1 DES: 9 / 12 = 75%.",
   },
-  // src: backend/utilities/cbom_sources/cbom_metrics.py:26, backend/utilities/cbom_sources/cbom_metrics.py:82-88 — 0-10 over findings: critical 9, high 7, medium 5, low 2
+  // src: aibom/src/aibom/score/posture.py:31-44, backend/utilities/cbom_sources/cbom_metrics.py:87-99 — the engine's one posture formula and the backend wrapper the API and PDF call
   "cbom.res.kpi.avg_risk": {
-    what: "The average risk over this scan's findings, 0 to 10: Critical 9, High 7, Medium 5, Low 2. Clean inventory is left out. One decimal.",
-    why: "A quick severity summary that can be compared across scans.",
-    example: "1 Critical and 1 Low: (9 + 2) / 2 = 5.5.",
+    what: "This scan's risk score, 0 to 100, with its grade and words: 4 x (10 per Critical + 5 per High + 2 per Medium + 1 per Low finding), at most 100, set by the worst severity found: any Critical 70+, any High 50–69, any Medium 15–49, Low only 0–14. Clean inventory is left out. \"Not assessed\" when the scan inventoried no crypto asset. The PDF headline shows the same.",
+    why: "One score for the whole scan that never claims a worse posture than its worst finding.",
+    example: "1 High, 1 Medium and 2 Low: 4 x (5 + 2 + 2) = 36, raised to 50 by the High floor: grade D, High risk.",
   },
   // src: backend/utilities/dashboard/scan.py:1233-1239 — finding rows by status
   "cbom.res.remediation": {
@@ -292,9 +298,9 @@ const TEXT = {
   },
   // src: frontend/components/cbom/CbomCryptoCharts.tsx:273-278,719, frontend/components/cbom/CbomCryptoCharts.tsx:716-725 — 2025 signing, 2030 networking, 2033 OS, 2035 all NSS
   "cbom.chart.cnsa": {
-    what: "The NSA CNSA 2.0 dates by which systems should use quantum-resistant algorithms: software and firmware signing 2025, networking and traditional protocols 2030, operating systems 2033, all national security systems 2035.",
+    what: "NSA CNSA 2.0 dates for quantum-resistant algorithms (advisory, Sept 2022): per category, prefer by and use exclusively by. Signing 2025/2030, networking 2026/2030, operating systems 2027/2033, all NSS by 2035. The CNSA 2.0 FAQ adds: new acquisitions compliant from 1 Jan 2027, mandated from 31 Dec 2031.",
     why: "Many regulators and vendors plan against these dates.",
-    example: "A VPN gateway falls under networking: 2030.",
+    example: "A VPN gateway is networking equipment: prefer quantum-resistant algorithms by 2026, use them exclusively by 2030.",
   },
   // src: frontend/components/cbom/CbomCryptoCharts.tsx:743-750 — replacement per algorithm
   "cbom.chart.replacements": {

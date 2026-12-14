@@ -43,6 +43,33 @@ console = Console(markup=False)
 
 _MAX_RECORDED_REFUSALS = 50
 
+# Public CMP/CDN hosts Flutter banking logins often need before OTP UI / Session
+# Import verify hydrates. Pinned best-effort during otp_form AND session auth
+# (see ScanEgress.allow_hosts / establish_session); never expands crawl/nuclei
+# intent — Chromium just stops refusing these CONNECT targets.
+# Round 3 (cholaone): api-gateway.consent.in after Allow All; Firebase + GTM for
+# the Flutter shell; session verify also needs gstatic/consent during reload.
+# Split into Flutter CanvasKit/Font runtime CDNs vs auth-phase consent/tracking
+# hosts so scanning can keep CanvasKit pinned when Nuclei does not emit global
+# non-origin-scoped setheader credentials, while still unpinning everything when
+# Cookie/Authorization setheader actions are active.
+FLUTTER_CANVASKIT_CDN_HOSTS: frozenset[str] = frozenset({
+    "www.gstatic.com",
+    "fonts.gstatic.com",
+    "fonts.googleapis.com",
+})
+
+AUTH_TRACKING_CDN_HOSTS: frozenset[str] = frozenset({
+    "sdk.consent.in",
+    "collector.consent.in",
+    "api-gateway.consent.in",
+    "www.googletagmanager.com",
+    "firebase.googleapis.com",
+    "firebaseinstallations.googleapis.com",
+})
+
+AUTH_LOGIN_CDN_HOSTS: frozenset[str] = AUTH_TRACKING_CDN_HOSTS | FLUTTER_CANVASKIT_CDN_HOSTS
+
 
 class EgressRefused(ConnectionRefusedError):
     """A scan connection to a host or address outside the scan's checked scope."""
@@ -63,6 +90,7 @@ class ScanEgress:
         resolve: Callable[[str], list[str]] = system_resolve,
     ):
         self.rules = rules if rules is not None else operator_allowlist()
+        self._resolve = resolve
         self.pinned: dict[str, tuple[str, ...]] = {}
         for url in urls:
             if not url or not str(url).strip():
@@ -74,18 +102,73 @@ class ScanEgress:
         if not self.pinned:
             raise DastSsrfError("The scan has no URL to connect to")
         self._addresses = frozenset(str(normalise(ipaddress.ip_address(a))) for v in self.pinned.values() for a in v)
+        self._extra_hosts: set[str] = set()
+        self.phase: str = ""
         self._lock = threading.Lock()
         self.refusals: list[dict] = []
         self.refusal_count = 0
+
+    def set_phase(self, phase: str) -> None:
+        """Set optional scan phase label included in egress refusal logs."""
+        with self._lock:
+            self.phase = str(phase or "").strip()
+
+    def allow_hosts(self, hosts: list[str] | tuple[str, ...] | frozenset[str] | set[str]) -> list[str]:
+        """Best-effort pin extra public hosts (auth-phase CMP/CDN). Soft-skips resolve/SSRF failures."""
+        added: list[str] = []
+        for raw in hosts:
+            key = _host_key(str(raw or ""))
+            if not key:
+                continue
+            with self._lock:
+                if key in self.pinned:
+                    continue
+            try:
+                addrs = tuple(checked_addresses(key, self.rules, self._resolve))
+            except Exception as exc:
+                console.print(
+                    f"DAST auth CDN pin skipped: {key} ({exc})",
+                    style="yellow",
+                )
+                continue
+            with self._lock:
+                if key in self.pinned:
+                    continue
+                self.pinned[key] = addrs
+                self._extra_hosts.add(key)
+                self._addresses = frozenset(self._addresses | {str(normalise(ipaddress.ip_address(a))) for a in addrs})
+            added.append(key)
+        return added
+
+    def unpin_hosts(self, hosts: list[str] | tuple[str, ...] | frozenset[str] | set[str]) -> list[str]:
+        """Remove ONLY hosts previously added via allow_hosts(); initial scan-scope hosts are never removed."""
+        removed: list[str] = []
+        with self._lock:
+            for raw in hosts:
+                key = _host_key(str(raw or ""))
+                if not key or key not in self._extra_hosts:
+                    continue
+                self._extra_hosts.discard(key)
+                self.pinned.pop(key, None)
+                removed.append(key)
+            if removed:
+                self._addresses = frozenset(
+                    str(normalise(ipaddress.ip_address(a)))
+                    for v in self.pinned.values()
+                    for a in v
+                )
+        return removed
 
     # ------------------------------------------------------------------ policy
     def addresses_for(self, host: str) -> tuple[str, ...]:
         """The checked addresses a connection to ``host`` may use. Raises EgressRefused."""
         key = _host_key(host)
-        if key in self.pinned:
-            return self.pinned[key]
+        with self._lock:
+            if key in self.pinned:
+                return self.pinned[key]
+            addrs_snapshot = self._addresses
         literal = literal_address(key)
-        if literal is not None and str(normalise(literal)) in self._addresses:
+        if literal is not None and str(normalise(literal)) in addrs_snapshot:
             return (str(literal),)
         reason = ("is not a checked address of this scan's hosts" if literal is not None
                   else "is not in this scan's scope")
@@ -94,11 +177,15 @@ class ScanEgress:
 
     def _record(self, destination: str, reason: str) -> None:
         with self._lock:
+            phase = self.phase
             self.refusal_count += 1
-            entry = {"destination": destination[:200], "reason": reason}
+            entry: dict[str, str] = {"destination": destination[:200], "reason": reason}
+            if phase:
+                entry["phase"] = phase
             if len(self.refusals) < _MAX_RECORDED_REFUSALS and entry not in self.refusals:
                 self.refusals.append(entry)
-        console.print(f"DAST egress refused: {destination[:200]} ({reason})", style="bold red")
+        phase_suffix = f" [phase={phase}]" if phase else ""
+        console.print(f"DAST egress refused: {destination[:200]} ({reason}){phase_suffix}", style="bold red")
 
     def connect(self, host: str, port: int, timeout: float | None = None) -> socket.socket:
         """A TCP connection to ``host``:``port`` at one of its checked addresses (never re-resolved)."""
@@ -128,7 +215,7 @@ class ScanEgress:
             _PinnedHTTPHandler(self),
             _PinnedHTTPSHandler(self),
             urllib.request.HTTPDefaultErrorHandler(),
-            urllib.request.HTTPRedirectHandler(),
+            _SameOriginHeaderRedirectHandler(),
             urllib.request.HTTPErrorProcessor(),
         ):
             opener.add_handler(handler)
@@ -136,6 +223,39 @@ class ScanEgress:
 
     def urlopen(self, request: urllib.request.Request | str, timeout: float = 15):
         return self.opener().open(request, timeout=timeout)
+
+
+_SAFE_CROSS_ORIGIN_HEADERS = frozenset({
+    "accept",
+    "accept-encoding",
+    "accept-language",
+    "cache-control",
+    "pragma",
+    "user-agent",
+})
+
+
+def _origin_tuple(url: str) -> tuple[str, str, int]:
+    parsed = urllib.parse.urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port if parsed.port is not None else (443 if scheme == "https" else (80 if scheme == "http" else 0))
+    return (scheme, host, port)
+
+
+class _SameOriginHeaderRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Strip Cookie, Authorization, and custom auth headers whenever a redirect changes (scheme, host, port)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None and _origin_tuple(req.full_url) != _origin_tuple(new_req.full_url):
+            for attr in ("headers", "unredirected_hdrs"):
+                hdr_map = getattr(new_req, attr, None)
+                if isinstance(hdr_map, dict):
+                    for key in list(hdr_map.keys()):
+                        if key.lower() not in _SAFE_CROSS_ORIGIN_HEADERS:
+                            del hdr_map[key]
+        return new_req
 
 
 def _pinned_create_connection(egress: ScanEgress):

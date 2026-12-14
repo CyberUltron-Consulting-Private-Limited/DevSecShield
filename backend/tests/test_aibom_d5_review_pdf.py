@@ -60,10 +60,11 @@ def test_bank_pdf_names_no_healthcare_requirement(tmp_path, bank_payload):
 def test_one_model_count(bank_payload):
     rows = dict(_bom_scope_rows(bank_payload))
     in_use = [r for r in bank_payload["results"] if r["component_name"] in ("gpt-4o", "Qwen2.5-1.5B-Instruct")]
-    assert rows["Models in use"] == str(len(in_use)) == "2"  # not the catalog names kept in the BOM
+    # not the catalog names (QA3 N3: no longer components; metadata properties)
+    assert rows["Models"] == f"{len(in_use)} ({len(in_use)} in use)" == "2 (2 in use)"
 
 
-def test_weight_files_are_counted_apart():
+def test_weight_files_are_counted_in_the_one_model_count():
     bom = {"components": [
         {"type": "machine-learning-model", "name": "gpt-4o",
          "properties": [{"name": "model:reference_type", "value": "usage"}]},
@@ -73,7 +74,9 @@ def test_weight_files_are_counted_apart():
          "properties": [{"name": "model:reference_type", "value": "catalog"}]},
     ], "services": []}
     rows = dict(_bom_scope_rows({"ai_bom_json": bom}))
-    assert (rows["Models in use"], rows["Model weight files"]) == ("1", "1")
+    # the results page counts the weight file as a model: the PDF too, split in words (QA3 N3); a catalog name an
+    # older BOM still lists as a component is not counted
+    assert rows["Models"] == "2 (1 in use, 1 weight file)"
 
 
 def test_pdf_grade_word_is_the_engine_band(tmp_path, bank_payload):

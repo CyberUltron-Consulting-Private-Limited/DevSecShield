@@ -48,6 +48,7 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -124,6 +125,37 @@ def density_problem(containers: int, commas: int, size: int) -> str | None:
     return None
 
 
+# A surrogate escape (\\uD800-\\uDFFF) in the text: only then can a parsed string hold a lone surrogate. Whether one is
+# lone is judged on the parsed strings (``_lone_surrogate``), not on the text, where "C:\\\\uD800" is an escaped
+# backslash and the letters uD800, not an escape (RFC 7493 section 2.1).
+_SURROGATE_ESCAPE = re.compile(r"\\u[dD][89a-fA-F][0-9a-fA-F]{2}")
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _lone_surrogate(value: Any) -> Optional[str]:
+    """The first lone surrogate in a parsed document's strings (values and member names), as ``\\uXXXX``."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            hit = _SURROGATE.search(item)
+            if hit:
+                return f"\\u{ord(hit.group(0)):04x}"
+        elif isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return None
+
+
+def _not_utf8(exc: UnicodeDecodeError) -> "NotJSON":
+    """A body that is not UTF-8, in words (not Python's codec message)."""
+    bad = exc.object[exc.start:exc.start + 1].hex() if isinstance(exc.object, (bytes, bytearray)) else ""
+    return NotJSON(f"not JSON: the file is not UTF-8 text (invalid byte 0x{bad} at offset {exc.start}); "
+                   "a BOM is UTF-8 JSON (RFC 8259 section 8.1)")
+
+
 def loads(data: "bytes | str") -> Any:
     """Parse JSON as I-JSON (RFC 7493): UTF-8, no duplicate member names, no NaN / Infinity, numbers inside the double
     range, integers inside +-(2^53 - 1). Raises ``InputError`` otherwise (the strict reading every check here uses),
@@ -134,10 +166,19 @@ def loads(data: "bytes | str") -> Any:
             density_problem(data.count(b"{") + data.count(b"["), data.count(b","), len(data))
         if dense:  # counted on what was given: a refused body is never decoded or parsed
             raise InputError(dense)
-        text = data.decode("utf-8") if isinstance(data, (bytes, bytearray)) else data
-        return json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_no_constant, parse_float=_finite,
-                          parse_int=_bounded_int)
-    except InputError:
+        try:
+            text = data.decode("utf-8") if isinstance(data, (bytes, bytearray)) else data
+        except UnicodeDecodeError as exc:
+            raise _not_utf8(exc) from None
+        doc = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_no_constant, parse_float=_finite,
+                         parse_int=_bounded_int)
+        if _SURROGATE_ESCAPE.search(text):
+            lone = _lone_surrogate(doc)
+            if lone:  # Python reads it, no UTF-8 encoder writes it (staging QA N8: a raw codec error came back)
+                raise InputError(f"the escape {lone} is a lone UTF-16 surrogate, not a Unicode character: "
+                                 "not I-JSON (RFC 7493), refused")
+        return doc
+    except (InputError, NotJSON):
         raise
     except RecursionError:
         raise InputError("the JSON is nested too deeply") from None
@@ -152,7 +193,13 @@ def loads_file(fh: Any) -> Any:
     try:
         text = fh.read().decode("utf-8")  # the bytes object is released as soon as it is decoded
     except UnicodeDecodeError as exc:
-        raise NotJSON(f"not JSON: {str(exc)[:200]}") from None
+        raise _not_utf8(exc) from None
+    # A UTF-8 byte-order mark before the JSON (a file saved by a Windows editor) is not part of the document: it is
+    # skipped, as RFC 8259 section 8.1 allows a parser to. The embedded signature covers the canonical JSON (RFC 8785),
+    # which the mark is not part of, so the genuine file still verifies (staging QA N8); ``sha256`` stays the digest
+    # of the bytes sent.
+    if text.startswith("\ufeff"):
+        text = text[1:]
     return loads(text)
 
 
@@ -753,7 +800,7 @@ def verify_pack(path: str, keys: Optional[Dict[str, Dict[str, Any]]] = None, *,
             checks.append({"check": f"detached {name}",
                            **verify_detached_digest(hashed[name[:-4]], sig, keys, None, data)})
     out: Dict[str, Any] = {"valid": all(c.get("valid") for c in checks), "checks": checks,
-                           "trusted_keys": not (own or keys_from_pack)}
+                           "trusted_keys": not (own or keys_from_pack), "subject": subject_of(manifest)}
     if own or keys_from_pack:
         out["keys"] = {kid: "sha256:" + thumbprint(jwk) for kid, jwk in keys.items()}
         out["note"] = UNTRUSTED_WARNING
@@ -830,10 +877,14 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         from_pack = True
     if args.cmd == "bom":
         with open(args.file, "rb") as fh:
-            result = verify_bom(fh.read(), keys or {})
+            data = fh.read()
+        result = verify_bom(data, keys or {})
+        result["subject"] = _subject_of_bytes(data)
     elif args.cmd == "detached":
         with open(args.file, "rb") as fh, open(args.signature, "rb") as sg:
-            result = verify_detached(fh.read(), sg.read(), keys or {})
+            data = fh.read()
+            result = verify_detached(data, sg.read(), keys or {})
+        result["subject"] = _subject_of_bytes(data)
     else:
         result = verify_pack(args.path, keys, keys_from_pack=from_pack)
     if args.cmd != "pack":
@@ -855,9 +906,35 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         print("!" * 100, file=sys.stderr)
         print("NOT VERIFIED (UNTRUSTED KEY): the signatures match keys that came with the pack", file=sys.stderr)
         return EXIT_UNTRUSTED
-    print("VERIFIED" + (" (with keys from the pack, accepted by --trust-pack-keys)" if from_pack else ""),
-          file=sys.stderr)
+    print("VERIFIED" + (" (with keys from the pack, accepted by --trust-pack-keys)" if from_pack else "")
+          + subject_line(result.get("subject")), file=sys.stderr)
     return EXIT_OK
+
+
+def _subject_of_bytes(data: bytes) -> Dict[str, Any]:
+    try:
+        return subject_of(loads(data))
+    except (InputError, ValueError):
+        return {}
+
+
+def subject_line(subject: Any) -> str:
+    """": cbom scan 65, team 1, serial urn:uuid:…" — what the verified file says it belongs to. One deployment key
+    signs every team's files, so VERIFIED alone does not say whose scan this is (staging QA round 3, m-Q2-9)."""
+    if not isinstance(subject, dict) or not subject or subject.get("ambiguous"):
+        return ": the file names no single scan, run or team" if isinstance(subject, dict) and subject else ""
+    parts = []
+    kind = subject.get("kind") or subject.get("scan_type")
+    if subject.get("scan_id") is not None:
+        parts.append(f"{kind + ' ' if kind else ''}scan {subject['scan_id']}")
+    if subject.get("run_id") is not None:
+        parts.append(f"{'' if parts or not kind else kind + ' '}run {subject['run_id']}")
+    if subject.get("team_id") is not None:
+        parts.append(f"team {subject['team_id']}")
+    for key, label in (("serial", "serial"), ("bom_serial", "BOM serial")):
+        if subject.get(key):
+            parts.append(f"{label} {subject[key]}")
+    return (": " + ", ".join(parts)) if parts else ""
 
 
 if __name__ == "__main__":

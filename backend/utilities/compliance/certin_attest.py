@@ -143,8 +143,19 @@ def recompute_compliance_for_scan(
             try:
                 from aibom.sbom.compliance import run_sbom_compliance
 
-                bom = data.get("sbom_json") if isinstance(data.get("sbom_json"), dict) else None
+                from backend.utilities.compliance import sbom_compliance_model
+
+                # judged on the SBOM the scan serves, stamped with its model and digest (QA round 4 q2 B1)
+                served = served_sbom_unjudged(data)
+                bom = served if isinstance(served, dict) and served.get("components") else (
+                    data.get("sbom_json") if isinstance(data.get("sbom_json"), dict) else None)
                 data[ckey] = run_sbom_compliance(results, evidence=evidence, sbom_json=bom)
+                data.pop(sbom_compliance_model.DIGEST_KEY, None)
+                digest = sbom_compliance_model.served_digest(served)
+                model = sbom_compliance_model.engine_model()
+                if digest and model:
+                    data[sbom_compliance_model.MODEL_KEY] = model
+                    data[sbom_compliance_model.DIGEST_KEY] = digest
                 return data
             except Exception:
                 pass  # fall through to in-place flip
@@ -398,11 +409,26 @@ def overlay_aibom_compliance(bom: dict[str, Any], compliance: dict[str, Any] | N
     return out
 
 
+def served_sbom_unjudged(scan_data: dict[str, Any], *, subject_name: str | None = None) -> dict[str, Any] | None:
+    """The SBOM an ``sbom_sca`` scan serves, before its verdicts are stamped on it: the input of its compliance
+    result (sbom_compliance_model, Rule P; staging QA round 4 q2 B1)."""
+    if not isinstance(scan_data, dict):
+        return None
+    findings = scan_data.get("results") if isinstance(scan_data.get("results"), list) else None
+    bom = scan_data.get(_BOM_JSON_KEY["sbom_sca"])
+    if not isinstance(bom, dict):
+        bom = _stub_sbom_from_findings(findings)
+    if not isinstance(bom, dict):
+        return None
+    return overlay_compliance_on_bom(bom, None, findings=findings, subject_name=subject_name)
+
+
 def bom_dict_from_scan_data(
     scan_type: str,
     scan_data: dict[str, Any],
     *,
     subject_name: str | None = None,
+    mosca: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     if not isinstance(scan_data, dict):
         scan_data = {}
@@ -418,17 +444,30 @@ def bom_dict_from_scan_data(
     if not isinstance(bom, dict):
         return None
     if scan_type == "sbom_sca":
-        return overlay_compliance_on_bom(
+        served = overlay_compliance_on_bom(
             bom,
             compliance if isinstance(compliance, dict) else None,
             findings=findings,
             subject_name=subject_name,
         )
+        # Rule P (review 6185634361 M3): a result stored under older rules, or computed on another BOM than this
+        # served one (the worker's, before supplier derivation: QA round 4 q2 B1), is not stamped on the served
+        # document; the one the page, the PDF and the pack read is (sbom_compliance_model.current)
+        from backend.utilities.compliance import sbom_compliance_model
+
+        if isinstance(served, dict) and not sbom_compliance_model.is_current(scan_data, served):
+            fresh = sbom_compliance_model.recompute(scan_data, served)
+            if fresh is not None and fresh != compliance:
+                return overlay_compliance_on_bom(bom, fresh, findings=findings, subject_name=subject_name)
+        return served
     if scan_type == "cbom":
-        # library components get a purl (SBOM link); every export and its signature are built here, so they agree
+        # library components get a purl (SBOM link); every export and its signature are built here, so they agree.
+        # The served CBOM names the repository, carries each asset's grade / PQC class / fix class and lists the
+        # vulnerabilities its VEX states (code_bom, staging QA A-13b/c/d)
+        from backend.utilities.cbom_sources.code_bom import served_code_cbom
         from backend.utilities.cbom_sources.sbom_link import with_library_purls
 
-        return with_library_purls(bom)
+        return served_code_cbom(with_library_purls(bom), findings, subject_name=subject_name, mosca=mosca)
     if scan_type == "ai_bom":
         return overlay_aibom_compliance(bom, compliance if isinstance(compliance, dict) else None)
     return bom
@@ -444,6 +483,7 @@ __all__ = [
     "overlay_aibom_compliance",
     "overlay_compliance_on_bom",
     "recompute_compliance_for_scan",
+    "served_sbom_unjudged",
     "requirement_ids_in_compliance",
     "upsert_attestation",
 ]

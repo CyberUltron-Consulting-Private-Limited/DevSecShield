@@ -71,9 +71,13 @@ def finding_ticket_description(scan_type: str, scan_id: int, finding: dict | Non
     if len(desc) > 1200:
         desc = desc[:1200] + "…"
     guessed = str(data.get("version_guessed_from") or "").strip()
-    unverified = (f"Version: unverified. It was read from the manifest range {guessed} (its lower bound), so the "
-                  "installed version may not be affected; pin the dependency and rescan. Not counted in the scan's "
-                  "totals.\n") if guessed else ""
+    if guessed.startswith("ref "):
+        unverified = (f"Version: unverified. The workflow uses {guessed[4:]}, so which release runs is not known; pin "
+                      "it to a commit SHA or a fixed version and rescan. Not counted in the scan's totals.\n")
+    else:
+        unverified = (f"Version: unverified. It was read from the manifest range {guessed} (its lower bound), so the "
+                      "installed version may not be affected; pin the dependency and rescan. Not counted in the "
+                      "scan's totals.\n") if guessed else ""
     return (
         f"DevSecShield {scan_type} finding from scan {scan_id}.\n"
         f"Impact: {impact}\n"

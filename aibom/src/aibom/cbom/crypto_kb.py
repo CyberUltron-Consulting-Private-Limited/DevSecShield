@@ -372,6 +372,17 @@ def _remediation_for(e: dict[str, Any], title: str) -> dict[str, Any]:
     return e["remediation"]
 
 
+def cwe_for(e: dict[str, Any], title: str = "") -> list[str]:
+    """The entry's CWE ids, or those of the first summary rule matching the finding's
+    title that names its own (an unsigned JWT under WEAK_ALGORITHM is CWE-347, not
+    CWE-327 / CWE-328: staging QA round 4 q2 m4-7)."""
+    if title:
+        for rule in e.get("summary_rules") or []:
+            if re.search(rule["match"], title, re.I):
+                return list(rule.get("cwe") or e.get("cwe") or [])
+    return list(e.get("cwe") or [])
+
+
 def _clause_names(code: str, given: dict[str, Any] | None, fields: tuple) -> Any:
     if given is not None:
         return given.get(code)
@@ -411,7 +422,7 @@ def render(namespace: str, codes: list[str], *, context: dict[str, Any] | None =
             "category": e["category"],
             "pqc": e.get("pqc"),
             "cwe": [{"id": c, "name": cwe_names.get(c), "url": f"https://cwe.mitre.org/data/definitions/{c[4:]}.html"}
-                    for c in e["cwe"]],
+                    for c in cwe_for(e, title)],
             "owasp_2021": e.get("owasp_2021") or [],
             "owasp_2025": e.get("owasp_2025") or [],
             "cves": cves_for(namespace, code, evidence),

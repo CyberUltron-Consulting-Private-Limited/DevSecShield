@@ -890,10 +890,11 @@ def test_excluded_scan_list_names_the_four_scans_newest_first(story):
     table = find_table(story, EXCLUDED_HEADER)
     rows = rows_of(table)
     assert [(r[0], r[1], r[4]) for r in rows] == [
-        ("#11", "running", "started"),
-        ("#10", "queued", "NOT_STARTED"),
-        ("#9", "payments-service (FAILED)", "failure"),
-        ("#13", "success-but-empty", "success"),
+        # staging QA round 3: the status in words, never the raw value (NOT_STARTED)
+        ("#11", "running", "Started"),
+        ("#10", "queued", "Not started"),
+        ("#9", "payments-service (FAILED)", "Failed"),
+        ("#13", "success-but-empty", "Completed"),
     ]
     assert [r[2] for r in rows] == [
         "github.com/e2e-demo/running (main)",
@@ -1228,7 +1229,8 @@ def test_each_exclusion_kind_has_its_own_reason_and_unknown_kinds_degrade(
     scan = make_excluded(40, status, exclusion)
     rows = rows_of(find_table(body_of(make_view(scans=(scan,))), EXCLUDED_HEADER))
     assert rows == [["#40", "excluded 40", scan.source_label, f"{scan.created_at:%Y-%m-%d}",
-                     status, reason]]  # fmt: skip
+                     {"failure": "Failed", "started": "Started", "success": "Completed"}[status],
+                     reason]]  # fmt: skip
 
 
 def test_included_scans_in_view_scans_are_never_listed_as_excluded():

@@ -408,10 +408,12 @@ def test_materializer_batches_sticky_defers_busy_sources_and_manages_the_schedul
     # managed schedules do not count toward the 20 a team can make by hand
     for i in range(20):
         r = api("POST", "/1/cbom/sources/schedules", json={"name": f"s{i}", "frequency": "daily", "time_of_day": "03:00",
-                                                           "include": {"servers": True}})
+                                                           "include": {"servers": True},
+                                                           "source_ids": [sources[0].id]})
         assert r.status_code == 201, r.text
     assert api("POST", "/1/cbom/sources/schedules", json={"name": "s21", "frequency": "daily", "time_of_day": "03:00",
-                                                           "include": {"servers": True}}).status_code == 400
+                                                           "include": {"servers": True},
+                                                           "source_ids": [sources[0].id]}).status_code == 400
     # the policy goes: its sources and its schedule go, a busy one too (its open job is cancelled: nothing a policy
     # no longer collects is collected)
     with Session(engine) as s:

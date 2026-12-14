@@ -308,6 +308,53 @@ that waits for it. `q110linkuq001` waits at most 60 s per attempt (`lock_timeout
 invalid index a failed attempt leaves; if the one-shot still fails on it, find the old sessions
 (`SELECT pid, state, xact_start, query FROM pg_stat_activity WHERE state LIKE 'idle in transaction%' ORDER BY
 xact_start`), end them (`pg_terminate_backend(pid)`) and run the deploy again: the migration is retry-safe.
+Worst-case total wait for `q110linkuq001` with a transaction that stays open: about 3.5 minutes. Attempt 1 waits
+60 s to build; attempts 2 and 3 each wait 60 s to drop the INVALID index it left; two 10 s pauses; one final 2 s
+wait to drop it (`DROP INDEX CONCURRENTLY`, so the table's readers and writers never queue behind it; when it cannot
+get its lock it logs "cleanup drop ... gave up" and the next run drops the index first): 3 x 60 s + 2 x 10 s + 2 s =
+202 s. Each build wait is cut at 60 s (`lock_timeout`); end the session and rerun.
+
+## Remediation plans move to their resource's key (`q111remgroup001`)
+
+`q111remgroup001` copies every stored CBOM Sources remediation plan and Jira ticket to its resource's own record
+(one per resource and team, whichever source read it). From then on that record is the resource's final word on
+every page, a reset to "not started" included. After the deploy, read the `migrate` one-shot's output for the lines
+that start `cbom sources cbom remediation group backfill`:
+
+* `blank newer than the plan copied team=<id> count=<n> keys=...`: on these resources a record with nothing planned
+  is newer than the plan that was copied. If a person had reset the plan before the upgrade, the older plan is shown
+  again: **make that reset again** (the keys are the first 12 characters of the record's `asset_key`).
+* `unplaced team=<id> count=<n>`: plans whose collected rows were purged; they stay where they were and show again
+  only when the same source reads the resource again.
+* `ticket conflict team=<id> shown=<key> not_shown=<keys>`: two Jira issues exist for one resource; the one shown is
+  kept, close the other in Jira.
+* `FAILED team=<id>`: that team's plans were not copied (the other teams were; the deploy goes on). Until it is run
+  again, a run that does not read the source holding a plan shows the resource as not started, and a plan edited
+  from such a run starts from blank. Run it again for that team (safe to repeat; it never replaces a record):
+
+  ```sh
+  docker exec dss-staging-backend-1 python -c "
+  from backend.get_db import get_db
+  from backend.utilities.cbom_sources import remediation_backfill as RB
+  with get_db().begin() as conn:
+      print(RB.backfill_all(conn, teams=[<team id>]))"
+  ```
+
+## CBOM grade model and fix-class rules changed (PR #528)
+
+A deploy that changes `backend/utilities/cbom_sources/posture.py`, `qgrade.py` or the classifier moves
+`qgrade.GRADE_MODEL_VERSION`; one that changes `agility.py` moves `agility.version()`. PR #528 moves both. One-time
+costs after the deploy, all in the background:
+
+* **Risk register re-grade:** the scheduler re-grades every register row in 2000-row commits (`regrade_due`, one batch
+  per team per 30 s tick). Bench: 50k assets on PostgreSQL 16 took about 12.5 min wall (27.9 s of database time). Until
+  it finishes, the Quantum risk tab says how many rows are still pending; totals stay readable.
+* **Fix-class re-judge:** the scheduler's `agility_heal` step re-judges every team whose stored fix classes are older
+  (bench: 14.6 s for 50k assets, one transaction per team). A request that comes first does the same in that request.
+* **Older runs:** their stored grades become "graded at view" (the grade filter is hidden on them), and drift against
+  them says the grade rules differ. Nothing to do; new runs are graded at ingest again.
+
+Watch the scheduler log for `agility heal FAILED` and `risk register re-grade FAILED`; both retry on the next tick.
 
 ## Rollback
 
@@ -736,19 +783,22 @@ the previous release's images are there for the rollback.
 For the last two, go back with `make rollback-staging HOST=user@host` (or `scripts/deploy/staging.sh rollback` on
 the host; it asks before a database downgrade), or push a fix to `staging`.
 
-## Self-hosted runners
+## Runners
 
-Every workflow runs on the repository's self-hosted runners (label `dss-vm`; `.github/actionlint.yaml`), six
-of them on the staging host itself: 24 CPUs, one rootless Docker whose BuildKit layer cache outlives the job.
-A fork's pull request runs on `ubuntu-latest` instead (the `runs-on` expression in each workflow), and the arm64
-image builds stay on `ubuntu-24.04-arm`. The Certificate Transparency live proof (`.github/workflows/cbom-ct-live.yml`)
-also stays on `ubuntu-latest`: Cert Spotter's free quota is ten full-domain queries an hour per source address, these
-six runners share this host's one address, and one of that workflow's jobs spends the quota on purpose. Deploy staging
-builds the four images side by side on `dss-vm`
-(`DSS_BUILD_JOBS=4`) and `staging.sh save` compresses with `pigz` when it is installed.
+Every workflow runs on GitHub-hosted runners (owner decision, 2026-12-03): `ubuntu-latest`, and `ubuntu-24.04-arm` for
+the arm64 image builds in `publish-ghcr.yml` (native, no QEMU). `.github/tests/test_runners.py` fails on any other
+`runs-on`, and `.github/actionlint.yaml` declares no self-hosted label, so actionlint rejects one.
 
-On the host the runners are user `ghrunner` (no sudo, not in the docker group; its own rootless Docker), one home
-per runner, behind an nftables fence (`/etc/ghrunner-guard.nft`) that keeps its jobs off this host's other
-services, the VPC and the instance metadata. So a job on `dss-vm` cannot `sudo`: a step that needs it runs only
-`if: runner.environment == 'github-hosted'`, and a system package a suite needs (`apt-packages`) is installed on the
-host instead. The publish workflow's amd64 builds share one long-lived builder, `dss-vm-builder`.
+What that means for the jobs:
+
+* No layer cache outlives a job. Image builds set up buildx in the job; deploy staging and the image CI build on the
+  runner's Docker (`driver: docker`), deploy staging one image at a time (`DSS_BUILD_JOBS=1`). Only CI's image
+  builds use the gha cache (`ci.yml`, one scope per image); publish, Chola and deploy builds are full builds.
+* About 15 GB are free on `/`: the jobs that build or save the scan worker (torch) free disk first.
+* The job has `sudo`: system packages (`apt-packages`, `softhsm2`, `poppler-utils`) are installed by the job.
+* The deploy reaches the staging host's SSH from a GitHub address.
+* Every job gets its own address, which the Certificate Transparency live proof (`cbom-ct-live.yml`) needs: Cert
+  Spotter's free quota is ten full-domain queries an hour per source address, and one of its jobs spends it on purpose.
+
+History: from #279 (2026-11-18) to 2026-11-30 most jobs ran on self-hosted runners on the staging host (label
+`dss-vm`); they went offline on 2026-11-30 and were retired.

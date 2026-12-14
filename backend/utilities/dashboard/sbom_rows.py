@@ -56,23 +56,23 @@ def component_licence_categories(scan_data: Any) -> list[str]:
     does. A scan without a stored SBOM counts its rows, one per package."""
     from backend.utilities.compliance.spdx_license import licence_text
     from backend.utilities.dashboard.sbom_license import (
+        LICENSE_NOT_DECLARED,
         resolve_sbom_license_category,
         spdx_to_license_category,
     )
 
     data = scan_data if isinstance(scan_data, dict) else {}
-    bom = data.get("sbom_json") if isinstance(data.get("sbom_json"), dict) else {}
-    comps = [c for c in bom.get("components") or [] if isinstance(c, dict) and str(c.get("name") or "").strip()
-             and not (str(c.get("type") or "").lower() == "file" and not c.get("purl"))]
+    comps = _components(data)
     out: list[str] = []
     if comps:
-        for c in comps:
-            text = licence_text(c.get("licenses"))
-            purl = str(c.get("purl") or "")
-            if not text and purl.startswith(("pkg:github/actions/", "pkg:github/github/", "pkg:github/pypa/")):
-                text = "MIT"
-            out.append(spdx_to_license_category(text) if text else
-                       resolve_sbom_license_category({"dependency": str(c.get("name") or "")}))
+        # the served SBOM's components (staging QA round 4 q2 m4-2): one "declared licence" definition
+        # (sbom_minimum_elements.declared_licence) for the chart, the chip, NTIA-9, the BOM's coverage and the PDF
+        from backend.utilities.compliance.sbom_minimum_elements import declared_licence
+
+        served = _served_components(data)
+        for c in served if served is not None else comps:
+            text = licence_text(c.get("licenses")) if declared_licence(c) else ""
+            out.append(spdx_to_license_category(text) if text else LICENSE_NOT_DECLARED)
         return out
     seen: set[str] = set()
     for row in data.get("results") or []:
@@ -86,5 +86,46 @@ def component_licence_categories(scan_data: Any) -> list[str]:
     return out
 
 
-__all__ = ["component_licence_categories", "is_inventory_row", "is_unverified_version", "severity_findings", "severity_rows",
+
+def _served_components(data: dict) -> list[dict[str, Any]] | None:
+    """The components of the SBOM the scan serves (``/bom``), or None when it cannot be built."""
+    try:
+        from backend.utilities.compliance.certin_attest import served_sbom_unjudged
+
+        bom = served_sbom_unjudged(data)
+    except Exception:
+        return None
+    if not isinstance(bom, dict):
+        return None
+    return [c for c in bom.get("components") or [] if isinstance(c, dict) and str(c.get("name") or "").strip()]
+
+
+def _components(data: dict) -> list[dict[str, Any]]:
+    """The stored SBOM's package components (a file without a purl is not a package)."""
+    bom = data.get("sbom_json") if isinstance(data.get("sbom_json"), dict) else {}
+    return [c for c in bom.get("components") or [] if isinstance(c, dict) and str(c.get("name") or "").strip()
+            and not (str(c.get("type") or "").lower() == "file" and not c.get("purl"))]
+
+
+def is_incomplete(scan_data: Any) -> bool:
+    """Whether a finished SBOM scan cannot be scored: it inventoried no package (no stored component and no result
+    row: nothing was matched, so "no vulnerability" means nothing). Its risk score is "incomplete", never 0 / A. Matches
+    on guessed versions are not incompleteness: they are scored as "unverified" (``unverified_counts``)."""
+    data = scan_data if isinstance(scan_data, dict) else {}
+    rows = [r for r in data.get("results") or [] if isinstance(r, dict)]
+    return not _components(data) and not rows  # every row is a package (an inventory row or a vulnerable one)
+
+
+def unverified_counts(scan_data: Any) -> dict[str, int]:
+    """The matches on versions guessed from a range per severity (listed, not in the confirmed score, review
+    6028132826 M2): the "unverified" note and the worst-case score of a scan that has nothing else."""
+    data = scan_data if isinstance(scan_data, dict) else {}
+    counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+    for row in unverified_version_rows(data.get("results") or []):
+        key = str(row.get("impact") or "").strip().lower()
+        if key in counts:
+            counts[key] += 1
+    return counts
+
+__all__ = ["component_licence_categories", "is_incomplete", "unverified_counts", "is_inventory_row", "is_unverified_version", "severity_findings", "severity_rows",
            "unverified_version_rows", "vulnerability_findings", "vulnerability_rows"]

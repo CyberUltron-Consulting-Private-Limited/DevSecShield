@@ -59,11 +59,15 @@ import { originLabel, sourcesRunsHref } from "@/components/cbom/resultOrigin";
 import {
   filterAndSortRows,
   displayRiskScore,
+  riskNotAssessed,
+  riskNote,
+  riskScoreCell,
   rowsFromListResponse,
   activeRunIds,
   changedRunStatuses,
   liveRunFromDetail,
   refundedHint,
+  deletedSourceNames,
   runCountsLine,
   runTriggerLabel,
   withLiveProgress,
@@ -119,6 +123,10 @@ import {
 } from "recharts";
 import { IfAllowed } from "@/components/rbac/team-access";
 import { quantumReadinessBars } from "@/utils/cbomReadiness";
+import { NOT_ASSESSED_TEXT, notAssessedReason, riskScopeNames, riskScopeText, riskTone } from "@/utils/riskPosture";
+import { useListTab } from "@/utils/useListTab";
+
+const LIST_TABS = ["dashboard", "table", "quantum-risk"] as const;
 
 type ScanStatus = "pending" | "started" | "retry" | "failure" | "success" | "partial" | "not_started" | "cancelled";
 
@@ -334,7 +342,7 @@ function CBOMScanListDashboard({ dashboardData }: { dashboardData: CBOMDashboard
                 <ShieldCheck className="h-4 w-4 text-green-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Certificates <InfoTip id="cbom.kpi.certificates" /></p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Certificate occurrences <InfoTip id="cbom.kpi.certificates" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_certificates}</p>
               </div>
             </div>
@@ -369,12 +377,19 @@ function CBOMScanListDashboard({ dashboardData }: { dashboardData: CBOMDashboard
         <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
           <CardContent className="p-0">
             <div className="flex flex-col items-start gap-2">
-              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${card.average_risk_score >= 7 ? "bg-red-500/15 dark:bg-red-500/10" : card.average_risk_score >= 5 ? "bg-amber-500/15 dark:bg-amber-500/10" : "bg-green-500/15 dark:bg-green-500/10"}`}>
-                <Activity className={`h-4 w-4 ${card.average_risk_score >= 7 ? "text-red-500" : card.average_risk_score >= 5 ? "text-amber-500" : "text-green-500"}`} />
+              {/* the one band table's tone (riskTone): grey with no score ("Not assessed" is not a good grade), amber from 15 */}
+              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(card.risk_score).box}`}>
+                <Activity className={`h-4 w-4 ${riskTone(card.risk_score).icon}`} />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Avg Risk Score <InfoTip id="cbom.kpi.avg_risk" /></p>
-                <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.average_risk_score?.toFixed(1) ?? "N/A"}</p>
+                {/* the one risk score (posture, 0-100) as the results page and the PDF, not the 0-10 average */}
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Risk score <InfoTip id="cbom.kpi.avg_risk" /></p>
+                <p className="text-xl font-bold text-zinc-900 dark:text-white" data-testid="cbom-kpi-risk-score">{card.risk_posture_status === "not_assessed" ? NOT_ASSESSED_TEXT : typeof card.risk_score === "number" ? (card.risk_grade ? `${card.risk_score} · ${card.risk_grade}` : `${card.risk_score}`) : "N/A"}</p>
+                {/* the Board Report's NOT ASSESSED, with its reason: never "0 · A" for a team whose scans inventoried nothing (#505) */}
+                {card.risk_posture_status === "not_assessed" ? <p className="text-[11px] text-zinc-500" data-testid="cbom-kpi-risk-reason">{notAssessedReason(card)}</p> : null}
+                {card.risk_posture_status !== "not_assessed" && typeof card.risk_score === "number" ? <p className="text-[11px] text-zinc-500">{card.risk_label ? `of 100 · ${card.risk_label}` : "of 100"}</p> : null}
+                {/* what the score counted, as every product's tile (#505): "latest scan of N targets", the titles in the tooltip */}
+                {riskScopeText(card) ? <p className="text-[11px] text-zinc-500" data-testid="risk-scope" title={riskScopeNames(card) ?? undefined}>{riskScopeText(card)}</p> : null}
               </div>
             </div>
           </CardContent>
@@ -535,8 +550,16 @@ function CBOMScanListDashboard({ dashboardData }: { dashboardData: CBOMDashboard
             {!dashboardData.top_risks || dashboardData.top_risks.length === 0 ? (
               <p className="text-center text-sm text-zinc-500 py-8">No cryptographic risk data yet</p>
             ) : (
-              <ScrollArea className="h-[280px] w-full">
-                <Table>
+              // staging QA round 4 N4-06: at 390 px the six columns are wider than the card; the table keeps its width
+              // (min-w-max, the header never clipped) and scrolls sideways inside the card, with a horizontal scroll
+              // bar and, on a phone, a line that says so (the inner table container must not clip: the scroll area
+              // scrolls, as on the run page's findings table)
+              <>
+              <p className="mb-1 text-xs text-zinc-500 dark:text-zinc-400 sm:hidden" data-testid="cbom-top-risks-scroll-hint">
+                Scroll sideways for every column →
+              </p>
+              <ScrollArea className="h-[280px] w-full [&_div:has(>table[data-slot=table])]:overflow-visible" data-testid="cbom-top-risks-scroll">
+                <Table className="min-w-max">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Algorithm{/* infotip-shared: the section title's tip explains the columns */}</TableHead>
@@ -574,7 +597,9 @@ function CBOMScanListDashboard({ dashboardData }: { dashboardData: CBOMDashboard
                   </TableBody>
                 </Table>
                 <ScrollBar orientation="vertical" />
+                <ScrollBar orientation="horizontal" />
               </ScrollArea>
+              </>
             )}
           </CardContent>
         </Card>
@@ -626,7 +651,8 @@ export default function CBOMPage() {
 
   // runs_list_error (the backend could not list the runs): rows fall back to sources_runs and a notice says so
   const listed = useMemo(() => rowsFromListResponse(query.data), [query.data]);
-  const [activeTab, setActiveTab] = useState("dashboard");
+  // the Dashboard / Table tab lives in the URL (?tab=table), so Back from a scan's results returns to it (m4-5)
+  const [activeTab, setActiveTab] = useListTab(LIST_TABS, "dashboard");
 
   // Live progress of active runs without re-fetching the list (whose build loads every Sources asset): poll each
   // active run's GET /runs/{id} every 15 s, only while the Table tab is open (and the browser tab is visible:
@@ -1026,19 +1052,19 @@ export default function CBOMPage() {
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("critical")}>
                           {riskScoreFilter === "critical" ? <Check className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4 text-red-500" />}
-                          Critical (≥9)
+                          Critical (F, ≥70)
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("high")}>
                           {riskScoreFilter === "high" ? <Check className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4 text-orange-500" />}
-                          High (7–9)
+                          High (D, 50–69)
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("medium")}>
                           {riskScoreFilter === "medium" ? <Check className="h-4 w-4" /> : <Shield className="h-4 w-4 text-amber-500" />}
-                          Medium (5–7)
+                          Medium (B–C, 15–49)
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("low")}>
                           {riskScoreFilter === "low" ? <Check className="h-4 w-4" /> : <Shield className="h-4 w-4 text-blue-500" />}
-                          Low (&lt;5)
+                          Low (A, &lt;15)
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
@@ -1202,8 +1228,21 @@ export default function CBOMPage() {
                                   <span title={run?.limited ? "Open the run's results for its findings" : undefined}>—</span>
                                 )}
                               </TableCell>
-                              <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm tabular-nums">
-                                {score != null ? score : "—"}
+                              <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm tabular-nums" title={riskNotAssessed(row) ?? riskNote(row) ?? undefined}>
+                                {riskScoreCell(row)}
+                                {/* #505's note beside a confirmed score (re-review 6066152368); the filter and sort read the worst case */}
+                                {riskNote(row) ? (
+                                  <span className="block text-[11px] leading-tight text-amber-700 dark:text-amber-300" data-testid="cbom-risk-unverified">
+                                    {riskNote(row)}
+                                  </span>
+                                ) : null}
+                                {/* why there is no score: nothing to judge, the Board Report's NOT ASSESSED (#505); one line in the
+                                    narrow column, the whole reason in the hint (review 6112258694: six lines tall at 1366) */}
+                                {riskNotAssessed(row) ? (
+                                  <span className="block max-w-[9rem] truncate text-[11px] leading-tight text-zinc-500 dark:text-zinc-400 font-normal" data-testid="cbom-risk-not-assessed" title={riskNotAssessed(row) ?? undefined}>
+                                    {riskNotAssessed(row)}
+                                  </span>
+                                ) : null}
                               </TableCell>
                               <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm max-w-[180px]" title={run ? run.sources.map((s) => s.name).join(", ") : (conversation?.repo_url ?? undefined)}>
                                 {run ? (
@@ -1214,6 +1253,13 @@ export default function CBOMPage() {
                                         <span className="truncate">{run.sources.map((s) => s.name).join(", ")}</span>
                                       </span>
                                     ) : "—"}
+                                    {deletedSourceNames(run).length > 0 && (
+                                      <span className="mt-0.5 inline-flex rounded-full border border-zinc-300 px-1.5 py-0 text-[11px] font-medium text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
+                                            data-testid={`cbom-result-run-deleted-${run.id}`}
+                                            title={`Deleted source: ${deletedSourceNames(run).join(", ")}. What it read is listed on the run's page and counted in no figure.`}>
+                                        Deleted source
+                                      </span>
+                                    )}
                                     {runCountsLine(run) && (
                                       <span className="block text-xs text-zinc-500 dark:text-zinc-500 mt-0.5" data-testid={`cbom-result-run-counts-${run.id}`}>{runCountsLine(run)}</span>
                                     )}

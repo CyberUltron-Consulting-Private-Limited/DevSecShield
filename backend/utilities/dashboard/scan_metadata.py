@@ -15,10 +15,25 @@ _RERUN_OPTIONS: dict[str, tuple[str, ...]] = {
     "cbom": ("repo_type", "include_vendored", "scan_history"),
     "ai_bom": ("repo_type",),
 }
-_DAST_AUTH_KEYS = ("login_url", "xpath_of_username_field", "xpath_of_password_field", "username",
-                   "xpath_of_submit_button")
+_DAST_AUTH_KEYS = (
+    "auth_type",
+    "login_url",
+    "xpath_of_username_field",
+    "xpath_of_password_field",
+    "username",
+    "xpath_of_submit_button",
+    "auth_header_name",
+    "session_check_url",
+    "logged_in_indicator",
+    "xpath_of_send_otp_button",
+    "xpath_of_otp_field",
+    "otp_source",
+    "xpath_of_mpin_field",
+    "xpath_of_mpin_submit_button",
+)
 _SECRET_WORDS = frozenset({"pat", "token", "tokens", "password", "passwd", "passphrase", "secret", "secrets",
-                           "authorization", "credential", "credentials", "cookie", "apikey", "headers"})
+                           "authorization", "credential", "credentials", "cookie", "apikey", "headers",
+                           "otp", "totp", "mpin"})
 
 
 
@@ -31,7 +46,18 @@ def _current_vex(scan_type: str, vex):
 def _secret_key(key) -> bool:
     name = str(key).lower()
     words = set(re.split(r"[^a-z0-9]+", name))
-    return bool(words & _SECRET_WORDS) or any(w in name for w in ("api_key", "apikey", "private_key", "access_key"))
+    return bool(words & _SECRET_WORDS) or any(
+        w in name
+        for w in (
+            "api_key",
+            "apikey",
+            "private_key",
+            "access_key",
+            "auth_header_value",
+            "local_storage_json",
+            "session_storage_json",
+        )
+    )
 
 
 def _without_secrets(value):
@@ -86,7 +112,7 @@ def _cbom_input(raw) -> dict | None:
     out["notes"] = [str(n)[:300] for n in (raw.get("notes") or []) if isinstance(n, str) and n.strip()][:20]
     return out
 
-def get_scan_metadata(scan_type: scan_types, scan: Scan):
+def get_scan_metadata(scan_type: scan_types, scan: Scan, regulatory_profile: dict | None = None):
     """
     for SAST scans : 
     - repo_url
@@ -162,16 +188,18 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan):
         bom_signature = None
         vex_json = None
         if scan.scan_data and isinstance(scan.scan_data, dict):
-            if "sbom_compliance" in scan.scan_data:
-                sbom_compliance = scan.scan_data["sbom_compliance"]
             attestations = scan.scan_data.get("attestations")
             bom_signature = scan.scan_data.get("bom_signature")
             vex_json = _current_vex("sbom_sca", scan.scan_data.get("vex_json"))
+            from backend.utilities.compliance import sbom_compliance_model
             from backend.utilities.compliance.certin_attest import bom_dict_from_scan_data, subject_name_for
 
             sbom_json = bom_dict_from_scan_data(
                 "sbom_sca", scan.scan_data, subject_name=subject_name_for(_meta)
             )
+            # one result per scan (Rule P): the stored verdicts when they follow today's rules, else recomputed from
+            # this served SBOM, as the PDF and the evidence pack read them (review 6185634361 M3)
+            sbom_compliance = sbom_compliance_model.current(scan.scan_data, sbom_json)
         if sbom_compliance:
             from backend.utilities.dashboard.rbi_posture import build_rbi_csf_rollup
             from backend.utilities.dashboard.certin_posture import build_certin_posture
@@ -225,8 +253,9 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan):
             # (utilities/db/metadata.py) and never returned, whatever an older row holds; "Run again" asks for it.
             auth = {k: auth[k] for k in _DAST_AUTH_KEYS if isinstance(auth.get(k), str)}
         scan_speed = _meta.get("scan_speed") if _meta.get("scan_speed") else None
-        urls_included = _scan_data.get("metadata",{}).get("urls_included",[])
-        urls_excluded = _scan_data.get("metadata",{}).get("urls_excluded",[])
+        _dast_run_meta = _scan_data.get("metadata", {}) if isinstance(_scan_data.get("metadata"), dict) else {}
+        urls_included = _dast_run_meta.get("urls_included", [])
+        urls_excluded = _dast_run_meta.get("urls_excluded", [])
 
         return {
             "target_url": target_url,
@@ -234,6 +263,8 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan):
             "scan_speed": scan_speed,
             "urls_included": urls_included,
             "urls_excluded": urls_excluded,
+            "auth_verified": _dast_run_meta.get("auth_verified"),
+            "egress": _dast_run_meta.get("egress"),
             # the start options, for "Run again" on a failed DAST scan (frontend utils/dastRerun.ts, X1 M2)
             "max_urls": _meta.get("max_urls"),
             "additional_urls_to_scan": _meta.get("additional_urls_to_scan"),
@@ -279,6 +310,19 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan):
                 cbom_compliance = scan.scan_data["cbom_compliance"]
             if "cbom_scores" in scan.scan_data:
                 cbom_scores = scan.scan_data["cbom_scores"]
+            if isinstance(cbom_scores, dict) and isinstance(scan.scan_data.get("results"), list):
+                # one D3 risk score (Q2-01, Rule P): a scan stored before the engine wrote the posture score carries
+                # the old flag-weight number; the API serves the engine's posture function over the scan's findings,
+                # the number the PDF and the results page show (equal to what the engine stores today)
+                from backend.utilities.cbom_sources.cbom_metrics import summarize_code_rows
+
+                risk = summarize_code_rows(scan.scan_data["results"]).risk
+                cbom_scores = {**(cbom_scores if isinstance(cbom_scores, dict) else {}),
+                               "risk_normalized": float(risk["risk_score"]), "risk_band": risk["risk_band"],
+                               "risk_grade": risk["risk_grade"], "risk_label": risk["risk_label"],
+                               "severity_counts": risk["severity_counts"], "risk_scale": "posture",
+                               "risk_posture_status": risk["risk_posture_status"],
+                               "risk_unverified": risk["risk_unverified"]}
             if "cbom_graph" in scan.scan_data:
                 cbom_graph = scan.scan_data["cbom_graph"]
             if "cbom_graph_compact" in scan.scan_data:
@@ -351,6 +395,13 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan):
             "cbom_distributions": cbom_distributions,
             "cbom_compliance": cbom_compliance,
             "cbom_scores": cbom_scores,
+            # what the engine read as a mention, not a use (a label, a comparison, an Enum member): listed under
+            # "Configuration mentions (not counted)" on the results page and in the PDF appendix (capped list + total)
+            "config_evidence": (scan.scan_data.get("config_evidence")
+                                if isinstance(scan.scan_data, dict) else None) or [],
+            "config_evidence_total": int((scan.scan_data.get("config_evidence_total") or 0)
+                                         if isinstance(scan.scan_data, dict) else 0)
+            or len((scan.scan_data.get("config_evidence") if isinstance(scan.scan_data, dict) else None) or []),
             "cbom_graph": cbom_graph,
             "cbom_graph_compact": cbom_graph_compact,
             "cbom_graph_expanded": cbom_graph_expanded,
@@ -423,8 +474,27 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan):
                 except Exception:
                     pass
             if "ai_bom_scores" in scan.scan_data:
-                ai_bom_scores = scan.scan_data["ai_bom_scores"]
+                # the ONE read-time recompute of the headline (Rule P): the stored severity counts (else, on a scan
+                # stored before they were kept, its rows by impact) through the engine's posture function, so a scan
+                # stored before a posture change reads on the page what its card, list row and PDF say (review
+                # 6037909737 of #498, M5; review 6065663183 of #505, 3). ``risk_scale.ai_bom_scores_now`` is this
+                # same function.
+                from backend.utilities.pdf.aibom_posture import current_scores, scan_succeeded
 
+                # a partial scan, by its scores or its BOM's metadata, has grade and band withheld (review 6063929550 of
+                # #498, R5-M2); a scan that did not succeed has no headline, as gate_dashboard leaves its card without
+                # one (review 6114092591, m2)
+                ai_bom_scores = current_scores(scan.scan_data["ai_bom_scores"], ai_bom_json,
+                                               scan.scan_data.get("results"), succeeded=scan_succeeded(scan))
+
+        # the frameworks that bind the team (the PDF and the evidence pack show the same; review 6037909737 of #498, M3)
+        from backend.utilities.compliance.aibom_applicability import page_view
+
+        ai_bom_applicability = page_view(ai_bom_compliance, regulatory_profile)
+        # scanners that did not finish / notebooks read as raw text (review 6063080163 of #498, R4-M2)
+        from backend.utilities.pdf.aibom_posture import scan_completeness
+
+        ai_bom_completeness = scan_completeness(ai_bom_json)
         rbi_csf_rollup = None
         certin_posture = None
         if ai_bom_compliance:
@@ -455,6 +525,8 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan):
             "ai_bom_graph_compact": ai_bom_graph_compact,
             "ai_bom_graph_expanded": ai_bom_graph_expanded,
             "ai_bom_scores": ai_bom_scores,
+            "ai_bom_applicability": ai_bom_applicability,
+            "ai_bom_completeness": ai_bom_completeness,
             "ai_bom_spdx": ai_bom_spdx,
             "ai_bom_sarif": ai_bom_sarif,
             "rbi_csf_rollup": rbi_csf_rollup,

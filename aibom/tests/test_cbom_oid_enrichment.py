@@ -144,12 +144,15 @@ def test_pqc_fixture_algorithm_oids() -> None:
     assert oids["SHA-384"] == "2.16.840.1.101.3.4.2.2"
     assert oids["RSA-2048"] == "1.2.840.113549.1.1.1"
     # Hybrids + FALCON + stateful-hash + AES-without-mode: no false precision.
-    assert oids["Hybrid ML-KEM-768"] is None
-    assert oids["Hybrid ML-KEM-1024"] is None
+    assert oids["X25519MLKEM768"] is None
+    assert oids["SecP384r1MLKEM1024"] is None
     assert oids["FALCON-512"] is None
     assert oids["SLH-DSA-256"] is None
     assert oids["LMS"] is None
-    assert oids["XMSS"] is None
+    # XMSS: algid's identity (id-alg-xmss-hashsig), which the served CBOM always
+    # carried; the emitter now reads the
+    # graph's crypto:oid, so the two agree (staging QA Q2-04)
+    assert oids["XMSS"] == "1.3.6.1.5.5.7.6.34"
     assert oids["AES-256"] is None  # key size present, mode absent
 
 

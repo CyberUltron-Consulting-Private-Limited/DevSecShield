@@ -101,7 +101,12 @@ def test_run_cbom_has_oids_dependencies_and_owners(api, world):
     meta = {p["name"]: p["value"] for p in doc["metadata"]["properties"]}
     assert meta["zs:asset_count"] == str(len(assets))
     x = api("GET", f"/1/cbom/sources/runs/{run['id']}/cbom?format=xml").content
-    assert xml_errors(x) == [] and b"<dependencies>" in x and b'provides' not in x
+    # staging QA stg3 Q4-02: ``provides`` (CycloneDX 1.6 "implements") is written only for a protocol's offered
+    # cipher-suite algorithms (test_cbom_stg3_q4_run_cbom.py); these assets list no suite, so none here, and every
+    # ``provides`` anywhere names algorithm components of the same document
+    assert xml_errors(x) == [] and b"<dependencies>" in x and b"provides" not in x
+    for dep in doc["dependencies"]:
+        assert all(by_ref[t]["cryptoProperties"]["assetType"] == "algorithm" for t in dep.get("provides", ()))
 
 
 # ----------------------------------------------------------------------------- run VEX: only BOM components (item 4)
@@ -138,8 +143,8 @@ def test_code_scan_vex_states_only_components_of_the_bom():
     vex = VEX.code_scan_vex(rows, scan_id=1, components=["crypto-a", "crypto-b"],
                             now=dt.datetime(2026, 11, 23, 10))
     stated = {t["ref"] for v in vex["vulnerabilities"] for t in v["affects"]}
-    assert stated == {"crypto-a", "crypto-b"}
-    assert {v["id"] for v in vex["vulnerabilities"]} == {"ZS-CBOM-WEAK_ALGORITHM", "not-affected:crypto-b"}
+    assert stated == {"crypto-a"}  # crypto-b has no finding: no unjustified not_affected stub (staging QA A-13d)
+    assert {v["id"] for v in vex["vulnerabilities"]} == {"ZS-CBOM-WEAK_ALGORITHM"}
     meta = {p["name"]: p["value"] for p in vex["metadata"]["properties"]}
     assert meta["zs:affects_not_in_bom"] == "2"
 

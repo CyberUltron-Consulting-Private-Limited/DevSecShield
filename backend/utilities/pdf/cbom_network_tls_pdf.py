@@ -32,6 +32,7 @@ from backend.utilities.pdf.cbom_deliverable_common import (
 )
 from backend.utilities.pdf.cbom_deliverable_common import section_heading as _section_heading
 from backend.utilities.pdf.cbom_pdf_outline import Bookmark
+from backend.utilities.pdf.cbom_risk_register_pdf import breakable
 from backend.utilities.pdf.report_branding import REPORT_META
 
 DOCUMENT_NUMBER = 7  # SOW D7 (REPORT_META sow_id; the Document ID reads it)
@@ -68,8 +69,7 @@ def _legacy(fact: dict[str, Any]) -> bool:
 
 
 def _weak(fact: dict[str, Any]) -> bool:
-    suites = common.net_of(fact).get("weak_suites")
-    return bool(common.as_rows(suites))
+    return bool(NE.net_weak_suites(common.net_of(fact)))
 
 
 @dataclass(frozen=True)
@@ -94,7 +94,8 @@ class _Model:
 D7_ROW_CAP = 1000
 SUITE_ENDPOINT_CAP = 300
 _FULL_LIST = "the full list is in each Sources run's asset list and CycloneDX export (protocolProperties.cipherSuites)"
-_GRADE_ORDER = {letter: rank for rank, letter in enumerate("FTEDCBA-")}
+# lowest first: F, the trust (T) and name (M) grades, then E..A+; "-" (no TLS) last
+_GRADE_ORDER = {letter: rank for rank, letter in enumerate(("F", "T", "M", "E", "D", "C", "B", "A-", "A", "A+", "-"))}
 
 
 def section_heading(text: str, styles: Styles, *, min_space: float = 90) -> list[Flowable]:
@@ -112,9 +113,10 @@ def _capped(rows: list[list[Any]], noun: str, styles: Styles,
 
 
 def _table(headers: tuple[str, ...], rows: list[list[Any]], weights: tuple[float, ...], width: float, styles: Styles,
-           noun: str) -> list[Flowable]:
+           noun: str, cell_limit: int = 300, max_cell_height: float = 180) -> list[Flowable]:
     shown, notes = _capped(rows, noun, styles)
-    return [*notes, *common.register(headers, shown, weights, width, styles, noun=noun)]
+    return [*notes, *common.register(headers, shown, weights, width, styles, noun=noun, cell_limit=cell_limit,
+                                     max_cell_height=max_cell_height)]
 
 
 _SOURCES_RENDERED = frozenset({"tls_endpoint", "ssh_service"})  # kinds this document reads from the rows themselves
@@ -169,9 +171,30 @@ def _fold_collected(facts: list[PostureFactAgg]) -> list[PostureFactAgg]:
     return out
 
 
+ARN_SHORT_AT = 48  # an ARN longer than this is shortened in the register (staging QA stg4 Q4-03: about 6 lines)
+
+
+def short_arn(value: str) -> str:
+    """A long ARN with the inner id segments of its resource elided: the partition, service, region and account stay
+    (PR #557 review m2: two ARNs from different accounts or regions must never read the same), and so do the resource
+    type, the name and the last id ("arn:aws:elasticloadbalancing:ap-south-1:935951870001:listener/app/aimesh-ALB/…/
+    ba1a7f921aa23de8"). The full id is listed under "Full resource ids". Anything else, or a short ARN, is returned
+    unchanged."""
+    text = str(value or "")
+    if not text.startswith("arn:") or len(text) <= ARN_SHORT_AT:
+        return text
+    parts = text.split(":", 5)
+    if len(parts) < 6:
+        return text
+    segments = parts[5].split("/")
+    if len(segments) <= 4:
+        return text
+    return ":".join([*parts[:5], "/".join([*segments[:3], "…", segments[-1]])])
+
+
 def _where(fact: dict[str, Any]) -> str:
     """The Location cell: a collected listener names its resource id and every source that read it."""
-    where = common.location_of(fact)
+    where = short_arn(common.location_of(fact))
     if not _collected_tls(fact) or not fact.get("source"):
         return where
     also = [str(label) for label in common.as_rows(fact.get("also_seen"))]
@@ -214,6 +237,8 @@ def _scoped(view: TeamCbomView) -> tuple[TeamCbomView, _Model]:
     # cloud account whose only settings are keys, storage or a private CA (D6 / D8 evidence) is in posture.sources too
     collection_keys = {c.key for c in view.collections}
     network_keys = {f.source_key for f in posture.facts if f.source_key in collection_keys and _read_here(f)}
+    network_keys |= {str(k) for f in posture.facts if _read_here(f)  # a source whose read is printed as "also"
+                     for k in common.as_rows(common.fact_map(f).get("also_seen_keys")) if str(k) in collection_keys}
     sources = [s for s in posture.sources
                if s.key not in deleted_keys and (s.key not in collection_keys or s.key in network_keys)]
     listed = {s.key for s in sources}
@@ -235,6 +260,11 @@ def _scoped(view: TeamCbomView) -> tuple[TeamCbomView, _Model]:
     return replace(view, posture=scoped_posture), model
 
 
+def c_or_worse_count(model: Any) -> int:
+    """D7's "Grade C or worse" card: ``Grade.c_or_worse``, the rule the run API record carries too (Rule P)."""
+    return sum(1 for e in model.tls if e.grade.letter != "-" and e.grade.c_or_worse)
+
+
 def _kpi(view: object, model: _Model, width: float) -> Flowable:
     endpoints = _endpoints(view)
     legacy = sum(1 for fact in endpoints if _legacy(fact))
@@ -243,8 +273,8 @@ def _kpi(view: object, model: _Model, width: float) -> Flowable:
     tools = sorted({str(item.get("tool") or "unknown") for item in imports})
     assessed, total, _missing, _partial = common.coverage_numbers(view)
     tool_text = ", ".join(f"{tool}" for tool in tools) if tools else "none"
-    graded = [e.grade.letter for e in model.tls if e.grade.letter != "-"]
-    poor = sum(1 for letter in graded if letter in ("C", "D", "E", "F", "T"))
+    graded = [e.grade for e in model.tls if e.grade.letter != "-"]
+    poor = c_or_worse_count(model)
     cards = [
         ("Endpoints", common.kpi_text(view, len(endpoints)), "Unique host:port, static, imported, probed"),
         ("Legacy protocol", common.kpi_text(view, legacy), "SSLv3, TLS 1.0 or TLS 1.1 offered"),
@@ -272,7 +302,10 @@ def _kx(net: dict[str, Any]) -> str:
     kx = net.get("kx") if isinstance(net.get("kx"), dict) else {}
     bits = kx.get("dh_bits") or net.get("dh_bits") or ""
     curves = kx.get("curves") or net.get("curves") or []
-    curve_text = ", ".join(str(item) for item in common.as_rows(curves))
+    listed = [str(item) for item in common.as_rows(curves) if str(item).strip()]
+    named = [item for item in listed if not NE._is_sentinel_group(item)]
+    # a tool's "<NULL>" (no group negotiated) prints as a dash, never literally (Q4-04)
+    curve_text = ", ".join(named) if named or not listed else "—"
     parts = []
     if bits:
         parts.append(f"DH {bits}")
@@ -286,58 +319,82 @@ def _cert_summary(net: dict[str, Any]) -> str:
     if not cert:
         return ""
     subject = cert.get("subject") or ""
-    after = cert.get("not_after") or ""
+    after = str(cert.get("not_after") or "")[:10]  # the date: the time of day never decides a register row
     return f"{subject} until {after}".strip()
 
 
+def _handshake_notes(net: dict[str, Any]) -> str:
+    """Forward secrecy, downgrade protection and HSTS in one cell (each only when read)."""
+    hsts = net.get("hsts")
+    parts = [str(net.get("fs") or ""), str(net.get("downgrade") or ""), f"HSTS {hsts}" if hsts else ""]
+    return "; ".join(p for p in parts if p)
+
+
+# staging QA stg3 Q4-03 (Q3-10): 10 columns, not 13 (TLS 1.3 is in the protocol table, FS / downgrade / HSTS share one
+# cell, HSTS was always empty on its own), and every cell breaks only after a separator so a finding code, a suite
+# name, a date or an ARN is never cut mid-word
+_REGISTER_HEADERS = ("Endpoint", "Evidence", "Min / max", "Grade", "Weak suites", "Key exchange",
+                     "Handshake notes (FS, downgrade, HSTS)", "Certificate", "Finding codes", "Location")
+# Endpoint keeps room for "host:port discrepancy" on one line; Location wraps its ARN at separators
+_REGISTER_WEIGHTS = (134, 62, 46, 58, 30, 72, 92, 80, 82, 108)
+_UNBROKEN = frozenset({1})  # Evidence ("probed:CBOM Sources", "imported:testssl"): wraps at its space only
+
+
 def _endpoint_register(view: object, styles: Styles, width: float) -> list[Flowable]:
+    widths = common.fit_widths(_REGISTER_WEIGHTS, width)
     rows = []
     for fact in _endpoints(view):
         net = common.net_of(fact)
-        weak_suites = common.as_rows(net.get("weak_suites"))
-        rows.append(
-            [
-                _mark(fact, common.endpoint_label(fact)),
-                common.evidence_kind(fact),
-                f"{net.get('min') or ''} / {net.get('max') or ''}".strip(" /"),
-                _protocol_word(net, "1.3"),
-                net.get("grade") or "",
-                len(weak_suites),
-                _kx(net),
-                net.get("fs") or "",
-                net.get("hsts") or "",
-                net.get("downgrade") or "",
-                _cert_summary(net),
-                common.codes_cell(fact),
-                _where(fact),
-            ]
-        )
+        weak_suites = NE.net_weak_suites(net)
+        cells = [
+            _mark(fact, common.endpoint_label(fact)),
+            common.evidence_kind(fact),
+            f"{net.get('min') or ''} / {net.get('max') or ''}".strip(" /"),
+            net.get("grade") or "",
+            len(weak_suites),
+            _kx(net),
+            _handshake_notes(net),
+            _cert_summary(net),
+            common.codes_cell(fact),
+            _where(fact),
+        ]
+        rows.append([cell if isinstance(cell, int) or i in _UNBROKEN else breakable(cell, w)
+                     for i, (cell, w) in enumerate(zip(cells, widths))])
     return [
         *section_heading("Endpoint register", styles),
         *common.register(
-            (
-                "Endpoint",
-                "Evidence",
-                "Min / max",
-                "TLS 1.3",
-                "Grade",
-                "Weak suites",
-                "Key exchange",
-                "FS",
-                "HSTS",
-                "Downgrade",
-                "Certificate",
-                "Finding codes",
-                "Location",
-            ),
+            _REGISTER_HEADERS,
             rows,
-            (130, 60, 46, 34, 36, 30, 60, 56, 46, 46, 50, 64, 54),
+            _REGISTER_WEIGHTS,
             width,
             styles,
             view=view,
             cap_key="endpoints",
             noun="endpoints",
         ),
+        *_full_ids(view, styles, width),
+    ]
+
+
+def _full_ids(view: object, styles: Styles, width: float) -> list[Flowable]:
+    """The ids the register shortened (``short_arn``), whole: one row per id, broken at its separators."""
+    rows: list[list[Any]] = []
+    seen: set[str] = set()
+    widths = common.fit_widths((260, 460), width)
+    for fact in _endpoints(view):
+        full = common.location_of(fact)
+        short = short_arn(full)
+        if short == full or full in seen:
+            continue
+        seen.add(full)
+        rows.append([breakable(short, widths[0]), breakable(full, widths[1])])
+    if not rows:
+        return []
+    return [
+        *section_heading("Full resource ids", styles),
+        common.note("The endpoint register shortens long cloud resource ids in the middle (…); each is listed here "
+                    "whole.", styles),
+        *common.register(("Shown as", "Full id"), rows, (260, 460), width, styles, noun="resource ids"),
     ]
 
 
@@ -363,14 +420,26 @@ def _matrix(view: object, styles: Styles, width: float) -> list[Flowable]:
     ]
 
 
+def suite_label(name: Any) -> str:
+    """A suite by its IANA registry name, with the name the collector stored beside it when that was an OpenSSL name
+    (staging QA Q3-10: D7 mixed ``DES-CBC3-SHA`` and ``TLS_RSA_WITH_3DES_EDE_CBC_SHA``).  ``tls_suites`` is the one
+    table of names; a name it does not hold is printed as stored."""
+    import backend.utilities.cbom_sources.tls_suites as tls_suites
+
+    text = str(name or "").strip()
+    hit = tls_suites.lookup(text)
+    if hit is None or hit.iana.upper() == text.upper():
+        return text
+    return f"{hit.iana} ({text})"
+
+
 def _weak_suites(view: object, styles: Styles, width: float) -> list[Flowable]:
     rows = []
     for fact in _endpoints(view):
-        for suite in common.as_rows(common.net_of(fact).get("weak_suites")):
-            mapped = common.as_mapping(suite) or {"suite": suite}
+        for mapped in NE.net_weak_suites(common.net_of(fact)):
             reasons = mapped.get("reasons") or []
-            reason_text = "; ".join(str(item) for item in common.as_rows(reasons))
-            rows.append([common.endpoint_label(fact), mapped.get("suite") or "", reason_text])
+            reason_text = "; ".join(NE.weak_reason_label(item) for item in common.as_rows(reasons))
+            rows.append([common.endpoint_label(fact), suite_label(mapped.get("suite")), reason_text])
     return [
         *section_heading("Weak cipher suites", styles),
         *common.register(
@@ -568,33 +637,54 @@ def _seen(observed: NE.Observed) -> str:
     return observed.source + also
 
 
+RUBRIC_CELL_LIMIT = 900
+GRADES_CELL_LIMIT = 1500  # "Caps and trust" (one reason per rubric rule) and "Source" (the reader and every "also")
+GRADES_CELL_HEIGHT = 400.0  # points: a whole legacy endpoint row, below the 504-point landscape frame with its header
+
+
 def _grade_rubric(styles: Styles, width: float) -> list[Flowable]:
     return [
         *section_heading("TLS grade rubric", styles),
         common.note("Each probed TLS endpoint gets a letter computed only from what the probe observed, modelled on "
                     "the Qualys SSL Labs SSL Server Rating Guide. It is informative: it ranks endpoints for "
                     "remediation and does not replace a live verification.", styles),
+        # a rule is never cut (review 6039899144 m1: Cap B and the trust Divergence row lost their last words at
+        # 300 characters); RUBRIC_CELL_LIMIT holds the longest rule (test_rubric_rows_are_never_cut)
         *common.register(("Part", "Rule"), [list(row) for row in NE.RUBRIC], (140, 580), width, styles,
-                         noun="rubric rows"),
+                         noun="rubric rows", cell_limit=RUBRIC_CELL_LIMIT),
     ]
 
 
+_GRADES_WEIGHTS = (90, 45, 50, 30, 125, 45, 100, 70, 90, 75)
+
+
 def _grades(model: _Model, styles: Styles, width: float) -> list[Flowable]:
+    widths = common.fit_widths(_GRADES_WEIGHTS, width)
     rows = []
     for e in model.tls:
         facts = e.observed.facts
-        rows.append([
-            e.key, e.service, e.grade.text, "" if e.grade.score is None else e.grade.score,
-            "; ".join(e.grade.caps), facts.get("negotiated_version") or "",
-            facts.get("negotiated_cipher") or "", ", ".join(e.groups),
+        cells = [
+            # staging QA stg4 Q4-03: "starttls-postgres" broke mid-word ("starttls-post / gres"); it reads as the
+            # STARTTLS table does ("STARTTLS postgres"), wrapping at its space
+            e.key, e.service.replace(NE.STARTTLS_PREFIX, "STARTTLS "), e.grade.text,
+            "" if e.grade.score is None else e.grade.score,
+            "; ".join(e.grade.reasons), facts.get("negotiated_version") or "",
+            suite_label(facts.get("negotiated_cipher")), ", ".join(e.groups),
             "complete" if not e.grade.provisional else "incomplete: " + "; ".join(e.not_read[:3]),
             _seen(e.observed),
-        ])
+        ]
+        # Q4-03: a suite or group name breaks after "_" or "-", never mid-word (TLS_AES_256_GCM_SHA38 / 4)
+        rows.append([breakable(c, w) if i in (0, 1, 6, 7) and isinstance(c, str) else c
+                     for i, (c, w) in enumerate(zip(cells, widths))])
     return [
         *section_heading("TLS endpoint grades", styles),
         *_table(("Endpoint", "Service", "Grade", "Score", "Caps and trust", "Negotiated", "Cipher",
                           "Groups", "Suite enumeration", "Source"), rows,
-                         (90, 50, 50, 30, 130, 45, 100, 60, 90, 75), width, styles, "graded endpoints"),
+                         _GRADES_WEIGHTS, width, styles, "graded endpoints",
+                         # every cap, trust issue and warning, and every source, printed whole (review 6058574998
+                         # F4: a legacy appliance's 528 characters ended in "..."); the grade has at most one reason
+                         # per rubric rule, so the rubric's own bound holds for the cell
+                         cell_limit=GRADES_CELL_LIMIT, max_cell_height=GRADES_CELL_HEIGHT),
     ]
 
 
@@ -616,7 +706,8 @@ def _suites(model: _Model, styles: Styles, width: float) -> list[Flowable]:
             done = e.suites_complete.get(version)
             state = "complete" if done else ("incomplete" if done is False else "not reported")
             for position, name in enumerate(names):  # one suite per row: a long list is never cut
-                rows.append([version if position == 0 else "", position + 1, name, state if position == 0 else ""])
+                rows.append([version if position == 0 else "", position + 1, suite_label(name),
+                             state if position == 0 else ""])
                 rows_all += 1
         flow.append(Bookmark(f"{e.key} ({e.grade.text})", f"d7-suites-{index}", 1, closed=True))
         flow.extend(common.register((f"{e.key} · version", "#", "Accepted suite (IANA name)", "Enumeration"),

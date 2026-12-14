@@ -349,6 +349,14 @@ class AssetAgg:
     # the other places a de-duplicated certificate was read ("source location"; review 6038529822 m6: D13 lists
     # every place, not only the one counted)
     also_at: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    # the row's ``code_context`` ("test": test, fixture or example code) and ``config_status`` ("unconfirmed": a
+    # setting no crypto call is proven to read): the Board Report grades as every other surface (test code not
+    # scored, unconfirmed settings "unverified"; review 6066492618 of #505, 3)
+    code_context: str | None = field(default=None, compare=False, repr=False)
+    config_status: str | None = field(default=None, compare=False, repr=False)
+    # an unconfirmed setting's severity if a crypto call were proven to read it (#500's ``unverified_severity``,
+    # lower case): the Board Report counts it there, as the tile does
+    unverified_severity: str | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass
@@ -681,6 +689,23 @@ class CollectionAgg:
     # the source's collect-job history (``collections_view.collection_history``): D1's Scans / First scanned / Last
     # attempt (staging QA2 Q1-02)
     history: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
+    # a newer attempt of the source that read nothing (``collections_view.latest_collections``, review 6039899144 M4):
+    # this collection stays the source's latest; the documents say so (``newer_attempt_note``)
+    newer_attempt_job_id: int | None = field(default=None, compare=False, repr=False)
+    newer_attempt_at: datetime | None = field(default=None, compare=False, repr=False)
+
+
+def newer_attempt_note(collection: Any) -> str:
+    """"newest collection read nothing on 2026-11-24; last read 2026-11-20" for a collection a newer, empty attempt
+    did not replace (review 6039899144 M4), else ""."""
+    newer = getattr(collection, "newer_attempt_at", None)
+    if newer is None:
+        return ""
+    def day(moment: Any) -> str:  # YYYY-MM-DD in UTC, as every document dates a collection (fmt_date_utc)
+        found = _utc(moment)
+        return found.date().isoformat() if found is not None else "an unknown date"
+
+    return f"newest collection read nothing on {day(newer)}; last read {day(collection.observed_at)}"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -782,6 +807,13 @@ class TeamCbomView:
     # the rows of each Sources source's latest completed collection, facts included, and the owner each source names
     # (``cbom_sources.cert_estate.EstateInputs``) for D7 / D8; None = not loaded. Not part of the fold.
     estate: Any = field(default=None, compare=False, repr=False)
+    # the configured CBOM Sources sources with no completed collection and their latest attempt
+    # (``collections_view.unread_sources``; pre-staging QA 3 Q1-02): D1 and D2 list them, D12 names them. Not folded.
+    unread_sources: tuple[dict[str, Any], ...] = field(default=(), compare=False, repr=False)
+    # collection key -> {the source (or "a code scan") an asset it read is counted under -> how many}: the assets a
+    # source read that "latest observation wins" counts once under another source (pre-staging QA 3 N11: D1 said
+    # "Assets 0" for a role whose 229 assets the other role read 30 s later). Not folded.
+    counted_elsewhere: dict[str, dict[str, int]] = field(default_factory=dict, compare=False, repr=False)
     # the vendor attestation register of SOW D10 (``cbom_sources.evidence.vendor_register``: the Evidence tab's vendor
     # questionnaires); empty = none recorded or not loaded. Not part of the fold, like ``remediation``.
     vendors: tuple[dict[str, Any], ...] = field(default=(), compare=False, repr=False)
@@ -808,7 +840,10 @@ class TeamCbomView:
         if not content:
             return self.fingerprint
         text = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
-        return hashlib.sha256(f"{self.fingerprint}|content|{text}".encode("utf-8", "replace")).hexdigest()[:12]
+        # staging QA round 3 minor: the document's own number is in its digest, so two documents of one edition never
+        # share a Document ID (D1 and D12 printed the same 8 characters)
+        own = f"|D{int(number)}" if number is not None else ""
+        return hashlib.sha256(f"{self.fingerprint}{own}|content|{text}".encode("utf-8", "replace")).hexdigest()[:12]
 
     @property
     def is_empty(self) -> bool:
@@ -1278,6 +1313,9 @@ def _asset_from_row(row: Mapping[str, Any], facts: ScanFacts) -> AssetAgg:
         scan_count=1,
         scan_ids=(facts.scan_id,),
         latest_scan_id=facts.scan_id,
+        code_context=_text(row.get("code_context")),
+        config_status=_text(row.get("config_status")),
+        unverified_severity=_text(row.get("unverified_severity")),
     )
 
 
@@ -2886,6 +2924,92 @@ def posture_active(view: TeamCbomView) -> bool:
     return any(_finding_codes(agg.fact) for agg in posture.facts)
 
 
+# ---------------------------------------------------------------------------------------------
+# "Not assessed": the ONE rule of every CBOM risk score (review 6108374811 of #505)
+# ---------------------------------------------------------------------------------------------
+# A 0 / A "Low risk" is an assurance statement, and with nothing inventoried nothing was judged (the scanner may
+# simply not read that language or layout).  The Board Report (D14), the dashboard tile, a scan's list row, its
+# results card and its PDF headline all ask ``not_assessed`` below, so the five can never disagree again.
+NOT_ASSESSED_NO_SCANS = "no_scans"  # no completed scan with a readable result
+NOT_ASSESSED_NO_ASSETS = "no_assets"  # completed, and no cryptographic asset inventoried
+NOT_ASSESSED_LEGACY_ONLY = "legacy_only"  # only legacy-format rows: they carry no finding codes to grade
+NOT_ASSESSED_CODES = (NOT_ASSESSED_NO_SCANS, NOT_ASSESSED_NO_ASSETS, NOT_ASSESSED_LEGACY_ONLY)
+# the reason a single scan's row, card and PDF print (the Board Report words the team's in its own module)
+SCAN_NOT_ASSESSED_REASONS = {
+    NOT_ASSESSED_NO_SCANS: "The scan stored no CBOM result.",
+    NOT_ASSESSED_NO_ASSETS: "The scan inventoried no cryptographic assets.",
+    NOT_ASSESSED_LEGACY_ONLY: "The scan is in legacy format and carries no finding data.",
+}
+RUN_NOT_ASSESSED_REASONS = {
+    NOT_ASSESSED_NO_SCANS: "The run stored no result.",
+    NOT_ASSESSED_NO_ASSETS: "The run inventoried no cryptographic assets.",
+    NOT_ASSESSED_LEGACY_ONLY: "The run carries no finding data.",
+}
+TEAM_NOT_ASSESSED_REASONS = {
+    NOT_ASSESSED_NO_SCANS: "No completed CBOM scans are available for this team.",
+    NOT_ASSESSED_NO_ASSETS: "The completed scans inventoried no cryptographic assets.",
+    NOT_ASSESSED_LEGACY_ONLY: "Every latest scan is in legacy format and carries no finding data.",
+}
+
+
+def not_assessed(*, included: int, occurrences: int, graded_sources: int, finding_codes: bool,
+                 posture_findings: bool) -> str | None:
+    """Why a risk score cannot be given (a ``NOT_ASSESSED_*`` code), or None when it can.
+
+    ``included``: scans with a readable result; ``occurrences``: current crypto assets; ``graded_sources``: current
+    full-fidelity sources; ``finding_codes``: a current asset carries a finding code; ``posture_findings``: a
+    configuration-posture fact carries a finding (enough to grade, even with no crypto asset)."""
+    if included <= 0:
+        return NOT_ASSESSED_NO_SCANS
+    if occurrences <= 0 and not posture_findings:
+        return NOT_ASSESSED_NO_ASSETS
+    if graded_sources == 0 and not finding_codes and not posture_findings:
+        # only legacy rows: they carry no finding codes to grade (they are still counted as findings with their
+        # stored impact in issue_by_impact, as on the scan page; the grade is not built from them alone)
+        return NOT_ASSESSED_LEGACY_ONLY
+    return None
+
+
+def view_not_assessed(view: TeamCbomView) -> str | None:
+    """``not_assessed`` of a team's roll-up: the Board Report's card and the dashboard tile."""
+    return not_assessed(
+        included=int(not view.is_empty),
+        occurrences=int(view.asset_occurrences or 0),
+        graded_sources=int(view.compliance_sources_pooled or 0),
+        finding_codes=any(asset.current and asset.finding_codes for asset in view.assets),
+        posture_findings=posture_active(view),
+    )
+
+
+def scan_not_assessed(scan_data: Any, *, status: Any = STATUS_SUCCESS) -> str | None:
+    """``not_assessed`` of ONE scan, read by the roll-up's own reader (``extract_scan_facts``): what
+    ``view_not_assessed`` answers for a team whose only scan this is (``test_cross_product_risk_round5`` holds the two
+    together).  A scan that did not succeed has no result to read: ``NOT_ASSESSED_NO_SCANS``."""
+    head = ScanHead(id=0, team_id=0, scan_type="cbom", title="", status="" if status is None else str(status),
+                    created_at=_EPOCH, last_updated=_EPOCH, scan_metadata=None)
+    facts = extract_scan_facts(head, scan_data)
+    posture = facts.posture
+    return not_assessed(
+        included=int(facts.included),
+        occurrences=len(facts.assets),
+        graded_sources=int(facts.fidelity == FIDELITY_FULL),
+        finding_codes=any(asset.finding_codes for asset in facts.assets),
+        posture_findings=posture is not None and posture.state in ("assessed", "partial")
+        and any(_finding_codes(fact) for fact in posture.facts),
+    )
+
+
+def run_not_assessed(assets: Any, findings: Any) -> str | None:
+    """``not_assessed`` of one finished CBOM Sources run from its posture (``assets``: the distinct assets it
+    inventoried; ``findings``: its findings by impact, summed): a run that collected nothing has no score either. A
+    run's rows are always the current engine's, and a finding on a probed endpoint or a collected setting grades."""
+    def count(value: Any) -> int:
+        return int(value) if isinstance(value, (int, float)) else 0
+
+    return not_assessed(included=1, occurrences=count(assets), graded_sources=1, finding_codes=count(findings) > 0,
+                        posture_findings=count(findings) > 0)
+
+
 def _posture_warnings(scans: Sequence[ScanFacts]) -> tuple[str, ...]:
     lines = [
         f"scan #{facts.scan_id}: {text}"
@@ -3201,6 +3325,9 @@ def _probed_tls_fact(item: Any, collection: CollectionAgg, asset: AssetAgg) -> d
         "min": ("TLS " + offered[0] if offered and offered[0] != "SSLv3" else (offered[0] if offered else "")),
         "max": ("TLS " + offered[-1] if offered and offered[-1] != "SSLv3" else (offered[-1] if offered else "")),
         "weak_suites": weak,
+        # the DH group size the probe read: D7 reads the weak rows through network_estate.net_weak_suites, which keeps
+        # DHE AEAD suites over a group of at least 2048 bits out (staging QA stg4 N4)
+        **({"dh_bits": facts["dh_bits"]} if isinstance(facts.get("dh_bits"), int) else {}),
         "kx": {"curves": [str(facts["negotiated_group"])] if facts.get("negotiated_group") else []},
         "fs": "RSA key exchange accepted" if accepted.get("static_rsa") else "",
         "downgrade": downgrade,
@@ -3227,14 +3354,19 @@ def _probed_tls_fact(item: Any, collection: CollectionAgg, asset: AssetAgg) -> d
 
 def _pool_sources_compliance(code_frameworks: Sequence[FrameworkPool], code_requirements: Sequence[RequirementAgg],
                              rows: Sequence[Any], aggs: Mapping[str, Any]
-                             ) -> tuple[tuple[FrameworkPool, ...], tuple[RequirementAgg, ...]]:
+                             ) -> tuple[tuple[FrameworkPool, ...], tuple[RequirementAgg, ...], int]:
     """Each Sources collection judged against CNSA 2.0 and FIPS 140-3 (``cbom_sources.frameworks``, the predicates
     the code lane's checks call), as one more source of the pooled verdicts: its counts are added to the framework's,
     its requirement verdicts sit beside the code scans' (keyed by the collection's source key) and roll up by the
-    same precedence.  The rows counted are those the merge kept (latest observation wins)."""
+    same precedence.  The rows counted are those the merge kept (latest observation wins).  A deleted source's last
+    collection is not current evidence and is not pooled (staging QA Q3-03 / Q3-11).  Returns the frameworks, the
+    requirements and the number of collections pooled (D10's "Pooled over N sources" counts them)."""
     from backend.utilities.cbom_sources.frameworks import collection_compliance
 
-    parts: dict[str, list[Any]] = {key: [] for key in aggs}
+    from backend.utilities.cbom_sources.collections_view import is_deleted_source
+
+    parts: dict[str, list[Any]] = {key: [] for key, agg in aggs.items() if not is_deleted_source(agg)}
+    pooled_keys: set[str] = set()
     for item in rows:
         key = item.collection.key
         if key in parts:
@@ -3248,6 +3380,7 @@ def _pool_sources_compliance(code_frameworks: Sequence[FrameworkPool], code_requ
             pool.failed += int(block["fail"])
             pool.out_of_scope += int(block["out_of_scope"])
             pool.sources_pooled += 1
+            pooled_keys.add(key)
             pool.coverage = _coverage(pool.passed, pool.passed_with_evidence, pool.failed)
             for req in block["requirements"]:
                 agg = merged.setdefault((framework, req["id"]), RequirementAgg(framework, req["id"]))
@@ -3257,7 +3390,7 @@ def _pool_sources_compliance(code_frameworks: Sequence[FrameworkPool], code_requ
                 agg.verdict = _rollup_verdict(agg.verdicts.values())
     unknown_rank = len(_FRAMEWORK_ORDER)
     ordered = sorted(pools.values(), key=lambda p: (_FRAMEWORK_RANK.get(p.framework, unknown_rank), p.framework))
-    return tuple(ordered), tuple(sorted(merged.values(), key=lambda r: (r.framework, r.req_id)))
+    return tuple(ordered), tuple(sorted(merged.values(), key=lambda r: (r.framework, r.req_id))), len(pooled_keys)
 
 
 def _cross_source_key(identity: str) -> str | None:
@@ -3397,6 +3530,59 @@ def _collection_source_row(agg: CollectionAgg, asset_counts: dict[str, int], imp
         asset_counts=asset_counts, impact_counts=impact_counts)
 
 
+def unread_text(source: Any) -> tuple[str, str]:
+    """``(status, detail)`` of an unread source's latest attempt as every document prints it: ("FAILED",
+    "run #4: unreachable"), ("NOT COMPLETED", "run #9: waiting") or ("NEVER RUN", "no collection attempted")."""
+    run_id, status = source.get("last_attempt_run_id"), str(source.get("last_attempt_status") or "")
+    if run_id is None:
+        return "NEVER RUN", "no collection attempted"
+    from backend.utilities.cbom_sources.collections_view import reason_text
+
+    reason = source.get("last_attempt_reason")
+    detail = f"run #{run_id}" + (f": {reason_text(reason)}" if reason else "")  # a code in words (stg3 minor)
+    if status in ("failure", "expired", "cancelled"):
+        return ("FAILED" if status == "failure" else status.upper()), detail
+    if status == "success":  # a collection that read nothing (``read_nothing``)
+        return "NOTHING READ", detail
+    return "NOT COMPLETED", detail
+
+
+def reason_text(text: Any) -> str:
+    """A collector code in words (``collections_view.reason_text``), for the documents (which read this module)."""
+    from backend.utilities.cbom_sources.collections_view import reason_text as words
+
+    return words(text)
+
+
+def latest_attempt_text(collection: Any) -> tuple[str, str]:
+    """``(status, detail)`` of a counted collection's source's latest attempt, as D1's "Last attempt" cell and D2's
+    Appendix A print it (staging QA round 3 R3-05): ("SUCCESS", "run #7") when this collection is the latest attempt,
+    else the failed attempt as ``unread_text`` words it, with the date the figures were read ("FAILED", "run #9:
+    unreachable, 2026-12-01; figures reflect run #7 of 2026-11-28")."""
+    from backend.utilities.cbom_sources.collections_view import latest_attempt_failed
+
+    if not latest_attempt_failed(collection):
+        return "SUCCESS", f"run #{int(getattr(collection, 'run_id', 0) or 0)}"
+    def day(moment: Any) -> str:
+        found = _utc(moment)
+        return found.date().isoformat() if found is not None else "an unknown date"
+
+    tail = f"; figures reflect run #{int(collection.run_id)} of {day(collection.observed_at)}"
+    history = dict(getattr(collection, "history", None) or {})
+    if history.get("last_attempt_run_id") is None:  # a newer attempt that read nothing, no history loaded
+        return "NOTHING READ", f"newest attempt {day(getattr(collection, 'newer_attempt_at', None))}{tail}"
+    status, detail = unread_text(history)
+    at = history.get("last_attempt_at")
+    return status, detail + (f", {day(at)}" if at else "") + tail
+
+
+def failed_latest_collections(view: Any) -> tuple[Any, ...]:
+    """The counted collections whose source's latest attempt failed (``collections_view.latest_attempt_failed``)."""
+    from backend.utilities.cbom_sources.collections_view import latest_attempt_failed
+
+    return tuple(c for c in current_collections(view) if latest_attempt_failed(c))
+
+
 def current_collections(view: Any) -> tuple[Any, ...]:
     """The view's CBOM Sources collections whose source still exists: the population every count reads. A deleted
     source's last collection stays in ``view.collections`` (documents name it as left out) but is never counted
@@ -3435,7 +3621,9 @@ def merge_collections(view: TeamCbomView, rows: Sequence[Any], collections: Sequ
                                   asset_count=int(c.asset_count), endpoints_probed=int(c.endpoints_probed),
                                   metadata=dict(getattr(c, "metadata", None) or {}),
                                   info=dict(getattr(c, "info", None) or {}),
-                                  history=dict(getattr(c, "history", None) or {}))
+                                  history=dict(getattr(c, "history", None) or {}),
+                                  newer_attempt_job_id=getattr(c, "newer_attempt_job_id", None),
+                                  newer_attempt_at=_utc(getattr(c, "newer_attempt_at", None)))
              for c in collections}
     # a deleted source's last collection is history, never current population: none of its assets, certificates,
     # source rows, posture facts or compliance verdicts is counted (D1 lists it under "Removed from scope" from
@@ -3466,6 +3654,7 @@ def merge_collections(view: TeamCbomView, rows: Sequence[Any], collections: Sequ
     # 2. Sources assets (and their certificates, probed endpoints, posture facts and library components)
     facts_of: dict[str, list[dict[str, Any]]] = {}
     components: list[tuple[CollectionAgg, dict[str, Any]]] = []
+    products_seen: set[tuple[str, str, str, str]] = set()
     shells: dict[str, ScanFacts] = {}  # one per collection (50k rows: built once, not per row)
     kept_ids = {id(item) for item in resolution.sources_rows}
     other_places: dict[str, list[str]] = {}
@@ -3513,7 +3702,7 @@ def merge_collections(view: TeamCbomView, rows: Sequence[Any], collections: Sequ
         # so no posture source row (D6 / D7 / D9 print "Left out" from ``collections`` instead)
         # ``counts_only`` (the CBOM dashboard, review 6038529822 m4): the assets and headline counts only, no posture
         # facts, library components or compliance pools (the dashboard reads none of them)
-        posture_evidence = bool(agg.source_kind) and not counts_only
+        posture_evidence = not is_deleted_source(agg) and not counts_only
         if item.node_type == "tls_endpoint":
             if posture_evidence:
                 facts_of.setdefault(agg.key, []).append(_probed_tls_fact(item, agg, asset))
@@ -3526,10 +3715,27 @@ def merge_collections(view: TeamCbomView, rows: Sequence[Any], collections: Sequ
             finding_codes=asset.finding_codes, source_label=agg.label,
             source_kind=agg.source_kind, code_impacts=getattr(item, "code_impacts", None))
         if fact is not None:
+            if item.also_seen_keys:  # the other sources that read this resource (resolve kept this observation)
+                fact["also_seen"] = list(item.also_seen)
+                fact["also_seen_keys"] = list(item.also_seen_keys)
             facts_of.setdefault(agg.key, []).append(fact)
-        component = None if counts_only else mapper.library_component(
-            item.node_type, item.facts, name=item.row.get("title"), location=item.row.get("location"),
-            finding_codes=asset.finding_codes)
+        if not posture_evidence:
+            continue  # a deleted source is never current evidence of a third-party component either (D10, Q3-03)
+        component = mapper.library_component(item.node_type, item.facts, name=item.row.get("title"),
+                                             location=item.row.get("location"), finding_codes=asset.finding_codes)
+        if component is None:  # an HSM, KMIP server, key manager, appliance or cloud KMS: a crypto product (Q3-11)
+            component = mapper.crypto_product(item.node_type, item.facts, name=item.row.get("title"),
+                                              location=item.row.get("location"), source_kind=agg.source_kind,
+                                              finding_codes=asset.finding_codes)
+            if component is not None:
+                # one row per product, place and source (every key of one account is the same product), and every
+                # source that read the resource relies on it, not only the newest
+                for owner in (agg.key, *item.also_seen_keys):
+                    mark = (owner, component["name"], component["version"], component["where"])
+                    if owner in aggs and mark not in products_seen:
+                        products_seen.add(mark)
+                        components.append((aggs[owner], component))
+                continue
         if component is not None:
             components.append((agg, component))
     assets.sort(key=lambda a: (a.source_key, a.asset_type, a.ident))
@@ -3556,11 +3762,19 @@ def merge_collections(view: TeamCbomView, rows: Sequence[Any], collections: Sequ
                                     first_seen=aggs[key].observed_at, last_seen=aggs[key].observed_at, scan_count=1,
                                     last_scan_id=aggs[key].run_id, fact=fact)
                      for key, items in facts_of.items() for fact in items]
+        # a source whose every resource another source read later is still an assessed source: its reads are printed
+        # in "also seen" (Q3-01), so it keeps its row (with the lanes of the facts that name it)
+        lanes_of: dict[str, set[str]] = {key: {str(f.get("lane") or "sources_network") for f in items}
+                                         for key, items in facts_of.items()}
+        for items in facts_of.values():
+            for fact in items:
+                for other in fact.get("also_seen_keys") or ():
+                    if other in aggs and not is_deleted_source(aggs[other]):
+                        lanes_of.setdefault(other, set()).add(str(fact.get("lane") or "sources_network"))
         new_rows = [PostureSourceAgg(key=key, label=aggs[key].label, state="assessed", reason=None,
                                      current_scan_id=aggs[key].run_id, last_scanned=aggs[key].observed_at,
-                                     zero_facts=False, truncated=False, dropped=0,
-                                     lanes=tuple(sorted({str(f.get("lane") or "sources_network") for f in items})),
-                                     failed_lanes=()) for key, items in facts_of.items()]
+                                     zero_facts=False, truncated=False, dropped=0, lanes=tuple(sorted(lanes)),
+                                     failed_lanes=()) for key, lanes in lanes_of.items()]
         rows_all = sorted([*posture.sources, *new_rows], key=lambda row: (row.label.casefold(), row.key))
         ok = [row.state in ("assessed", "partial") for row in rows_all]
         state = "assessed" if all(ok) else ("mixed" if any(ok) else "not_assessed")
@@ -3572,20 +3786,27 @@ def merge_collections(view: TeamCbomView, rows: Sequence[Any], collections: Sequ
         posture = replace(posture, state=state, sources=tuple(rows_all), facts=tuple(facts_all),
                           counts=_posture_counts(facts_all, assessed_scans))
     # 5. compliance: each collection's CNSA 2.0 / FIPS 140-3 verdicts (CB-16), pooled with the code scans'
-    frameworks, requirements = (view.frameworks, view.requirements) if counts_only else _pool_sources_compliance(
-        view.frameworks, view.requirements, resolution.sources_rows, aggs)
+    frameworks, requirements, pooled = (view.frameworks, view.requirements, 0) if counts_only else \
+        _pool_sources_compliance(view.frameworks, view.requirements, resolution.sources_rows, aggs)
     # 6. basis and fingerprint: a collection is a completed CBOM result
     count = len(aggs)
-    stamps = ",".join(f"{a.job_id}:{a.observed_at.isoformat()}" for a in sorted(aggs.values(), key=lambda a: a.job_id))
+    # a newer attempt that read nothing is printed (``newer_attempt_note``), so it moves the fingerprint; without one
+    # the stamp is unchanged
+    stamps = ",".join(f"{a.job_id}:{a.observed_at.isoformat()}"
+                      + (f"/empty:{a.newer_attempt_job_id}" if a.newer_attempt_job_id is not None else "")
+                      for a in sorted(aggs.values(), key=lambda a: a.job_id))
     digest = hashlib.sha256(f"{view.fingerprint}|sources|{stamps}".encode("utf-8", "replace")).hexdigest()[:12]
     seen = [a.observed_at for a in aggs.values()]
     merged = replace(
         view, scans_total=view.scans_total + count, eligible=view.eligible + count, included=view.included + count,
         fidelity_full=view.fidelity_full + count,
-        window_start=min([*seen, *([view.window_start] if view.window_start else [])]),
-        window_end=max([*seen, *([view.window_end] if view.window_end else [])]),
+        # review 6151400288 P1: a team with no code scan whose every source was deleted has no current collection
+        # (``aggs`` holds current ones only): no window, never min() of nothing (every deliverable raised ValueError)
+        window_start=min([*seen, *([view.window_start] if view.window_start else [])], default=None),
+        window_end=max([*seen, *([view.window_end] if view.window_end else [])], default=None),
         fingerprint=digest, sources=tuple(source_rows), assets=tuple(assets), certs=tuple(certs), posture=posture,
         libs=_merge_sources_libs(view.libs, components), frameworks=frameworks, requirements=requirements,
+        compliance_sources_pooled=view.compliance_sources_pooled + pooled,
         collections=tuple(sorted(every.values(), key=lambda a: (a.label.casefold(), a.key))), **_headline(live))
     merged.remediation = view.remediation
     merged.register = view.register
@@ -3596,6 +3817,18 @@ def merge_collections(view: TeamCbomView, rows: Sequence[Any], collections: Sequ
     # the counted buckets of the population reconciliation (review 6038529822 B1): each from its own source
     from backend.utilities.cbom_sources.collections_view import dedup_counts
 
+    winners = {item.identity: item for item in resolution.sources_rows}
+    elsewhere: dict[str, dict[str, int]] = {}
+    for item in rows:
+        if id(item) in kept_ids or is_deleted_source(item.collection):
+            continue
+        held = winners.get(item.identity)
+        under = "a code scan" if held is None else str(held.collection.label)
+        if held is not None and held.collection.key == item.collection.key:
+            continue  # the same source at another place: one asset of this source
+        bucket = elsewhere.setdefault(item.collection.key, {})
+        bucket[under] = bucket.get(under, 0) + 1
+    merged.counted_elsewhere = elsewhere
     merged.cross_scope = {**view.cross_scope, "code_certs_superseded": len(dropped_certs),
                           **dedup_counts(rows, resolution)}
     return merged
@@ -3610,113 +3843,147 @@ def load_team_cbom_view(engine: Any, team_id: int, *, now: datetime | None = Non
     ``sqlmodel`` / ``backend.new_models`` INSIDE this function.  ``now=None`` means the current
     UTC time - the only clock read this module may make.
     """
-    from sqlmodel import Session, col, select  # lazy: keeps the import closure stdlib-only
-
-    from backend.new_models import Scan, Team
+    from sqlmodel import Session
 
     moment = datetime.now(_UTC) if now is None else now
     # a caller-owned Session is used as is (and left open); an engine gets a short-lived one
     owner = contextlib.nullcontext(engine) if isinstance(engine, Session) else Session(engine)
     with owner as session:
-        team_name = session.exec(select(Team.name).where(Team.id == team_id)).first()
-        rows = session.exec(
-            select(
-                Scan.id, Scan.team_id, Scan.scan_type, Scan.title, Scan.scan_status,
-                Scan.created_at, Scan.last_updated, Scan.scan_metadata,
-            )  # pass 1: heads only, never the scan_data blob
-            .where(Scan.team_id == team_id, Scan.scan_type == "cbom")
-            .order_by(col(Scan.created_at).desc(), col(Scan.id).desc())
-        ).all()  # fmt: skip
-        heads = []
-        for scan_id, owner_team, kind, title, status, created, updated, meta in rows:
-            made = _utc(created) or _EPOCH  # Postgres / SQLite return naive UTC
-            heads.append(
-                ScanHead(
-                    id=scan_id, team_id=owner_team, scan_type=kind, title=title, status=status,
-                    created_at=made, last_updated=_utc(updated) or made, scan_metadata=meta,
-                )  # fmt: skip
-            )
+        view, _found = _load_core(session, team_id, moment)
+        return _load_extras(session, team_id, moment, view)
 
-        def load_blobs(ids: Sequence[int]) -> dict[int, Any]:
-            # pass 2: only ids the fold asked for, still scoped to the tenant and scan type
-            found = session.exec(
-                select(Scan.id, Scan.scan_data).where(
-                    col(Scan.id).in_(list(ids)),
-                    Scan.team_id == team_id,
-                    Scan.scan_type == "cbom",
-                )
-            ).all()
-            return {scan_id: data for scan_id, data in found}
 
-        view = fold_scans(
-            heads,
-            load_blobs,
-            team_id=team_id,
-            team_name=team_name or f"Team {team_id}",
-            now=moment,
+def load_core_view(session: Any, team_id: int, *, now: datetime | None = None) -> TeamCbomView:
+    """The team view every certificate surface reads (staging QA Q3-04: the certificate UI and D8 are one list): the
+    code scans folded, each source's latest collection merged, and the rows ``cert_estate`` reads (``view.estate``),
+    without the register, roadmap, methodology and vendor reads of ``load_team_cbom_view``."""
+    view, _found = _load_core(session, team_id, datetime.now(_UTC) if now is None else now)
+    return view
+
+
+def _load_core(session: Any, team_id: int, moment: datetime) -> tuple[TeamCbomView, Any]:
+    from sqlmodel import col, select
+
+    from backend.new_models import Scan, Team
+
+    team_name = session.exec(select(Team.name).where(Team.id == team_id)).first()
+    rows = session.exec(
+        select(
+            Scan.id, Scan.team_id, Scan.scan_type, Scan.title, Scan.scan_status,
+            Scan.created_at, Scan.last_updated, Scan.scan_metadata,
+        )  # pass 1: heads only, never the scan_data blob
+        .where(Scan.team_id == team_id, Scan.scan_type == "cbom")
+        .order_by(col(Scan.created_at).desc(), col(Scan.id).desc())
+    ).all()  # fmt: skip
+    heads = []
+    for scan_id, owner_team, kind, title, status, created, updated, meta in rows:
+        made = _utc(created) or _EPOCH  # Postgres / SQLite return naive UTC
+        heads.append(
+            ScanHead(
+                id=scan_id, team_id=owner_team, scan_type=kind, title=title, status=status,
+                created_at=made, last_updated=_utc(updated) or made, scan_metadata=meta,
+            )  # fmt: skip
         )
-        # CBOM Sources: each source's latest completed collection is a CBOM result too (collections_view, M1x)
-        from backend.utilities.cbom_sources.collections_view import load_sources_result
 
-        found = load_sources_result(session, team_id, moment)
-        view = merge_collections(view, found.rows, found.collections)
-        try:  # the regulatory profile the mapping cites (CBOM settings; an NBFC with no flags when not set)
-            from backend.utilities.cbom_sources.regulated_entity import team_profile
+    def load_blobs(ids: Sequence[int]) -> dict[int, Any]:
+        # pass 2: only ids the fold asked for, still scoped to the tenant and scan type
+        found = session.exec(
+            select(Scan.id, Scan.scan_data).where(
+                col(Scan.id).in_(list(ids)),
+                Scan.team_id == team_id,
+                Scan.scan_type == "cbom",
+            )
+        ).all()
+        return {scan_id: data for scan_id, data in found}
 
-            view.regulatory_profile = team_profile(session, team_id)
-            view.regulated_entity = view.regulatory_profile["entity"]
-        except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive: the default (NBFC) stays
-            view.warnings = (*view.warnings, f"regulated-entity setting not read: {type(exc).__name__}")
-        try:  # the register's grade inputs (Mosca, per-source lifetime / exposure) and model: in the Document ID (M1)
-            from backend.utilities.cbom_sources.qgrade import GRADE_MODEL_VERSION
-            from backend.utilities.cbom_sources.risk_register import team_inputs
+    view = fold_scans(
+        heads,
+        load_blobs,
+        team_id=team_id,
+        team_name=team_name or f"Team {team_id}",
+        now=moment,
+    )
+    # CBOM Sources: each source's latest completed collection is a CBOM result too (collections_view, M1x)
+    from backend.utilities.cbom_sources.collections_view import load_sources_result
 
-            view.grade_inputs = {"digest": team_inputs(session, team_id).digest, "model_version": GRADE_MODEL_VERSION}
-        except Exception as exc:  # pragma: no cover - defensive
-            view.grade_inputs = None
-            view.warnings = (*view.warnings, f"grade inputs not read: {type(exc).__name__}")
-        try:  # every latest-collection row with its facts, for D7 (network) and D8 (certificates)
-            from backend.utilities.cbom_sources.cert_estate import load_inputs as estate_inputs
+    found = load_sources_result(session, team_id, moment)
+    view = merge_collections(view, found.rows, found.collections)
+    # pre-staging QA 3 Q1-02: the configured sources with no completed collection, with their latest attempt
+    view.unread_sources = tuple(found.unread)
+    try:  # every latest-collection row with its facts, for D7 (network) and D8 (certificates)
+        from backend.utilities.cbom_sources.cert_estate import load_inputs as estate_inputs
 
-            view.estate = estate_inputs(session, team_id, found)
-        except Exception as exc:  # pragma: no cover - defensive
-            view.estate = None
-            view.warnings = (*view.warnings, f"estate rows not loaded: {type(exc).__name__}")
-        try:  # remediation waves and scan-node assets for the roadmap; a failure leaves the manual columns blank
-            from backend.utilities.cbom_sources.waves import roadmap_extras
+        view.estate = estate_inputs(session, team_id, found)
+    except Exception as exc:  # pragma: no cover - defensive
+        view.estate = None
+        view.warnings = (*view.warnings, f"estate rows not loaded: {type(exc).__name__}")
+    return view, found
 
-            view.remediation = roadmap_extras(session, team_id, view)
-        except Exception as exc:  # pragma: no cover - defensive
-            view.remediation = None
-            view.warnings = (*view.warnings, f"remediation plan not loaded: {type(exc).__name__}")
-        try:  # the quantum risk register (CB-23) for its PDF; a failure prints the register as not loaded
-            from backend.utilities.cbom_sources.risk_register import report as register_report
 
-            view.register = register_report(session, team_id, moment.replace(tzinfo=None))
-        except Exception as exc:  # pragma: no cover - defensive
-            view.register = None
-            view.warnings = (*view.warnings, f"quantum risk register not loaded: {type(exc).__name__}")
-        try:  # D2's live collection set-up; a failure prints "Not loaded" in its tables
-            from backend.utilities.cbom_sources.methodology_facts import load as methodology_facts
+def _load_extras(session: Any, team_id: int, moment: datetime, view: TeamCbomView) -> TeamCbomView:
+    from sqlmodel import select
 
-            view.methodology = methodology_facts(session, team_id, view)
-        except Exception as exc:  # pragma: no cover - defensive
-            view.methodology = None
-            view.warnings = (*view.warnings, f"methodology facts not loaded: {type(exc).__name__}")
-        try:  # the vendor attestation register (SOW D10) from the Evidence tab's vendor questionnaires
-            from backend.new_models import CbomEvidenceVendor
-            from backend.utilities.cbom_sources.evidence import vendor_register
+    try:  # the regulatory profile the mapping cites (CBOM settings; an NBFC with no flags when not set)
+        from backend.utilities.cbom_sources.regulated_entity import team_profile
 
-            found_vendors = session.exec(select(CbomEvidenceVendor).where(
-                CbomEvidenceVendor.team_id == team_id).order_by(CbomEvidenceVendor.id)).all()
-            view.vendors = vendor_register(list(found_vendors), moment.replace(tzinfo=None))
-        except Exception as exc:  # pragma: no cover - defensive
-            view.vendors = ()
-            view.warnings = (*view.warnings, f"vendor attestations not loaded: {type(exc).__name__}")
-        return view
+        view.regulatory_profile = team_profile(session, team_id)
+        view.regulated_entity = view.regulatory_profile["entity"]
+    except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive: the default (NBFC) stays
+        view.warnings = (*view.warnings, f"regulated-entity setting not read: {type(exc).__name__}")
+    try:  # the register's grade inputs (Mosca, per-source lifetime / exposure) and model: in the Document ID (M1)
+        from backend.utilities.cbom_sources.qgrade import GRADE_MODEL_VERSION
+        from backend.utilities.cbom_sources.risk_register import team_inputs
+
+        view.grade_inputs = {"digest": team_inputs(session, team_id).digest, "model_version": GRADE_MODEL_VERSION}
+    except Exception as exc:  # pragma: no cover - defensive
+        view.grade_inputs = None
+        view.warnings = (*view.warnings, f"grade inputs not read: {type(exc).__name__}")
+    try:  # remediation waves and scan-node assets for the roadmap; a failure leaves the manual columns blank
+        from backend.utilities.cbom_sources.waves import roadmap_extras
+
+        view.remediation = roadmap_extras(session, team_id, view)
+    except Exception as exc:  # pragma: no cover - defensive
+        view.remediation = None
+        view.warnings = (*view.warnings, f"remediation plan not loaded: {type(exc).__name__}")
+    try:  # the quantum risk register (CB-23) for its PDF; a failure prints the register as not loaded
+        from backend.utilities.cbom_sources.risk_register import report as register_report
+
+        view.register = register_report(session, team_id, moment.replace(tzinfo=None))
+    except Exception as exc:  # pragma: no cover - defensive
+        view.register = None
+        view.warnings = (*view.warnings, f"quantum risk register not loaded: {type(exc).__name__}")
+    try:  # D2's live collection set-up; a failure prints "Not loaded" in its tables
+        from backend.utilities.cbom_sources.methodology_facts import load as methodology_facts
+
+        view.methodology = methodology_facts(session, team_id, view)
+    except Exception as exc:  # pragma: no cover - defensive
+        view.methodology = None
+        view.warnings = (*view.warnings, f"methodology facts not loaded: {type(exc).__name__}")
+    try:  # the vendor attestation register (SOW D10) from the Evidence tab's vendor questionnaires
+        from backend.new_models import CbomEvidenceVendor
+        from backend.utilities.cbom_sources.evidence import vendor_register
+
+        found_vendors = session.exec(select(CbomEvidenceVendor).where(
+            CbomEvidenceVendor.team_id == team_id).order_by(CbomEvidenceVendor.id)).all()
+        view.vendors = vendor_register(list(found_vendors), moment.replace(tzinfo=None))
+    except Exception as exc:  # pragma: no cover - defensive
+        view.vendors = ()
+        view.warnings = (*view.warnings, f"vendor attestations not loaded: {type(exc).__name__}")
+    return view
 
 
 __all__ = [
+    "NOT_ASSESSED_CODES",
+    "NOT_ASSESSED_LEGACY_ONLY",
+    "NOT_ASSESSED_NO_ASSETS",
+    "NOT_ASSESSED_NO_SCANS",
+    "RUN_NOT_ASSESSED_REASONS",
+    "SCAN_NOT_ASSESSED_REASONS",
+    "run_not_assessed",
+    "TEAM_NOT_ASSESSED_REASONS",
+    "not_assessed",
+    "scan_not_assessed",
+    "view_not_assessed",
     "asset_identity",
     "current_collections",
     "removed_collections",
@@ -3782,8 +4049,10 @@ __all__ = [
     "current_collections",
     "extract_scan_facts",
     "fold_scans",
+    "load_core_view",
     "load_team_cbom_view",
     "merge_collections",
+    "newer_attempt_note",
     "removed_collections",
     "sanitize_repo_url",
     "source_key_for",

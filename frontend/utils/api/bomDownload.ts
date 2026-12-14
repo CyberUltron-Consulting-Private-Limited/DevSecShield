@@ -171,3 +171,36 @@ export function downloadServedAiBomArtifact(teamId: string | number, scanId: str
   return saveServed(`/${teamId}/ai_bom/scan/${scanId}/${artifact}`, undefined,
                     servedFileName("ai_bom", scanId, artifact), artifact === "spdx" ? "SPDX 3.0 file" : "SARIF file");
 }
+
+/** base64 -> bytes (the DER signature `X-ZS-Signature` carries). */
+export function base64Bytes(text: string): Uint8Array {
+  const bin = atob(text.trim());
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** The detached ES256 signature (DER) of the scan's CycloneDX JSON, as `zs_bom_verify.py detached FILE FILE.sig`
+ * reads it: taken from the `X-ZS-Signature` header of `GET /bom` and saved as `<bom file name>.sig` (staging QA
+ * round 3, m-Q2-11: the "Signature" button saved the HMAC record instead). Refused when the server signed nothing. */
+export async function downloadDetachedBomSignature(teamId: string | number, scanType: BomScanType,
+                                                   scanId: string | number): Promise<SignedDownload> {
+  let response;
+  try {
+    response = await api.get(`/${teamId}/${scanType}/scan/${scanId}/bom`, { params: { format: "json" }, responseType: "blob" });
+  } catch (error) {
+    await readBlobErrorDetail(error);
+    throw error;
+  }
+  const signed = signatureFromHeaders(response.headers);
+  if (signed.state !== "signed" || !signed.signature) {
+    throw new DownloadRefused(signed.state === "unsigned"
+      ? "No ES256 signature: this deployment has no usable signing key. The HMAC signature record is still available."
+      : "The server did not send the ES256 signature header. Reload the page and try again.");
+  }
+  const bom = fileNameFromDisposition(header(response.headers, "content-disposition"),
+                                      servedFileName(scanType, scanId, "bom", "json"));
+  const filename = `${bom}.sig`;
+  saveBlob(new Blob([base64Bytes(signed.signature) as BlobPart], { type: "application/octet-stream" }), filename);
+  return { filename, ...signed };
+}

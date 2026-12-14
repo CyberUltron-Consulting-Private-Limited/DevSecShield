@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import io
 import logging
+import math
 import os
 import re
+import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -27,6 +29,7 @@ from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch, mm
 from reportlab.lib.utils import ImageReader
+from reportlab.pdfbase import pdfmetrics  # noqa: E402 (as the imports around it)
 from reportlab.pdfgen import canvas
 from reportlab.platypus import (
     Image as PlatypusImage,
@@ -40,7 +43,15 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from backend.utilities.pdf.report_fonts import needs_unicode_font, unicode_paragraph  # noqa: E402 (as the imports above)
+from backend.utilities.pdf.report_fonts import (  # noqa: E402 (as the imports above)
+    base_style,
+    install_body_fonts,
+    needs_unicode_font,
+    unicode_paragraph,
+)
+
+# every Paragraph of every report: text Helvetica/Courier cannot draw (Indian scripts, CJK, ...) in its Noto face
+install_body_fonts()
 
 BRAND_NAME = "Zero Shield"
 BRAND_URL = "zeroshield.ai"
@@ -514,6 +525,37 @@ def count_label(severity: str) -> str:
     return severity_label(severity).title()
 
 
+# Stored enum values (an algorithm type, a crypto strength, an AI asset type) in a reader's words: the PDFs printed
+# them through str.title() ("Quantum_Safe", "Ml_Framework", "Ae", "Pke"; staging QA Q2-10).
+_ENUM_LABELS = {
+    "quantum_safe": "Quantum-safe", "not-applicable": "Not applicable", "ae": "Authenticated encryption (AEAD)",
+    "pke": "Public-key encryption", "kdf": "Key derivation (KDF)", "mac": "Message authentication (MAC)",
+    "kem": "Key encapsulation (KEM)", "key-agree": "Key agreement", "xof": "Extendable-output function (XOF)",
+    "drbg": "Random bit generator (DRBG)", "block-cipher": "Block cipher", "stream-cipher": "Stream cipher",
+    "ml_framework": "ML framework", "llm": "LLM", "external_provider": "External provider",
+    "local_model_file": "Local model file", "huggingface_model": "Hugging Face model",
+    "local_model": "Local model (model card)",
+    "secret_credential": "Secret / credential", "model_theft_exposure": "Model access exposure (leaked credential)",
+}
+_ACRONYMS = {"ml", "ai", "llm", "api", "sdk", "kdf", "mac", "aead", "rsa", "tls", "ssh", "pqc", "jwt", "mcp", "rag",
+             "gpu", "url", "id"}
+
+
+def enum_label(value: Any) -> str:
+    """``quantum_safe`` -> "Quantum-safe", ``ml_framework`` -> "ML framework", ``vector_store`` -> "Vector store"."""
+    text = str(value or "").strip()
+    if not text:
+        return "—"
+    known = _ENUM_LABELS.get(text.lower())
+    if known:
+        return known
+    words = [w for w in re.split(r"[_\-\s]+", text) if w]
+    out = [w.upper() if w.lower() in _ACRONYMS else w.lower() for w in words]
+    if out and out[0] == out[0].lower():
+        out[0] = out[0][:1].upper() + out[0][1:]
+    return " ".join(out)
+
+
 def color_to_hex(color: colors.Color) -> str:
     """Return ``#rrggbb`` for Paragraph markup. ``Color.hexval()`` is ``0xRRGGBB``."""
     r, g, b = color.bitmap_rgb()
@@ -551,7 +593,12 @@ def mapping_rows(val: Any, *, label: str, limit: int = 6) -> List[List[str]]:
     entries = mapping_entries(val)
     rows: List[List[str]] = []
     for k, v in entries[:limit]:
-        text = f"{k}: {v}" if k else v
+        # a stored enum key (CRYPTOGRAPHIC_FAILURES, ISO27001_A10_CRYPTOGRAPHY) next to its own readable label
+        # ("A02:2021 - Cryptographic Failures") is not printed (staging QA Q2-10: raw enums in the PDF)
+        enum_key = bool(re.fullmatch(r"[A-Z0-9]+(?:_[A-Z0-9]+)+", str(k or ""))) and bool(v)
+        # "LLM02: LLM02:2025 - …": a key its value already starts with is not printed twice (QA stg3 Q3-08)
+        repeated = bool(k) and str(v).startswith(str(k))
+        text = f"{k}: {v}" if k and not enum_key and not repeated else v
         rows.append([label, text])
     leftover = len(entries) - limit
     if leftover > 0:
@@ -669,6 +716,27 @@ def relative_scan_path(path: Any) -> str:
         stripped = raw[m.end() :]
         return stripped or raw
     return raw
+
+
+def path_cell_markup(path: str, *, font: str = "Courier", size: float = 7.5, width: float = 2.25 * inch - 16) -> str:
+    """A file path as Paragraph markup that wraps at its ``/`` separators, never inside a name (QA stg4 q3 Q3-14:
+    ``third_party/other-vendor-model/p`` + ``ytorch_model.bin``). Segments are packed greedily into lines of at most
+    ``width`` points; a single name longer than a line is left to the Paragraph."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    text = str(path or "")
+    parts = [p + "/" for p in text.split("/")[:-1]] + [text.split("/")[-1]]
+    lines: list[str] = []
+    line = ""
+    for part in parts:
+        if line and stringWidth(line + part, font, size) > width:
+            lines.append(line)
+            line = part
+        else:
+            line += part
+    if line:
+        lines.append(line)
+    return "<br/>".join(escape_html(x) for x in lines)
 
 
 def finding_location(row: Any) -> str:
@@ -1202,6 +1270,236 @@ def severity_badge(severity: str, styles: Dict[str, ParagraphStyle], *, width: f
     return badge
 
 
+#: The tallest a table row may be, in points. A reportlab table splits between rows, never inside one, so a row taller
+#: than the frame (672 pt on a letter page with these reports' margins) stops the whole PDF with a ``LayoutError``. A
+#: row of at most a third of a page can always be placed; a longer one is split into continuation rows.
+MAX_ROW_HEIGHT = 220.0
+_TALL = 1_000_000.0
+
+
+_SHAPED: Dict[str, bool] = {}
+_WIDEST: Dict[str, float] = {}
+
+
+def _shaped_font(name: str) -> bool:
+    """A TrueType font: its text may be shaped (ligatures, kerning), so its widths are not its characters' widths."""
+    if name not in _SHAPED:
+        from reportlab.pdfbase.ttfonts import TTFont  # noqa: PLC0415
+
+        font = pdfmetrics.getFont(name)
+        _SHAPED[name] = isinstance(font, TTFont)
+        if not _SHAPED[name]:  # the widest glyph of the font's encoding, in 1/1000 em
+            _WIDEST[name] = float(max(font.widths))
+    return _SHAPED[name]
+
+
+def _paragraph_height_bound(para: Paragraph, width: float, exact: bool) -> Optional[float]:
+    """At least the height ``para.wrap(width, ...)`` gives, computed from its text's width without breaking lines (review
+    6131653658 m3: wrapping every cell and card once more only to test its height cost about 15% on large reports).
+
+    ReportLab breaks lines greedily: a line ends only when the next word does not fit, so a line plus the first word
+    of the next is wider than the line width less one space. Each character is counted at most twice that way, so a
+    paragraph of total advance ``T`` in lines at least ``a`` wide less one space has at most ``ceil(2T / a)`` lines,
+    plus one per explicit line break; its height is lines x leading. ``T`` is the characters' count times the font's
+    widest glyph; with ``exact``, where that gives more than one line, also the text's ``stringWidth`` (the widths
+    ReportLab breaks lines with), and the smaller count is kept. None (the
+    caller wraps it) for what this does not model: a bullet, CJK wrapping, autoLeading, a TrueType run (it may be
+    shaped). Text in the standard fonts is Windows-1252 here (``report_fonts`` moved the rest to TrueType faces)."""
+    style = para.style
+    auto = getattr(para, "autoLeading", getattr(style, "autoLeading", ""))
+    if para.bulletText or style.wordWrap or auto not in ("", "off", None):
+        return None
+    rough = exact_total = 0.0
+    breaks = 0
+    widest_space = exact_space = 0.0
+    texts = []
+    for frag in para.frags:
+        text = getattr(frag, "text", None)
+        if text is None or hasattr(frag, "cbDefn") or _shaped_font(frag.fontName):
+            return None
+        if getattr(frag, "lineBreak", False):
+            breaks += 1
+        if text:
+            widest = _WIDEST[frag.fontName] * frag.fontSize / 1000.0
+            rough += len(text) * widest
+            widest_space = max(widest_space, widest)
+            texts.append((text, frag))
+    base = width - style.leftIndent - style.rightIndent - max(style.firstLineIndent, 0.0)
+
+    def lines(total: float, space: float) -> Optional[int]:
+        line = base - space
+        if line <= 1.0:
+            return None
+        return breaks + max(1, math.ceil(2.0 * total / line)) + (1 if breaks else 0)
+
+    count = lines(rough, widest_space)
+    least = breaks + 1 + (1 if breaks else 0)  # what lines() gives for any text: the rough bound cannot be beaten
+    if exact and (count is None or count > least):  # the rough bound may be loose: measure the text
+        for text, frag in texts:
+            exact_total += pdfmetrics.stringWidth(text, frag.fontName, frag.fontSize)
+            exact_space = max(exact_space, pdfmetrics.stringWidth(" ", frag.fontName, frag.fontSize))
+        measured = lines(exact_total, exact_space)
+        count = measured if count is None or (measured is not None and measured < count) else count
+    return None if count is None else count * style.leading
+
+
+def fits_within(flowable: Any, width: float, limit: float) -> bool:
+    """``flowable`` is surely no taller than ``limit`` at ``width`` (``height_bound``). False means "not shown": the
+    caller wraps it."""
+    bound = height_bound(flowable, width)
+    return bound is not None and bound <= limit
+
+
+def height_bound(flowable: Any, width: float, *, exact: bool = True) -> Optional[float]:
+    """At least the height ``flowable`` takes at ``width``, without laying out its text (``_paragraph_height_bound``):
+    Paragraphs, Spacers, Preformatted text and Tables of fixed column widths made of them; None for anything else, or
+    when a part has no bound (the caller then wraps it, as before)."""
+    if type(flowable) is Paragraph:  # not XPreformatted (its own line rules)
+        # kept on the paragraph per width: a card's cells were bounded at the same widths by bound_row_heights
+        key = (width, exact)
+        cached = flowable.__dict__.get("_zs_height_bound")
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        bound = _paragraph_height_bound(flowable, width, exact)
+        flowable._zs_height_bound = (key, bound)
+        return bound
+    if isinstance(flowable, Spacer):
+        return float(flowable.height)
+    if isinstance(flowable, Preformatted):
+        return flowable.style.leading * len(flowable.lines)
+    if isinstance(flowable, Table):
+        return _table_height_bound(flowable, exact)
+    return None
+
+
+def _table_height_bound(table: Table, exact: bool) -> Optional[float]:
+    widths = table._argW
+    if table._spanCmds or not widths or not all(isinstance(w, (int, float)) for w in widths):
+        return None
+    minimum = getattr(table, "_minRowHeights", None) or [0.0] * len(table._cellvalues)
+    total = 0.0
+    for i, (values, cell_styles) in enumerate(zip(table._cellvalues, table._cellStyles)):
+        if table._argH[i] is not None:
+            total += table._argH[i]
+            continue
+        tallest = 0.0
+        for value, cell, w in zip(values, cell_styles, widths):
+            if isinstance(value, (list, tuple, Flowable)):
+                inner = w - cell.leftPadding - cell.rightPadding
+                height = 0.0
+                for part in (value if isinstance(value, (list, tuple)) else [value]):
+                    bound = height_bound(part, inner, exact=exact)
+                    if bound is None:
+                        return None
+                    height += bound + part.getSpaceBefore() + part.getSpaceAfter()
+            else:
+                lines = len((value is not None and str(value) or "").split("\n"))
+                height = (cell.leading or 1.2 * cell.fontsize) * lines
+            tallest = max(tallest, height + cell.topPadding + cell.bottomPadding)
+        total += max(minimum[i], tallest)
+    return total
+
+
+def _paragraph_parts(cell: Paragraph, width: float, budget: float) -> List[Any]:
+    """``cell`` cut, at line breaks, into pieces of at most ``budget`` points high (one piece when it fits)."""
+    parts: List[Any] = []
+    rest: Any = cell
+    while rest.wrap(width, _TALL)[1] > budget:
+        pieces = rest.split(width, budget)
+        if len(pieces) < 2:  # not one line fits (cannot happen at these sizes): keep what is left whole
+            break
+        parts.append(pieces[0])
+        rest = pieces[1]
+    parts.append(rest)
+    return parts
+
+
+def bound_row_heights(
+    rows: Sequence[Sequence[Any]],
+    col_widths: Sequence[float],
+    *,
+    h_pad: float,
+    v_pad: float,
+    max_height: float = MAX_ROW_HEIGHT,
+    continued_style: Optional[ParagraphStyle] = None,
+    continued_suffix: str = "(continued)",
+) -> List[List[Any]]:
+    """``rows`` with every row whose text would be taller than ``max_height`` split into continuation rows.
+
+    A long list in one cell (the model calls of every AI sub-project, every unreadable notebook) is cut at line breaks
+    into consecutive rows of the same table, so the table continues on the next page under its repeated header and
+    no text is lost or shrunk. Only ``Paragraph`` cells are cut; other cells (a badge, a nested table) stay on the
+    first row. On a continuation row the first column at least an inch wide, when its own text is used up, repeats
+    that text (shortened) followed by ``continued_suffix``: "Sources (continued)" in a key/value table, the finding's
+    name with "(cont.)" in a catalog, so a row that starts a page says what it continues (a narrow "#" column stays
+    blank). ``h_pad`` / ``v_pad`` are the table's left+right / top+bottom cell padding, each side. Rows that fit are
+    returned as they are (the same objects)."""
+    out: List[List[Any]] = []
+    budget = max_height - 2 * v_pad
+    for row in rows:
+        cells = list(row)
+        widths = [max(float(w) - 2 * h_pad, 1.0) for w in col_widths]
+        heights = []  # wrapped only when the cheap bound cannot show the cell fits (review 6131653658 m3)
+        for c, w in zip(cells, widths):
+            if isinstance(c, Paragraph):
+                heights.append(0.0 if fits_within(c, w, budget) else c.wrap(w, _TALL)[1])
+        if not heights or max(heights) <= budget:
+            out.append(row)  # type: ignore[arg-type]
+            continue
+        parts = [_paragraph_parts(c, w, budget) if isinstance(c, Paragraph) else [c] for c, w in zip(cells, widths)]
+        named = next((i for i, w in enumerate(col_widths) if float(w) >= inch), None)  # a narrow "#" stays blank
+        for k in range(max(len(p) for p in parts)):
+            new_row: List[Any] = []
+            for i, p in enumerate(parts):
+                if k < len(p):
+                    new_row.append(p[k])
+                elif i == named and k > 0:
+                    new_row.append(_continued_cell(cells[i], continued_style, continued_suffix))
+                else:
+                    new_row.append("")
+            out.append(new_row)
+    return out
+
+
+#: how much of a cell's text a continuation row repeats before its "(continued)"
+CONTINUED_NAME_MAX = 60
+
+
+def _continued_cell(cell: Any, style: Optional[ParagraphStyle], suffix: str) -> Any:
+    """The cell a continuation row shows under ``cell`` once ``cell``'s text is used up: its text (shortened), then
+    ``suffix``, in ``cell``'s own style (the report's style, not the one ``report_fonts`` derived for its scripts)."""
+    if isinstance(cell, Paragraph):
+        name = " ".join("".join(getattr(f, "text", "") for f in cell.frags).split())
+        style = style or base_style(cell.style)
+    else:
+        name = " ".join(str(cell or "").split())
+    label = f"{clip_text(name, CONTINUED_NAME_MAX)} {suffix}" if name else suffix
+    return Paragraph(escape_html(label), style) if style is not None else label
+
+
+#: the longest masthead title printed (a repository or project name), in characters
+TITLE_MAX = 160
+
+
+def clip_text(text: Any, limit: int) -> str:
+    """``text`` as a string of at most ``limit`` characters, shortened with an ellipsis."""
+    text = str(text)
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+#: the most a single unsplittable block (a catalog panel, a finding card) may take: the 672 pt frame less a margin
+BLOCK_MAX_HEIGHT = 600.0
+
+
+def row_height(row: Sequence[Any], col_widths: Sequence[float], *, h_pad: float, v_pad: float) -> float:
+    """The height a table row of ``row`` takes in columns of ``col_widths`` (cell padding ``h_pad`` / ``v_pad``)."""
+    tallest = 0.0
+    for cell, width in zip(row, col_widths):
+        if isinstance(cell, Flowable):
+            tallest = max(tallest, cell.wrap(max(float(width) - 2 * h_pad, 1.0), _TALL)[1])
+    return tallest + 2 * v_pad
+
+
 def _base_table_style() -> List[Any]:
     """Premium table: soft header, bottom borders only (HTML-like)."""
     return [
@@ -1244,6 +1542,7 @@ def key_value_table(
         )
     if not data:
         data = [[Paragraph("—", styles["muted"]), Paragraph("—", styles["muted"])]]
+    data = bound_row_heights(data, [label_width, value_width], h_pad=8, v_pad=5)
     table = Table(data, colWidths=[label_width, value_width])
     table.setStyle(
         TableStyle(
@@ -1278,11 +1577,13 @@ def styled_data_table(
         for i, cell in enumerate(row):
             if isinstance(cell, (Paragraph, Table, Flowable)):
                 cells.append(cell)
-            elif severity_col is not None and i == severity_col:
+            elif severity_col is not None and i == severity_col and str(cell):  # a continuation row has no badge
                 cells.append(severity_badge(str(cell), styles, width=0.72 * inch))
             else:
                 cells.append(Paragraph(escape_html(str(cell)), styles["table_cell"]))
         body.append(cells)
+    if col_widths:  # no row taller than MAX_ROW_HEIGHT (paddings: _base_table_style)
+        body = [body[0], *bound_row_heights(body[1:], col_widths, h_pad=8, v_pad=7)]
     table = Table(body, colWidths=col_widths, repeatRows=1)
     style_cmds = _base_table_style()
     if severity_col is not None:
@@ -1399,6 +1700,29 @@ def _kpi_card(label: str, value: str, hint: str, accent: colors.Color, styles: D
     return card
 
 
+NOT_ASSESSED_HEADLINE = "Not assessed"
+# printed in place of the method line when there is no score to explain
+NOT_ASSESSED_METHOD = (
+    "Not assessed. {reason} A risk score and grade are given only when cryptographic assets were inventoried and "
+    "their findings can be read: with nothing to judge, a 0 / A would be an assurance this report cannot give."
+)
+
+
+def grade_colors(grade: str, *, unverified: bool = False) -> Tuple[Any, Any]:
+    """``(background, text)`` of the headline's grade letter: green A/B, amber C, red D/F, grey without a grade ("—":
+    an incomplete or unscored scan or run, never the green of a good grade; review 6112258694 of #505). A grade that
+    is only the worst case of unverified findings is amber, never the red of a confirmed Critical (QA round 3, N5)."""
+    if unverified and grade not in ("A", "—"):
+        return PILL_MEDIUM_BG, PILL_MEDIUM_FG
+    if grade in ("D", "F"):
+        return PILL_CRITICAL_BG, PILL_CRITICAL_FG
+    if grade == "C":
+        return PILL_MEDIUM_BG, PILL_MEDIUM_FG
+    if grade not in ("A", "B"):
+        return colors.HexColor("#F4F4F5"), colors.HexColor("#71717A")
+    return colors.HexColor("#ECFDF5"), colors.HexColor("#047857")
+
+
 def build_kpi_grid(
     *,
     total_issues: int,
@@ -1411,23 +1735,25 @@ def build_kpi_grid(
     risk_grade: Optional[str] = None,
     risk_band: Optional[str] = None,
     time_hint: str = "Completed successfully",
+    risk_not_assessed: Optional[str] = None,
+    risk_unverified: bool = False,
 ) -> Table:
+    """``risk_not_assessed``: the reason a CBOM has no risk score (nothing was inventoried to judge): the card prints
+    "Not assessed" and the reason, with no grade letter and no band word (review 6108374811 of #505).
+    ``risk_unverified``: the score is the worst case of unverified findings only (an SBOM's guessed-version matches):
+    the grade letter is amber, never the red of a confirmed Critical (QA round 3, N5)."""
     gap = 6
     # Risk + 4 metrics — compress slightly when risk present
-    if risk_score is not None:
+    if risk_score is not None or risk_not_assessed is not None:
         widths_ratio = [1.25, 0.95, 0.85, 0.85, 0.95]
         total_ratio = sum(widths_ratio)
         card_widths = [(CONTENT_WIDTH - 4 * gap) * (r / total_ratio) for r in widths_ratio]
         risk_inner_bits: List[Any] = []
         grade = risk_grade or "—"
-        grade_bg = colors.HexColor("#ECFDF5")
-        grade_fg = colors.HexColor("#047857")
-        if grade in ("D", "F"):
-            grade_bg, grade_fg = PILL_CRITICAL_BG, PILL_CRITICAL_FG
-        elif grade == "C":
-            grade_bg, grade_fg = PILL_MEDIUM_BG, PILL_MEDIUM_FG
+        grade_bg, grade_fg = grade_colors(grade, unverified=risk_unverified)
         grade_cell = Table(
-            [[Paragraph(escape_html(grade), ParagraphStyle("Grade", fontName="Helvetica-Bold", fontSize=16, textColor=grade_fg, alignment=TA_CENTER, leading=18))]],
+            # an unverified worst case has no confirmed grade letter: the words below name it (m4-11)
+            [[Paragraph(escape_html("?" if risk_unverified and risk_score is not None else grade), ParagraphStyle("Grade", fontName="Helvetica-Bold", fontSize=16, textColor=grade_fg, alignment=TA_CENTER, leading=18))]],
             colWidths=[28],
             rowHeights=[28],
         )
@@ -1441,13 +1767,23 @@ def build_kpi_grid(
                 ]
             )
         )
+        value_cell = Paragraph(str(risk_score), styles["kpi_value"])
+        band_text = risk_band or ""
+        if risk_unverified and risk_score is not None:
+            # the page's words (frontend riskCellText / riskCellHint): "Unverified · worst case F" as the headline and
+            # the number under it, never a confirmed-looking "F 100" (staging QA round 4 q2 m4-11)
+            value_cell = Paragraph(escape_html(unverified_headline(grade)),
+                                   ParagraphStyle("RiskUnverified", parent=styles["kpi_value"], fontSize=12, leading=15))
+            band_text = f"{risk_score} of 100 · worst case of the unverified findings"
         risk_text = Table(
             [
                 [Paragraph("Risk score", styles["kpi_label"])],
-                [Paragraph(str(risk_score), styles["kpi_value"])],
-                [Paragraph(escape_html(risk_band or ""), styles["kpi_hint"])],
+                [value_cell],
+                [Paragraph(escape_html(band_text), styles["kpi_hint"])],
             ],
-            colWidths=[card_widths[0] - 40],
+            # inside the card (left padding 10, grade cell 32, gap 8, most of the right padding): a longer band
+            # ("Incomplete run: ...", "Moderate risk (unverified)") wraps instead of running off the card (6112258694)
+            colWidths=[card_widths[0] - 60],
         )
         risk_text.setStyle(
             TableStyle(
@@ -1459,7 +1795,7 @@ def build_kpi_grid(
                 ]
             )
         )
-        risk_row = Table([[grade_cell, risk_text]], colWidths=[32, card_widths[0] - 38])
+        risk_row = Table([[grade_cell, risk_text]], colWidths=[32, card_widths[0] - 52])
         risk_row.setStyle(
             TableStyle(
                 [
@@ -1470,6 +1806,27 @@ def build_kpi_grid(
                 ]
             )
         )
+        if risk_not_assessed is not None:
+            # no grade letter, no number, no band word: the words and why
+            said = ParagraphStyle("RiskNotAssessed", parent=styles["kpi_value"], fontSize=12, leading=15)
+            risk_row = Table(
+                [
+                    [Paragraph("Risk score", styles["kpi_label"])],
+                    [Paragraph(NOT_ASSESSED_HEADLINE, said)],
+                    [Paragraph(escape_html(risk_not_assessed), styles["kpi_hint"])],
+                ],
+                colWidths=[card_widths[0] - 24],
+            )
+            risk_row.setStyle(
+                TableStyle(
+                    [
+                        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                        ("TOPPADDING", (0, 0), (-1, -1), 0),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+                    ]
+                )
+            )
         # wrap risk as a fake kpi via accent card
         risk_pad = Table([[risk_row]], colWidths=[card_widths[0] - 6])
         risk_pad.setStyle(
@@ -1540,22 +1897,46 @@ def build_kpi_grid(
 
 
 def compute_risk_score(critical: int, high: int, medium: int, low: int) -> Tuple[int, str, str]:
-    weighted = critical * 10 + high * 5 + medium * 2 + low * 1
-    score = min(100, weighted * 4)
-    if score >= 70:
-        return score, "F", "Critical risk"
-    if score >= 50:
-        return score, "D", "High risk"
-    if score >= 30:
-        return score, "C", "Elevated risk"
-    if score >= 15:
-        return score, "B", "Moderate risk"
-    return score, "A", "Low risk"
+    """``(score, grade, words)`` of these counts: the shared posture (``compute_posture_risk_score``). It was the bare
+    ``min(100, 4 x (10C + 5H + 2M + 1L))``: one Critical graded 40 / C and fifteen Highs 100 / F on the reports that
+    still called it (the CBOM Board Report D14, the CBOM run PDF), against 70 / F and 69 / D everywhere else (review
+    6065663183 of #505, 3). One score, so a caller can no longer pick the unbounded one."""
+    return compute_posture_risk_score(critical, high, medium, low)
+
+
+# The method of compute_posture_risk_score (aibom/src/aibom/score/posture.py), printed under the headline.
+POSTURE_METHOD = (
+    "0 to 100 = 4 x (10 per Critical + 5 per High + 2 per Medium + 1 per Low), at most 100, set by the worst "
+    "severity found: any Critical scores at least 70 (F), any High at least 50 and at most 69 (D), any Medium at "
+    "least 15 and at most 49 (B, C), Low only at most 14 (A). Grades: A under 15, B 15-29, C 30-49, D 50-69, F 70 or more."
+)
+
+
+def unverified_headline(grade: Any) -> str:
+    """The words of a score that is only the worst case of unverified findings: "Unverified · worst case F" (QA round
+    3, N5), the results page's words (frontend riskCellText), never "Critical risk"."""
+    return f"Unverified · worst case {grade}"
+
+
+# what "unverified" means, printed after the SBOM PDF's method (QA round 3, N5)
+SBOM_UNVERIFIED_METHOD = (
+    "Unverified: a vulnerability matched on a version guessed from a manifest range (for example >=1.2 with no lock "
+    "file) is listed but not counted, because the installed version may not be affected. When such matches are the "
+    "only vulnerabilities, the score is their worst case, shown as \"Unverified · worst case\" with its grade, not a "
+    "confirmed grade; pin exact versions (a lock file) to confirm or clear them."
+)
+
+
+# The CBOM scan and run PDFs print this after the method (review 6066492618 of #505, 4): what the score leaves out.
+CBOM_METHOD_NOTE = (
+    "Findings in test, fixture or example code are listed but not scored; a setting no crypto call is proven to read "
+    "is unverified: its worst case is the score, marked unverified, only when nothing else was found."
+)
 
 
 def compute_posture_risk_score(critical: int, high: int, medium: int, low: int) -> Tuple[int, str, str]:
-    """The AI BOM grade: ``compute_risk_score`` bounded by the worst severity present (no Critical -> at most D, no
-    Critical/High -> at most C, Low only -> at most B, nothing -> A). Computed by the engine's own function and table
+    """The AI BOM grade: ``compute_risk_score`` kept in the worst severity's band (critical 70-100: F, high 50-69:
+    D, medium 15-49: B/C, low 0-14: A, nothing: A). Computed by the engine's own function and table
     (``aibom/src/aibom/score/posture.py``, loaded by ``aibom_posture``), so the PDF and the dashboard band agree."""
     from backend.utilities.pdf.aibom_posture import posture_risk
 
@@ -1563,16 +1944,21 @@ def compute_posture_risk_score(critical: int, high: int, medium: int, low: int) 
 
 
 def compute_risk_score_band(score: int) -> Tuple[int, str, str]:
-    """The grade and band of a 0-100 score (the bands of ``compute_risk_score``)."""
-    if score >= 70:
-        return score, "F", "Critical risk"
-    if score >= 50:
-        return score, "D", "High risk"
-    if score >= 30:
-        return score, "C", "Elevated risk"
-    if score >= 15:
-        return score, "B", "Moderate risk"
-    return score, "A", "Low risk"
+    """The grade and words of a 0-100 score, from the engine's one grade table (``POSTURE_GRADES``)."""
+    from backend.utilities.pdf.aibom_posture import engine_posture
+
+    engine = engine_posture()
+    grade, band = engine.posture_grade(score)
+    return score, str(grade), str(engine.posture_label(band))
+
+
+def _prints_method(posture_method: Optional[bool], risk_score_fn: Any) -> bool:
+    """Whether a headline is the shared posture and prints its method line: the explicit ``posture_method`` flag (a
+    caller passing its own function over the posture, as the CBOM scan PDF with #500); unset, when the function is the
+    shared posture or none (the default is the posture)."""
+    if posture_method is not None:
+        return bool(posture_method)
+    return risk_score_fn is None or risk_score_fn is compute_posture_risk_score
 
 
 def build_severity_bar(
@@ -1673,7 +2059,9 @@ def build_meta_strip(
         chip_inner = Table(
             [
                 [Paragraph(escape_html(label).upper(), styles["meta_label"])],
-                [Paragraph(escape_html(value), styles["meta_value"])],
+                # a chip is one cell of a one-row strip: a long value (a project name) is shortened, never taller
+                # than a page
+                [Paragraph(escape_html(clip_text(value, TITLE_MAX)), styles["meta_value"])],
             ],
             colWidths=[chip_w - 2],
         )
@@ -1852,7 +2240,9 @@ def masthead_cover_rows(ctx: Any, *, width: float, styles: Dict[str, ParagraphSt
 
 
 def _title_paragraph(title: str, style: ParagraphStyle) -> Paragraph:
-    """The masthead title: Helvetica as before, or the Noto fonts for a title in another script."""
+    """The masthead title: Helvetica as before, or the Noto fonts for a title in another script. A title longer than
+    ``TITLE_MAX`` characters is shortened with an ellipsis: the masthead is one table cell and cannot split."""
+    title = clip_text(title, TITLE_MAX)
     if needs_unicode_font(title):
         return unicode_paragraph(title, style, bold=True)
     return Paragraph(escape_html(title), style)
@@ -1939,9 +2329,26 @@ def append_executive_summary(
     ctx: Any = None,
     risk_score_fn: Optional[Callable[[int, int, int, int], Tuple[int, str, str]]] = None,
     unverified: int = 0,
+    risk_override: Optional[Tuple[Any, str, str]] = None,
+    posture_method: Optional[bool] = None,
+    method_note: Optional[str] = None,
+    not_assessed: Optional[str] = None,
+    not_assessed_method: Optional[str] = None,
+    risk_note: Optional[str] = None,
+    risk_unverified: bool = False,
 ) -> None:
     """``unverified``: findings listed in the catalogue but left out of the counts and the grade (an SBOM match on
-    a version read from a manifest range); the headline says how many, so it agrees with the catalogue."""
+    a version read from a manifest range); the headline says how many, so it agrees with the catalogue.
+    ``risk_override``: ``(score, grade, words)`` to print instead of ``risk_score_fn``'s: ``("—", "—", "Incomplete
+    scan")`` for a scan that cannot be scored, or an SBOM's worst-case score over its unverified matches, its words
+    marked "(unverified)" (``risk_scale`` statuses; review 6064315680 of #505).
+    ``not_assessed``: the reason a CBOM scan or run has no risk score (the roll-up's ``scan_not_assessed``: no
+    cryptographic asset inventoried, or only legacy rows without finding data). The headline card then prints "Not
+    assessed" and the reason, with no grade letter, number or band word, as the Board Report's card does (review
+    6108374811 of #505); it wins over ``risk_score_fn`` and ``risk_override``. ``not_assessed_method``: the method
+    line printed under it (``{reason}`` filled in), when the CBOM's ``NOT_ASSESSED_METHOD`` does not fit the product
+    (the AI BOM: no AI component; review 6114092591). ``risk_note``: the "Risk score:" line printed instead of the
+    method when the headline has no number (a run that is incomplete or did not finish; review of #512, nit)."""
     styles = styles or get_report_styles()
     meta = REPORT_META.get(report_key, REPORT_META["sast"])
     shaped = ctx is not None and ctx.options.shapes_content
@@ -1995,7 +2402,9 @@ def append_executive_summary(
                 time_label = str(value)
                 break
 
-    risk_score, risk_grade, risk_band = (risk_score_fn or compute_risk_score)(critical, high, medium, low)
+    risk_score, risk_grade, risk_band = (risk_score_fn or compute_posture_risk_score)(critical, high, medium, low)
+    if risk_override:
+        risk_score, risk_grade, risk_band = risk_override
 
     story.append(
         build_kpi_grid(
@@ -2013,6 +2422,8 @@ def append_executive_summary(
             risk_grade=risk_grade,
             risk_band=risk_band,
             time_hint=scan_time_hint,
+            risk_not_assessed=not_assessed,
+            risk_unverified=risk_unverified,
         )
     )
     story.append(Spacer(1, 0.06 * inch))
@@ -2041,6 +2452,15 @@ def append_executive_summary(
     guide_bits: List[Any] = [
         Paragraph(intro, styles["body"]),
         Paragraph(f"<b>How to read:</b> {escape_html(how_to_read)}", styles["muted"]),
+        # the one 0-100 score's method, where the headline is it (every product's PDF but the CBOM board report)
+        *([Paragraph(f"<b>Risk score:</b> "
+                     f"{escape_html((not_assessed_method or NOT_ASSESSED_METHOD).format(reason=not_assessed))}",
+                     styles["muted"])]
+          if not_assessed is not None else
+          [Paragraph(f"<b>Risk score:</b> {escape_html(POSTURE_METHOD)}"
+                     + (f" {escape_html(method_note)}" if method_note else ""), styles["muted"])]
+          if _prints_method(posture_method, risk_score_fn) else
+          [Paragraph(f"<b>Risk score:</b> {escape_html(risk_note)}", styles["muted"])] if risk_note else []),
         Paragraph(
             f"<b>Platform:</b> {BRAND_NAME} · <font color='#0F766E'><b>{BRAND_URL}</b></font>",
             styles["muted"],
@@ -2143,18 +2563,47 @@ def append_findings_catalog(
     # Chunk so a single catalog panel never exceeds one page height
     # (ReportLab LayoutError when a wrapped table is taller than the frame).
     # (rows per panel: callers with tall rows pass fewer, e.g. the Sources run PDF)
-    widths = col_widths or [0.35 * inch, 0.85 * inch, 3.55 * inch, 2.25 * inch]
-    for offset in range(0, len(normalized), chunk_size):
-        chunk = normalized[offset : offset + chunk_size]
-        end = offset + len(chunk)
-        if offset == 0:
+    # "#" fits four digits on one line ("1000"): at 0.35 in a three-digit number wrapped, every row grew taller than
+    # its estimate and a panel overflowed its page, leaving its title bar alone (staging QA round 3, N-Q2-8)
+    widths = col_widths or [0.5 * inch, 0.85 * inch, 3.4 * inch, 2.25 * inch]
+    # rows of a long finding title or location are split into continuation rows first (no row taller than
+    # MAX_ROW_HEIGHT), then a panel takes at most ``chunk_size`` findings and never more than BLOCK_MAX_HEIGHT
+    # (with long rows, 18 of them made a one-cell panel thousands of points high)
+    for row in normalized:
+        if len(row) > 1 and not isinstance(row[1], Flowable):
+            row[1] = severity_badge(str(row[1]), styles, width=0.72 * inch)
+        for i, cell in enumerate(row):
+            if not isinstance(cell, Flowable) and str(cell):
+                # measured as drawn: styled_data_table would make the text a Paragraph after the height budget
+                # was spent, so an unmeasured cell that wraps could push a panel past its page
+                row[i] = Paragraph(escape_html(str(cell)), styles["table_cell"])
+    chunks: List[List[List[Any]]] = []  # rows per panel
+    firsts: List[int] = []  # the number of the first finding each panel shows
+    continued: List[bool] = []  # the panel starts with the rest of a finding the panel before began
+    counts: List[int] = []  # findings each panel begins
+    height, budget = 0.0, BLOCK_MAX_HEIGHT - 70  # less the panel's title bar and the table's header row
+    for number, finding in enumerate(normalized, start=1):
+        for k, row in enumerate(bound_row_heights([finding], widths, h_pad=8, v_pad=7, continued_suffix="(cont.)")):
+            h = row_height(row, widths, h_pad=8, v_pad=7)
+            if not chunks or height + h > budget or (k == 0 and counts[-1] >= chunk_size):
+                chunks.append([])
+                firsts.append(number)
+                continued.append(k > 0)
+                counts.append(0)
+                height = 0.0
+            chunks[-1].append(row)
+            counts[-1] += 1 if k == 0 else 0
+            height += h
+    for index, chunk in enumerate(chunks):
+        last = (firsts[index + 1] - (0 if continued[index + 1] else 1)) if index + 1 < len(chunks) else len(normalized)
+        if index == 0:
             title = panel_title
             meta = f"{len(normalized)} of {ctx.total} issues (filtered)" if filtered else f"{len(normalized)} issues"
             if unverified:
                 meta += f" · {unverified} unverified version, not counted"
         else:
             title = f"{panel_title} (cont.)"
-            meta = f"{offset + 1}–{end} of {len(normalized)}"
+            meta = f"{firsts[index]}–{last} of {len(normalized)}"
         table = styled_data_table(
             ["#", "Severity", "Finding", "Location"],
             chunk,
@@ -2170,9 +2619,127 @@ def append_findings_catalog(
                 ]
             )
         )
-        story.append(panel_wrap(title, meta, table, styles=styles))
-        if end < len(normalized):
+        # a panel fits a page (BLOCK_MAX_HEIGHT): its title bar never stays behind at the foot of the page before
+        story.append(KeepTogether([panel_wrap(title, meta, table, styles=styles)]))
+        if index + 1 < len(chunks):
             story.append(Spacer(1, 0.08 * inch))
+
+
+def _code_markup(text: str, style: ParagraphStyle) -> str:
+    """XPreformatted markup of a code window whose text Courier (Windows-1252) cannot draw in full: each other
+    character in the report's Noto Sans when it has the glyph (Turkish, Greek, Cyrillic comments), else written as a
+    visible ``\\uXXXX`` escape, never a black box (staging QA Q2-10)."""
+    from backend.utilities.pdf.report_options import is_cp1252
+
+    noto, glyphs = _evidence_font()
+    out: List[str] = []
+    for ch in text:
+        if ch in "\n\t" or is_cp1252(ch):
+            out.append(escape_html(ch) if ch not in "\n\t" else ch)
+        elif ord(ch) in glyphs and unicodedata.category(ch)[0] in "LNPSZ" and not 0x0900 <= ord(ch) <= 0x097F:
+            out.append(f'<font face="{noto}">{escape_html(ch)}</font>')
+        else:
+            out.append(f"\\u{ord(ch):04x}" if ord(ch) <= 0xFFFF else f"\\U{ord(ch):08x}")
+    return "".join(out)
+
+
+_EVIDENCE_FONT = "DssEvidenceNotoSans"
+
+
+def _evidence_font() -> Tuple[str, Any]:
+    """The font that draws non-cp1252 evidence: report_fonts' Latin face (vendored Noto Sans) when HarfBuzz is
+    installed, as in production and CI; otherwise the same file as a plain TrueType font under its own name.
+
+    Registering the plain font next to report_fonts' face (same file) broke report_fonts' registration in the same
+    process (CI backend job: test_report_fonts), so the plain font is only the fallback where report_fonts cannot
+    register at all. Returns (font name, its cmap)."""
+    import importlib.util
+
+    from reportlab.pdfbase import pdfmetrics
+
+    from backend.utilities.pdf import report_fonts
+
+    if importlib.util.find_spec("uharfbuzz") is not None:
+        report_fonts.ensure_registered()
+        name = report_fonts.FACES[(report_fonts.LATIN, False)]
+        return name, pdfmetrics.getFont(name).face.charToGlyph
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    if _EVIDENCE_FONT not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont(_EVIDENCE_FONT, str(report_fonts.FONT_DIR / "NotoSans-Regular.ttf")))
+    return _EVIDENCE_FONT, pdfmetrics.getFont(_EVIDENCE_FONT).face.charToGlyph
+
+
+def evidence_flowable(code_text: str, style: ParagraphStyle) -> Flowable:
+    """The evidence window: Preformatted (verbatim) when Courier draws every character, as before; otherwise an
+    XPreformatted of ``_code_markup`` with the same style, so the code keeps its lines and indentation."""
+    from backend.utilities.pdf.report_options import is_cp1252
+
+    # a tab has no glyph in the PDF's fonts (drawn as a box, or nothing): expanded to spaces at 4-column stops, as an
+    # editor shows Go / Makefile indentation (staging QA round 3, m-Q2-20)
+    code_text = "\n".join(line.expandtabs(4) for line in code_text.split("\n"))
+    if is_cp1252(code_text):
+        return Preformatted(code_text, style, maxLineLength=90)
+    from reportlab.platypus import XPreformatted
+
+    lines = []
+    for line in code_text.split("\n"):  # Preformatted's maxLineLength=90, kept
+        while len(line) > 90:
+            lines.append(line[:90])
+            line = line[90:]
+        lines.append(line)
+    return XPreformatted(_code_markup("\n".join(lines), style), style)
+
+
+#: a description or fix longer than this, in scripts Helvetica cannot draw, is set as consecutive paragraphs
+LONG_TEXT_CHUNK = 2000
+#: a chunk with no sentence end in its window ends after a comma or semicolon in its last this many characters
+_CLAUSE_WINDOW = 200
+
+
+def text_paragraphs(text: str, style: ParagraphStyle) -> List[Paragraph]:
+    """``text`` as Paragraphs in ``style``: one, as always, unless it is long and not Windows-1252.
+
+    ReportLab breaks a paragraph's lines again each time it continues on a new page, so the work grows with its
+    length times its pages; for shaped, mixed-script text (one frag per script run, ReportLab's slow path) a 15,000-word
+    description took 19 s (review 6136318080 m3). Such text is cut into paragraphs of at most ``LONG_TEXT_CHUNK``
+    characters, with no space between them: the work is then linear in the length, and nothing is lost or reordered.
+
+    Where a chunk ends: after a sentence where there is one in the second half of the window (the new paragraph reads
+    as one); else after a clause (a comma or semicolon in the last ``_CLAUSE_WINDOW`` characters), so the chunk's short
+    last line ends at a pause rather than on a stray word (review 6153300419 n3); else at the last space; else, a run
+    with no space at all (Hindi or Tamil written without spaces), between two syllables (``report_fonts._syllables``):
+    a cut at code point 2,000 split a conjunct over two paragraphs (review 6153300419 n1: "...क्" | "षे...")."""
+    from backend.utilities.pdf.report_fonts import _syllables
+    from backend.utilities.pdf.report_options import is_cp1252
+
+    if len(text) <= 2 * LONG_TEXT_CHUNK or is_cp1252(text):
+        return [Paragraph(escape_html(text), style)]
+    pieces: List[str] = []
+    rest = text
+    while len(rest) > LONG_TEXT_CHUNK:
+        window = rest[LONG_TEXT_CHUNK // 2:LONG_TEXT_CHUNK]
+        end = max(window.rfind(mark) for mark in (". ", "। ", "。", "! ", "? "))
+        clause = max(window.rfind(mark, len(window) - _CLAUSE_WINDOW) for mark in (", ", "; ", "，", "、", "；"))
+        if end >= 0:
+            cut = LONG_TEXT_CHUNK // 2 + end + (1 if window[end] in "。" else 2)
+        elif clause >= 0:
+            cut = LONG_TEXT_CHUNK // 2 + clause + (1 if window[clause] in "，、；" else 2)
+        else:
+            space = rest.rfind(" ", LONG_TEXT_CHUNK // 2, LONG_TEXT_CHUNK)
+            if space > 0:
+                cut = space
+            else:  # the last syllable boundary that keeps the chunk within the limit
+                cut = max((c for c in _syllables(rest[:LONG_TEXT_CHUNK + 1]) if c <= LONG_TEXT_CHUNK),
+                          default=0) or LONG_TEXT_CHUNK
+        pieces.append(rest[:cut].rstrip(" "))
+        rest = rest[cut:].lstrip(" ")
+    pieces.append(rest)
+    middle = ParagraphStyle(f"{style.name}+cont", parent=style, spaceBefore=0, spaceAfter=0)
+    first = ParagraphStyle(f"{style.name}+first", parent=style, spaceAfter=0)
+    last = ParagraphStyle(f"{style.name}+last", parent=style, spaceBefore=0)
+    return [Paragraph(escape_html(piece), first if i == 0 else last if i == len(pieces) - 1 else middle)
+            for i, piece in enumerate(pieces)]
 
 
 def build_finding_section(
@@ -2199,14 +2766,12 @@ def build_finding_section(
             standards_rows = None
 
     heading = f"#{index}  {title}" if index >= 1 else title
+    header_widths = [0.82 * inch, CONTENT_WIDTH - 3.0 - 0.82 * inch - 22]
     header = Table(
-        [
-            [
-                severity_badge(severity, styles),
-                Paragraph(escape_html(heading), styles["finding_title"]),
-            ]
-        ],
-        colWidths=[0.82 * inch, CONTENT_WIDTH - 3.0 - 0.82 * inch - 22],
+        # a very long title continues on further rows (no row taller than MAX_ROW_HEIGHT)
+        bound_row_heights([[severity_badge(severity, styles), Paragraph(escape_html(heading), styles["finding_title"])]],
+                          header_widths, h_pad=2, v_pad=0),
+        colWidths=header_widths,
     )
     header.setStyle(
         TableStyle(
@@ -2250,7 +2815,7 @@ def build_finding_section(
     if description:
         blocks.append(Spacer(1, 6))
         blocks.append(Paragraph("DESCRIPTION", styles["section_kicker"]))
-        blocks.append(Paragraph(escape_html(description), styles["body"]))
+        blocks.extend(text_paragraphs(description, styles["body"]))
 
     if evidence:
         blocks.append(Spacer(1, 4))
@@ -2262,7 +2827,7 @@ def build_finding_section(
         code_box = Table(
             # Preformatted draws its text verbatim (no markup is parsed), so the evidence goes in as written: escaping
             # it printed "&lt;redacted:21&gt;" (review of #491 m1), and unescaped text cannot inject markup here
-            [[Preformatted(code_text, styles["code"], maxLineLength=90)]],
+            [[evidence_flowable(code_text, styles["code"])]],
             colWidths=[CONTENT_WIDTH - 3.0 - 28],
         )
         code_box.setStyle(
@@ -2283,7 +2848,7 @@ def build_finding_section(
     if recommended_fix:
         blocks.append(Spacer(1, 6))
         blocks.append(Paragraph("REMEDIATION", styles["section_kicker"]))
-        blocks.append(Paragraph(escape_html(recommended_fix), styles["body"]))
+        blocks.extend(text_paragraphs(recommended_fix, styles["body"]))
 
     if standards_rows:
         blocks.append(Spacer(1, 6))
@@ -2298,7 +2863,9 @@ def build_finding_section(
                     ]
                 )
         if mapped:
-            map_table = Table(mapped, colWidths=[1.35 * inch, CONTENT_WIDTH - 3.0 - 1.35 * inch - 24])
+            map_widths = [1.35 * inch, CONTENT_WIDTH - 3.0 - 1.35 * inch - 24]
+            mapped = bound_row_heights(mapped, map_widths, h_pad=6, v_pad=4)
+            map_table = Table(mapped, colWidths=map_widths)
             map_table.setStyle(
                 TableStyle(
                     [
@@ -2317,6 +2884,16 @@ def build_finding_section(
 
     inner = padded_block(blocks, pad=12, width=CONTENT_WIDTH - 18)
     card = card_shell(inner, severity=severity)
+    # a card that surely fits is not wrapped once more only to measure it (review 6131653658 m3)
+    if not fits_within(card, CONTENT_WIDTH, BLOCK_MAX_HEIGHT) and card.wrap(CONTENT_WIDTH, _TALL)[1] > BLOCK_MAX_HEIGHT:
+        # a card is one table cell and cannot split: a finding with a very long description, fix or list would make
+        # it taller than a page (LayoutError). Its blocks are laid out on their own instead, each of which splits
+        # (paragraphs by line, tables by row), under a severity rule so the finding still reads as one.
+        rule = Table([[""]], colWidths=[CONTENT_WIDTH], rowHeights=[3])
+        rule.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), severity_color(severity))]))
+        # maxHeight: a group taller than a page is not pushed to a new page (that left the section heading alone on an
+        # almost blank page, review 6131653658 m1); it starts under the heading and splits block by block
+        return KeepTogether([rule, Spacer(1, 6), *blocks, Spacer(1, 0.12 * inch)], maxHeight=_TALL)
     return KeepTogether([card, Spacer(1, 0.12 * inch)])
 
 

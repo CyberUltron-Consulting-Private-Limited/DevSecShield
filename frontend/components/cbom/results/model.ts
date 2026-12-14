@@ -101,7 +101,8 @@ export function statusRequestBodies(runId: number, keys: (string | null | undefi
 /** Posture classes that count as "ready" in posture's own readiness (posture.py: judged minus quantum-vulnerable). */
 export const READY_CLASSES = ["hybrid", "quantum-safe", "grover-weakened"] as const;
 
-type PostureLike = Pick<CbomRunPosture, "pqc_readiness_pct" | "pqc_classes" | "impacts"> & Partial<Pick<CbomRunPosture, "readiness_basis">>;
+type PostureLike = Pick<CbomRunPosture, "pqc_readiness_pct" | "pqc_classes" | "impacts"> &
+  Partial<Pick<CbomRunPosture, "readiness_basis" | "quantum_vulnerable_rows">>;
 
 /** Overlay the posture figures onto the run dashboard, 1:1 (Rule P). The /results dashboard already carries the same
  * values (W2 maps them from run_posture); the page still takes them from /posture so the card, the readiness chart and
@@ -120,7 +121,10 @@ export function applyPostureToDashboard(dashboard: CbomScanDashboardData, postur
       quantum_readiness_score: posture.pqc_readiness_pct ?? null,
       quantum_readiness_judged: posture.pqc_readiness_pct != null,
       quantum_readiness_status: posture.readiness_basis?.status ?? dashboard.card_data.quantum_readiness_status,
-      total_quantum_vulnerable: vulnerable,
+      // staging QA round 4 N4-01: the card counts rows, as "Crypto assets", the list row, the chip and ?quantum=true;
+      // the distinct count (the readiness basis, the Quantum readiness chart below) is its hint
+      total_quantum_vulnerable: posture.quantum_vulnerable_rows ?? vulnerable,
+      distinct_quantum_vulnerable: vulnerable,
     },
     severity_distribution: {
       ...dashboard.severity_distribution,
@@ -453,6 +457,20 @@ export function viewCounts(page: Pick<CbomRunAssetPage, "findings_total" | "all_
     findings: typeof page?.findings_total === "number" ? page.findings_total : null,
     all: typeof page?.all_total === "number" ? page.all_total : null,
   };
+}
+
+/** The "All assets" toggle's count (staging QA round 3 R3-02): the run's assets, the number its header, list row and
+ * card show, with its coverage gaps and deleted sources' rows named beside it ("50 · +1 coverage gap"), never one
+ * number that differs from the header. An older server (no split) shows all_total. */
+export function allAssetsLabel(page: Pick<CbomRunAssetPage, "all_total" | "asset_total" | "coverage_total" | "deleted_total"> | null | undefined): string {
+  if (!page || typeof page.all_total !== "number") return "—";
+  if (typeof page.asset_total !== "number") return page.all_total.toLocaleString();
+  const parts = [page.asset_total.toLocaleString()];
+  const gaps = page.coverage_total ?? 0;
+  const gone = page.deleted_total ?? 0;
+  if (gaps > 0) parts.push(`+${gaps.toLocaleString()} coverage gap${gaps === 1 ? "" : "s"}`);
+  if (gone > 0) parts.push(`+${gone.toLocaleString()} from deleted source${gone === 1 ? "" : "s"}`);
+  return parts.join(" · ");
 }
 
 export function pageCount(page: Pick<CbomRunAssetPage, "total" | "page_size"> | null | undefined): number {

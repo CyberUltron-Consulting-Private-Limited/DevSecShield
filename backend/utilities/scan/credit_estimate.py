@@ -27,7 +27,9 @@ CBOM_FILE_CREDITS = 0.01
 FORMULA_VERSIONS: dict[str, str] = {"cbom": "cbom-2026.11-min1-bin5"}
 DEFAULT_FORMULA = "v1"
 _SECRET_KEYS = {"pat", "password", "token", "api_key", "apikey", "secret", "client_secret", "auth", "authorization",
-                "headers", "cookies", "cookie", "login_password", "bearer"}
+                "headers", "cookies", "cookie", "login_password", "bearer",
+                "otp_code", "totp_secret", "mpin", "session_cookie", "auth_header_value",
+                "local_storage_json", "session_storage_json"}
 
 
 def formula_version(scan_type: str) -> str:
@@ -41,8 +43,23 @@ def payload_section(start_scan_payload: Any, scan_type: str) -> dict[str, Any]:
 
 
 def _without_secrets(value: Any) -> Any:
+    """Strip secret keys; keep non-secret nested ``auth`` fields (e.g. ``auth_type``).
+
+    The whole ``auth`` key is secret when it is a credential string, but DAST carries a
+    nested object. Dropping that object entirely made password↔otp_form/session share one
+    ``input_digest`` while the worker crawls different authenticated surfaces.
+    """
     if isinstance(value, dict):
-        return {k: _without_secrets(v) for k, v in sorted(value.items()) if str(k).lower() not in _SECRET_KEYS}
+        out: dict[Any, Any] = {}
+        for k, v in sorted(value.items()):
+            key = str(k).lower()
+            if key == "auth" and isinstance(v, dict):
+                out[k] = _without_secrets(v)
+                continue
+            if key in _SECRET_KEYS:
+                continue
+            out[k] = _without_secrets(v)
+        return out
     if isinstance(value, list):
         return [_without_secrets(v) for v in value]
     return value

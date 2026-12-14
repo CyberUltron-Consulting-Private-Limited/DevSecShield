@@ -29,6 +29,7 @@ from sqlalchemy import String, and_, cast, false, func, or_, true
 from sqlmodel import Session, select
 
 from backend.new_models import CbomCollectedAsset, CbomCollectionJob, CbomCollectionRun, CbomCollectionSource
+from backend.utilities.cbom_sources import resource_identity as RI
 from backend.utilities.cbom_sources import clause_evidence as CE
 from backend.utilities.cbom_sources import identity as ID
 from backend.utilities.cbom_sources import inventory as INV
@@ -114,14 +115,17 @@ def type_label_plural(asset_type: str | None) -> str:
 
 
 # ----------------------------------------------------------------------------- filters
-def _findings_clause(changed: dict[int, dict[str, Any]]):
-    """Not ``coverage`` and an impact, by today's verdict (a row a date-based rule changed is judged by today's)."""
+def _findings_clause(changed: dict[int, dict[str, Any]], quantum: Any = ()):
+    """Not ``coverage`` and an impact, by today's verdict (a row a date-based rule changed is judged by today's), or a
+    quantum-vulnerable public-key asset ``run_quantum`` counts as a finding (staging QA round 3 R3-03)."""
     stored = CbomCollectedAsset.impact.in_(IMPACTS)  # type: ignore[union-attr]
     if changed:
         stored = and_(stored, CbomCollectedAsset.id.notin_(list(changed)))  # type: ignore[union-attr]
         today = [aid for aid, view in changed.items() if view.get("impact") in IMPACTS]
         if today:
             stored = or_(stored, CbomCollectedAsset.id.in_(today))  # type: ignore[union-attr]
+    if quantum:
+        stored = or_(stored, CbomCollectedAsset.id.in_(sorted(quantum)))  # type: ignore[union-attr]
     return and_(CbomCollectedAsset.asset_type != COVERAGE, stored)
 
 
@@ -307,12 +311,14 @@ def run_asset_keys(session: Session, team_id: int, run: CbomCollectionRun) -> di
 
 def _status_clause(session: Session, team_id: int, run: CbomCollectionRun, status: str):
     started = time.perf_counter()
-    keys = run_asset_keys(session, team_id, run)
-    found = WAVES._assignments(session, team_id, keys.values())
-    bucket = {aid: finding_status(found[key].status if key in found else None) for aid, key in keys.items()}
+    # the resource's assignment (``waves.resolve_run``: group key and every copy's key), the status the row shows
+    # (review 6060688856 M3: the filter bucketed rows by their own key and disagreed with the table and waves)
+    resolved = WAVES.resolve_run(session, team_id, run)
+    bucket = {aid: finding_status(r.status) for aid, r in resolved.items()}
     # the cost of this path grows with the run (PR-2's stored keys replace it): one line per request
-    log_line(f"cbom run assets status_filter team={team_id} run={run.id} status={status} keys={len(keys)} "
-             f"planned={len(found)} ms={int((time.perf_counter() - started) * 1000)}")
+    log_line(f"cbom run assets status_filter team={team_id} run={run.id} status={status} keys={len(resolved)} "
+             f"planned={sum(1 for r in resolved.values() if r.assignment is not None)} "
+             f"ms={int((time.perf_counter() - started) * 1000)}")
     if status == "not_started":  # the common case: exclude the (few) planned assets instead of listing every id
         others = [aid for aid, value in bucket.items() if value != "not_started"]
         clause = CbomCollectedAsset.asset_type != COVERAGE
@@ -321,15 +327,21 @@ def _status_clause(session: Session, team_id: int, run: CbomCollectionRun, statu
     return CbomCollectedAsset.id.in_(wanted) if wanted else false()  # type: ignore[union-attr]
 
 
-def findings_total(session: Session, team_id: int, run_id: int, changed: dict[int, dict[str, Any]]) -> int:
-    """The run's findings judged today (the ``view=findings`` total with no other filter)."""
+def findings_total(session: Session, team_id: int, run_id: int, changed: dict[int, dict[str, Any]],
+                   quantum: Any = ()) -> int:
+    """The run's findings judged today (the ``view=findings`` total with no other filter); a resource two jobs of the
+    run read is one finding (``resource_identity.run_fold``, as the list). ``quantum``: ``run_quantum``'s assets (no
+    impact of their own, so never counted twice)."""
+    fold = RI.run_fold(session, team_id, run_id)
     query = select(func.count()).select_from(CbomCollectedAsset).where(
         CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run_id,
+        RI.counted_clause(fold, RI.history_jobs(session, team_id, [run_id])[int(run_id)]),  # QA3 Q1-01
         CbomCollectedAsset.asset_type != COVERAGE, CbomCollectedAsset.impact.in_(IMPACTS))  # type: ignore[union-attr]
+    changed = {aid: view for aid, view in changed.items() if fold.keeps(aid)}
     if changed:
         query = query.where(CbomCollectedAsset.id.notin_(list(changed)))  # type: ignore[union-attr]
     stored = int(session.exec(query).one())
-    return stored + sum(1 for view in changed.values() if view.get("impact") in IMPACTS)
+    return stored + sum(1 for view in changed.values() if view.get("impact") in IMPACTS) + len(quantum)
 
 
 # ----------------------------------------------------------------------------- item fields
@@ -394,6 +406,45 @@ def enrich_items(session: Session, team_id: int, run: CbomCollectionRun, items: 
             item[key] = code_row.get(key)
     for item in items:
         add_code_page_fields(item)
+    add_tls_grades(session, team_id, rows, items)
+
+
+_GRADED_TYPES = frozenset({"tls_endpoint"})
+
+
+def add_tls_grades(session: Session, team_id: int, rows: dict[int, CbomCollectedAsset],
+                   items: list[dict[str, Any]], today: _dt.date | None = None) -> None:
+    """``tls_grade`` on every probed TLS endpoint of the page (staging QA Q3-05: D7 graded 10.232.0.101:443 "B*" and
+    the endpoint dialog showed no grade): ``network_estate.grade_tls`` over the row's facts and the chain its job read
+    (the ``host:port#chain[i]`` certificate rows), exactly as D7 grades it; null for any other asset."""
+    from backend.utilities.cbom_sources import network_estate as NE
+
+    graded = {aid: r for aid, r in rows.items() if r.asset_type in _GRADED_TYPES}
+    for item in items:
+        item["tls_grade"] = None
+    if not graded:
+        return
+    chains: dict[tuple[int, str], list[tuple[int, dict[str, Any]]]] = {}
+    jobs = sorted({int(r.job_id) for r in graded.values() if r.job_id is not None})
+    if jobs:
+        cert_rows = session.exec(select(CbomCollectedAsset.job_id, CbomCollectedAsset.location,
+                                        CbomCollectedAsset.facts).where(
+            CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.job_id.in_(jobs),  # type: ignore[union-attr]
+            CbomCollectedAsset.asset_type == "certificate",
+            CbomCollectedAsset.location.like("%#chain[%"))).all()  # type: ignore[union-attr]
+        for job_id, location, facts in cert_rows:
+            base, _sep, rest = str(location or "").partition("#chain[")
+            index = int(rest.split("]", 1)[0]) if rest.split("]", 1)[0].isdigit() else 0
+            chains.setdefault((int(job_id), base), []).append((index, facts if isinstance(facts, dict) else {}))
+    day = today or _dt.datetime.now(_UTC).date()
+    for item in items:
+        row = graded.get(int(item["id"]))
+        if row is None:
+            continue
+        base = str(row.location or "").split("#", 1)[0]
+        chain = [facts for _i, facts in sorted(chains.get((int(row.job_id or 0), base), []), key=lambda p: p[0])]
+        facts = row.facts if isinstance(row.facts, dict) else {}
+        item["tls_grade"] = NE.grade_tls(facts, day, chain).record()
 
 
 def run_item(session: Session, team_id: int, run: CbomCollectionRun, row: CbomCollectedAsset, *,
@@ -408,9 +459,27 @@ def run_item(session: Session, team_id: int, run: CbomCollectionRun, row: CbomCo
     names = INV._source_names(session, team_id, jobs)  # a deleted source: the job's snapshot name (as the list)
     job_names = {j.id: names.get(j.source_id or 0) or (j.params or {}).get("source_name") for j in jobs}
     item = INV.public_asset(row, names, job_names, None, grade, pqc)
+    # the other sources of the run that read the same resource, as the list shows them (QA Q3-01)
+    item["also_seen"] = list(RI.run_fold(session, team_id, int(run.id or 0)).also_seen.get(int(row.id or 0), ()))
+    item["source_deleted"] = row.job_id in RI.history_jobs(session, team_id, [int(run.id or 0)])[int(run.id or 0)]
     AGILITY.annotate_assets(session, team_id, jobs, [item])
+    from backend.utilities.cbom_sources import run_quantum as RQ
+
+    quantum_items([item], RQ.quantum_findings(session, team_id, int(run.id or 0)))  # as the list shows it (R3-03)
     enrich_items(session, team_id, run, [item])
     return item
+
+
+def quantum_items(items: list[dict[str, Any]], quantum: dict[int, str]) -> None:
+    """Staging QA round 3 R3-03: a quantum-vulnerable public-key asset with no impact of its own carries its quantum
+    finding's impact (``run_quantum``) in the list and the detail alike."""
+    from backend.utilities.cbom_sources import run_quantum as RQ
+
+    for item in items:
+        found = quantum.get(int(item.get("id") or 0))
+        if found and not item.get("impact"):
+            item["impact"] = found
+            item["finding"] = item.get("finding") or RQ.TITLE
 
 
 def add_code_page_fields(item: dict[str, Any]) -> None:
@@ -430,6 +499,24 @@ def add_code_page_fields(item: dict[str, Any]) -> None:
 
 
 # ----------------------------------------------------------------------------- the page
+def all_counts(session: Session, team_id: int, run_id: int, history: Any) -> dict[str, int]:
+    """``{"asset_total", "coverage_total", "deleted_total"}`` of the run's "All assets" list (folded rows aside, as the
+    list): the assets the run counts (the list row's and the header's ``asset_count``, ``posture.asset_rows``), its
+    coverage rows ("Not collected") and the rows only a since-deleted source read. They add up to ``all_total``."""
+    from sqlalchemy import case
+
+    fold = RI.run_fold(session, team_id, run_id)
+    cov = case((CbomCollectedAsset.asset_type == COVERAGE, 1), else_=0)
+    gone = case((CbomCollectedAsset.job_id.in_(list(history) or [-1]), 1), else_=0)  # type: ignore[union-attr]
+    out = {"asset_total": 0, "coverage_total": 0, "deleted_total": 0}
+    for is_cov, is_gone, n in session.exec(select(cov, gone, func.count()).where(
+            CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run_id, RI.kept_clause(fold))
+            .group_by(cov, gone)).all():
+        key = "coverage_total" if is_cov else "deleted_total" if is_gone else "asset_total"
+        out[key] += int(n or 0)
+    return out
+
+
 def list_run_assets(session: Session, *, team_id: int, run: CbomCollectionRun, params: dict[str, Any],
                     view: str = "all", status: str | None = None, codes: list[str] | None = None,
                     asset_ids: list[int] | None = None, pqc_group: str | None = None,
@@ -446,11 +533,19 @@ def list_run_assets(session: Session, *, team_id: int, run: CbomCollectionRun, p
     if q_grade is not None and not grades["available"]:
         raise QSTORE.Unavailable(grades["reason"])
     seen: dict[str, Any] = {}
+    # pre-staging QA 3 Q1-01: rows only a since-deleted source read are listed (view=all, badged "source_deleted")
+    # but they are no finding of the run: the findings view and its total leave them out
+    history = RI.history_jobs(session, team_id, [int(run.id or 0)])[int(run.id or 0)]
+    from backend.utilities.cbom_sources import run_quantum as RQ
+
+    quantum = RQ.quantum_findings(session, team_id, int(run.id or 0))  # R3-03: the card's and the row's findings
 
     def refine(query, changed: dict[int, dict[str, Any]]):
         seen["changed"] = changed
         if view == "findings":
-            query = query.where(_findings_clause(changed))
+            query = query.where(_findings_clause(changed, quantum))
+            if history:
+                query = query.where(CbomCollectedAsset.job_id.notin_(list(history)))  # type: ignore[union-attr]
         if status is not None:
             query = query.where(_status_clause(session, team_id, run, status))
         if codes:
@@ -466,8 +561,9 @@ def list_run_assets(session: Session, *, team_id: int, run: CbomCollectionRun, p
             query = query.where(QSTORE.grade_clause(q_grade))
         return query
 
-    out = INV.list_assets(session, team_id=team_id, run_id=run.id, refine=refine, **params)
-    out["findings_total"] = findings_total(session, team_id, int(run.id), seen.get("changed") or {})
+    out = INV.list_assets(session, team_id=team_id, run_id=run.id, refine=refine, facet_exclude_jobs=list(history),
+                          impact_overlay=quantum, **params)
+    out["findings_total"] = findings_total(session, team_id, int(run.id), seen.get("changed") or {}, quantum)
     out["view"] = view
     out["status_filter"] = status
     out["code_filter"] = codes
@@ -475,12 +571,23 @@ def list_run_assets(session: Session, *, team_id: int, run: CbomCollectionRun, p
     out["pqc_group_filter"] = pqc_group
     out["clause_filter"] = ":".join(p for p in clause if p) if clause else None
     out["q_grade_filter"] = q_grade  # CB-19 PR-3 (facets.q_grade and grade_filter come from inventory.list_assets)
+    from backend.utilities.cbom_sources.posture import deleted_sources
+
+    gone = set(history)
+    for item in out["items"]:
+        item["source_deleted"] = item.get("job_id") in gone
+    out["deleted_sources"] = deleted_sources(session, team_id, int(run.id or 0),
+                                             RI.run_fold(session, team_id, int(run.id or 0)), history)
+    # staging QA round 3 R3-02: "All assets" lists the run's assets, its coverage gaps and what a since-deleted source
+    # read; the counts apart, so the toggle reads "50 assets · +1 coverage gap" beside the header's 50
+    out.update(all_counts(session, team_id, int(run.id or 0), history))
     enrich_items(session, team_id, run, out["items"])
     return out
 
 
 parse_clause = CE.parse_clause
 
-__all__ = ["FINDING_STATUSES", "TYPE_LABEL", "TYPE_LABEL_PLURAL", "VIEWS", "enrich_items", "findings_total",
-           "list_run_assets", "parse_clause", "parse_codes", "parse_ids", "parse_pqc_group", "run_asset_keys", "run_item",
+__all__ = ["FINDING_STATUSES", "TYPE_LABEL", "TYPE_LABEL_PLURAL", "VIEWS", "all_counts", "enrich_items",
+           "findings_total",
+           "list_run_assets", "parse_clause", "quantum_items", "parse_codes", "parse_ids", "parse_pqc_group", "run_asset_keys", "run_item",
            "type_label", "type_label_plural"]

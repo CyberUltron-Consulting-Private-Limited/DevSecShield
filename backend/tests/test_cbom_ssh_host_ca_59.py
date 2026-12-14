@@ -42,12 +42,12 @@ def test_a_password_source_with_a_host_ca_saves_and_reaches_the_node(api, world)
 
 
 @pytest.mark.parametrize("keys,message", [
-    ([], "host_ca_keys: paste the public key of at least one host CA"),
-    (["not a key"], "host_ca_keys: line 1 is not an SSH public key"),
-    (["ssh-ed25519-cert-v01@openssh.com AAAA"], "host_ca_keys: line 1 is a certificate"),
-    (["-----BEGIN OPENSSH PRIVATE KEY-----"], "host_ca_keys: line 1 is a private key"),
-    (["@cert-authority *.bank.local ssh-ed25519 AAAA"], "host_ca_keys: line 1 is a known_hosts line"),
-    ([_ca_line() for _ in range(21)], "host_ca_keys: at most 20 host CAs"),
+    ([], "Host CA keys: paste the public key of at least one host CA"),
+    (["not a key"], "Host CA keys: line 1 is not an SSH public key"),
+    (["ssh-ed25519-cert-v01@openssh.com AAAA"], "Host CA keys: line 1 is a certificate"),
+    (["-----BEGIN OPENSSH PRIVATE KEY-----"], "Host CA keys: line 1 is a private key"),
+    (["@cert-authority *.bank.local ssh-ed25519 AAAA"], "Host CA keys: line 1 is a known_hosts line"),
+    ([_ca_line() for _ in range(21)], "Host CA keys: at most 20 host CAs"),
 ])
 def test_host_ca_keys_are_checked_at_save(api, world, keys, message):  # noqa: F811
     node_id, _token, _ = enroll_node(api)

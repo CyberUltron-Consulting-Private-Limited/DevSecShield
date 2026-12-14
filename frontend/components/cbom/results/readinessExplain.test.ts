@@ -96,6 +96,15 @@ test("waves: one legend row per wave, the plan's counts, and why a wave is empty
   assert.match(waveLegend({}, undefined)[0].rule, /internet-facing or in-transit \(HNDL\) asset/);
 });
 
+test("waves: a run that counts no asset says so, never 'every asset needs some remediation' (stg3 R3-06)", () => {
+  for (const plan of [{}, { "1": 0, "2": 0, "3": 0, "4": 0, none: 0 }] as Record<string, number>[]) {
+    const rows = waveLegend(plan, undefined);
+    assert.ok(rows.every((r) => r.empty === "No asset of this run is counted, so every wave is empty."), JSON.stringify(rows));
+  }
+  // a plan with assets keeps its per-wave reasons
+  assert.match(waveLegend({ none: 3 }, undefined)[0].empty, /No asset of this run matches this rule/);
+});
+
 const runRow = (i: number, over: Partial<PqcMigrationRowLike> = {}): PqcMigrationRowLike => ({
   name: `HTTPS 10.0.0.${i}:443`, primitive: "key-agree", key_size: null, curve: "x25519", nist_quantum_security_level: 0,
   migration_target: null, migration_roadmap: "Offer a hybrid key-exchange group first", suggested_fix: "Offer a hybrid key-exchange group first",
@@ -179,4 +188,13 @@ test("show these N: the group's type and code, every other filter cleared", () =
   const html = renderToStaticMarkup(h(ReadinessExplainer, { posture: two, onShowAssets: () => undefined }));
   assert.deepEqual([...html.matchAll(/data-pqc-group="([^"]+)" data-type="([^"]+)"/g)].map((m) => [m[1], m[2]]),
     [["NO_PQ_KEX", "tls_endpoint"], ["STATIC_RSA_KEX", "tls_endpoint"], ["none", "private_key"]]);
+});
+
+test("a scan with no cryptographic asset: no wave text says every asset needs remediation (stg3 m-Q2-19)", () => {
+  const rows = waveLegend({ "1": 0, "2": 0, "3": 0, "4": 0, none: 0 }, undefined, "code");
+  assert.equal(rows[4].empty, "No assets to remediate: this scan found no cryptographic asset.");
+  assert.ok(rows.slice(0, 4).every((r) => r.empty === "No assets to remediate."));
+  // with assets, the empty-wave reasons stay
+  const some = waveLegend({ "2": 3, none: 0 }, undefined, "code");
+  assert.equal(some[4].empty, "Every asset of this scan needs some remediation.");
 });

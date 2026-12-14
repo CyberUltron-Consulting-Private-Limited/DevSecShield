@@ -12,6 +12,7 @@ bundled SARIF 2.1.0 schema. ``emit_and_validate_sarif`` enforces it.
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 from aibom.emit._disclaimer import HEALTHCARE_AIBOM_DISCLAIMER, disclaimer_of
 from aibom.emit.identity import SUPPLIER, SUPPLIER_URL, TOOL_NAMES, identity_for
@@ -44,6 +45,12 @@ _RULE_CATALOG: dict[str, dict[str, str]] = {
         "is required for SPDX/§524B.",
         "level": "error",
     },
+    "MODEL_FILE_NO_LICENSE": {
+        "name": "WeightFileLicenceMissing",
+        "text": "Model weight file has no licence: no model card or licence in the "
+        "repository covers it, so its terms of use are unknown.",
+        "level": "warning",
+    },
     "MODEL_PHI_AT_INFERENCE": {
         "name": "PhiAtInference",
         "text": "Model processes sensitive personal information (PHI) at inference; "
@@ -51,6 +58,28 @@ _RULE_CATALOG: dict[str, dict[str, str]] = {
         "level": "warning",
     },
 }
+
+
+def _invocation(result: Any, timestamp: str) -> dict[str, Any]:
+    """The SARIF invocation: unsuccessful, with one error notification per scanner
+    that did not finish, when the scan is partial (review 6063929550 of #498,
+    R5-M2), so CI and code-scanning consumers never read a partial run as complete."""
+    errors = ((result.properties or {}).get("aibom:scanner_errors") or "").strip()
+    inv: dict[str, Any] = {"executionSuccessful": not errors, "endTimeUtc": timestamp}
+    if errors:
+        inv["toolExecutionNotifications"] = [
+            {
+                "level": "error",
+                "descriptor": {"id": part.split(":", 1)[0].strip()},
+                "message": {
+                    "text": f"Scanner {part.strip()} did not finish; the AI BOM "
+                    "is incomplete and its grade is withheld."
+                },
+            }
+            for part in errors.split(";")
+            if part.strip()
+        ]
+    return inv
 
 
 def _rule_catalog(result: ScanResult) -> list[str]:
@@ -76,6 +105,24 @@ def _rule_entry(code: str) -> dict[str, Any]:
     }
 
 
+def _physical_location(result: ScanResult, ref: str) -> dict[str, Any] | None:
+    """The file (and line, where the scanner recorded one) a flagged component was
+    found in, relative to the scanned repository (QA stg3 Q3-13: code-scanning tools
+    place a result only by its ``physicalLocation``)."""
+    comp = result.by_ref(ref)
+    props = (getattr(comp, "properties", None) or {}) if comp is not None else {}
+    source = str(props.get("discovery:source") or "").strip().lstrip("/")
+    if not source or "://" in source:
+        return None
+    out: dict[str, Any] = {
+        "artifactLocation": {"uri": quote(source), "uriBaseId": "%SRCROOT%"}
+    }
+    line = str(props.get("discovery:line") or "")
+    if line.isdigit() and int(line) > 0:
+        out["region"] = {"startLine": int(line)}
+    return out
+
+
 def emit_sarif(result: ScanResult) -> dict[str, Any]:
     """Serialize the scan's flags to a SARIF 2.1.0 dict (PURE)."""
     codes = _rule_catalog(result)
@@ -95,13 +142,15 @@ def emit_sarif(result: ScanResult) -> dict[str, Any]:
             "message": {"text": flag.message or flag.code},
         }
         if flag.target:
-            entry["locations"] = [
-                {
-                    "logicalLocations": [
-                        {"name": flag.target, "fullyQualifiedName": flag.target}
-                    ]
-                }
-            ]
+            location: dict[str, Any] = {
+                "logicalLocations": [
+                    {"name": flag.target, "fullyQualifiedName": flag.target}
+                ]
+            }
+            physical = _physical_location(result, flag.target)
+            if physical:
+                location["physicalLocation"] = physical
+            entry["locations"] = [location]
         results.append(entry)
 
     identity = identity_for(result)
@@ -120,7 +169,7 @@ def emit_sarif(result: ScanResult) -> dict[str, Any]:
                     }
                 },
                 "invocations": [
-                    {"executionSuccessful": True, "endTimeUtc": identity.timestamp}
+                    _invocation(result, identity.timestamp)
                 ],
                 # advisory-only hard rule: this report carries the disclaimer.
                 "properties": {"advisoryDisclaimer": disclaimer_of(result)},

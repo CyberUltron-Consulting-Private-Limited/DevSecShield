@@ -29,9 +29,11 @@ FAMILY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
                         "x448", "curve25519", "brainpool")),
     ("Diffie-Hellman", ("dh", "dhe", "ffdhe", "modp", "diffie")),
     ("DSA", ("dsa", "dss")),
-    ("AES", ("aes",)),
+    # a Kerberos encryption type names the cipher before its MAC ("AES256-CTS-HMAC-SHA1-96": AES, not SHA-1;
+    # pre-staging QA 3 N12), so the keyed spellings are words of their own
+    ("AES", ("aes", "aes128", "aes192", "aes256")),
     ("ChaCha20", ("chacha", "chacha20")),
-    ("DES / 3DES", ("des", "3des", "tripledes", "desede", "cbc3")),
+    ("DES / 3DES", ("des", "3des", "des3", "tripledes", "desede", "cbc3")),
     ("RC4", ("rc4", "arcfour")),
     ("Blowfish", ("blowfish", "bf")),
     ("MD5", ("md5",)),
@@ -129,8 +131,11 @@ def _rows(session: Session, team_id: int, run_id: int, *, by: str, metric: str):
         CbomCollectionJob.team_id == team_id, CbomCollectionJob.run_id == run_id)).all()}
     sources = {s.id: s for s in session.exec(select(CbomCollectionSource).where(
         CbomCollectionSource.team_id == team_id)).all()}
-    rows = session.exec(select(CbomCollectedAsset).where(
-        CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run_id)
+    from backend.utilities.cbom_sources import resource_identity as RI
+
+    rows = session.exec(select(CbomCollectedAsset).where(  # one row per resource, as the run list (Q3-01)
+        CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run_id,
+        RI.run_counted(session, team_id, run_id))  # QA3 Q1-01: a deleted source's rows are history
         .order_by(CbomCollectedAsset.id)).all()
     elsewhere = JudgedElsewhere(rows)
     grading = None
@@ -139,10 +144,18 @@ def _rows(session: Session, team_id: int, run_id: int, *, by: str, metric: str):
 
         grading = replace(QG.load_context(session, team_id=team_id, run_id=run_id), elsewhere=elsewhere)
     today = _dt.datetime.utcnow()
+    # staging QA round 4 N4-04: a quantum-vulnerable public-key asset with no impact of its own is a Medium finding
+    # (``run_quantum``, the one rule of the card, the list row and the PDF's severity counts), so a cell's worst
+    # impact counts it: the run PDF printed "RSA 2 (worst none)" beside two Medium findings
+    from backend.utilities.cbom_sources.run_quantum import quantum_findings
+
+    quantum = quantum_findings(session, team_id, run_id)
     for row in rows:
         if row.asset_type == "coverage":
             continue
         view = shown(row, today)  # date-based findings (expiry, end of life) judged today
+        if not view["impact"] and (found := quantum.get(int(row.id or 0))):
+            view = {**view, "impact": found}
         codes = list(view["finding_codes"])
         job = jobs.get(row.job_id)
         src = sources.get((job.source_id if job else None) or 0)

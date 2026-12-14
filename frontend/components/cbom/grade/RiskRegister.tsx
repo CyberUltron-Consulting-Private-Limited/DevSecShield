@@ -14,13 +14,16 @@ import {
   closureTrend,
   downloadRegisterCsv,
   heatmapCell,
+  reasonWords,
   registerRows,
+  SCOPE_OPTIONS,
   useRegister,
   useRegisterHeatmap,
   useRegisterSummary,
   type RegisterFilters,
   type RegisterHeatmapData,
   type RegisterRow,
+  type RegisterScope,
   type RegisterSummary,
 } from "./register";
 import { InfoTip } from "@/components/ui/info-tip";
@@ -35,11 +38,17 @@ export function RegisterSummaryCard({ summary }: { summary: RegisterSummary }) {
     <div className="space-y-3" data-testid="register-summary">
       <p className="text-sm text-zinc-700 dark:text-zinc-300" data-testid="register-total" data-total={summary.total}>
         {summary.total} assets, one row per asset however many sources see it.
+        {summary.removed_from_scope?.total ? (
+          <span data-testid="register-removed-note">
+            {" "}{summary.removed_from_scope.total} more only deleted sources read: removed from scope, outside this
+            total (Rows: Removed from scope lists them).
+          </span>
+        ) : null}
       </p>
       <QDistributionBar posture={{ q_grades: summary.q_grades, assets: summary.total }} />
       {reasons.length > 0 && (
         <p className="text-xs text-zinc-500 dark:text-zinc-400">
-          Q0 Unknown assets: {reasons.map(([code, n]) => `${humanize(code)} ${n}`).join(" · ")}
+          Q0 Unknown assets: {reasons.map(([code, n]) => `${reasonWords(code, null, summary.reason_text)} ${n}`).join(" · ")}
         </p>
       )}
       {summary.pending_regrade > 0 && (
@@ -84,14 +93,19 @@ export function RegisterTable({ rows }: { rows: RegisterRow[] }) {
               <td className="py-1.5 pr-3">
                 <div className="font-medium text-zinc-900 dark:text-zinc-100">{r.label || r.item_key}</div>
                 <div className="text-xs text-zinc-500 dark:text-zinc-400">
-                  {humanize(r.asset_type ?? "asset")} · {humanize(r.q_reason)}
+                  {humanize(r.asset_type ?? "asset")} · {reasonWords(r.q_reason, r.q_reason_text)}
                   {r.presence !== "present" ? " · not read in the latest collection" : ""}
                 </div>
+                {r.removed_from_scope ? (
+                  <div className="text-xs text-amber-700 dark:text-amber-300" data-testid={`register-removed-${r.item_key}`}>
+                    Removed from scope: only a deleted source read it (outside the register total)
+                  </div>
+                ) : null}
               </td>
               <td className="py-1.5 pr-3 text-xs">{r.family ?? "—"}</td>
               <td className="py-1.5 pr-3 text-xs">{r.exposure ? humanize(r.exposure) : "—"}</td>
               <td className="py-1.5 pr-3 text-xs">
-                {r.source_name ?? "—"}{r.sources > 1 ? ` (+${r.sources - 1} more)` : ""}
+                {r.source_name ?? "—"}{r.removed_from_scope ? " (deleted)" : ""}{r.sources > 1 ? ` (+${r.sources - 1} more)` : ""}
                 {r.application ? <div className="text-zinc-500">{r.application}</div> : null}
                 {r.owners?.length || r.data_classification ? (
                   <div className="text-zinc-500" data-testid={`register-owner-${r.item_key}`}>
@@ -221,6 +235,13 @@ export function RiskRegister({ teamId }: { teamId: number }) {
           </select>
         </label>
         <InfoTip id="cbom.reg.col.exposure" />
+        <label className="text-xs text-zinc-600 dark:text-zinc-400">Rows{" "}
+          <select className="rounded border border-zinc-300 bg-transparent px-1.5 py-1 text-xs dark:border-zinc-700"
+                  value={filters.scope ?? ""} data-testid="register-filter-scope"
+                  onChange={(e) => setFilters((f) => ({ ...f, scope: (e.target.value || undefined) as RegisterScope | undefined }))}>
+            {SCOPE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </label>
         <button type="button" data-testid="register-csv" disabled={downloading}
                 className="rounded-md border border-zinc-300 px-2.5 py-1 text-xs font-medium dark:border-zinc-700"
                 onClick={async () => {

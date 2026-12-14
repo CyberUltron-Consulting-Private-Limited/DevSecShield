@@ -17,6 +17,7 @@ import type { AttestHandler, Compliance, ComplianceRequirement, FrameworkCoverag
 import { VERDICT_BADGE, VERDICT_COLOR, VERDICT_LABEL, isFailingVerdict } from "@/components/compliance/verdictTokens";
 
 import { CARD_ARROW, CLICKABLE_CARD } from "./findingTable";
+import { percentHalfUp } from "@/utils/percent";
 
 type Verdict = "pass" | "partial" | "fail" | "not_assessed";
 const VERDICT_CHIP: Record<Verdict, [string, string]> = {
@@ -218,7 +219,7 @@ export function ComplianceScorecards({ compliance, groups, enableFailingOnly = t
                         {s.assets != null && s.assets > 0 && (
                           <span className="block" data-testid={`compliance-card-${f.key}-assets`}>{plural(s.assets, "asset")} fail the worst one</span>
                         )}
-                        {s.coverage != null && <span className="block">coverage {Math.round(s.coverage * 100)}%</span>}
+                        {s.coverage != null && <span className="block">coverage {percentHalfUp(s.coverage)}%</span>}
                       </span>
                     </span>
                     {/* the cue that the card opens its clauses (the card itself is the button) */}
@@ -249,7 +250,7 @@ export function ComplianceScorecards({ compliance, groups, enableFailingOnly = t
                 <span tabIndex={-1} data-detail-heading className="focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded">
                   {labelFramework(activeFw.key)} — requirements
                   {activeFw.coverage != null && (
-                    <span className="ml-2 text-xs font-normal text-zinc-500 dark:text-zinc-400">coverage {Math.round(activeFw.coverage * 100)}%</span>
+                    <span className="ml-2 text-xs font-normal text-zinc-500 dark:text-zinc-400">coverage {percentHalfUp(activeFw.coverage)}%</span>
                   )}
                 </span>
                 <button type="button" className="text-xs text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300 cursor-pointer"

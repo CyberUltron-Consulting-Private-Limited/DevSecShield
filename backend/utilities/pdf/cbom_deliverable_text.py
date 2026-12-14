@@ -51,6 +51,8 @@ URL_NIST_IR_8547 = kb_text.ir8547()["url"]
 URL_NIST_PQC = "https://www.nist.gov/pqcrypto"
 # Source: NSA CNSA 2.0 advisory (PP-22-1338): https://media.defense.gov/2025/May/30/2003728741/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS.PDF
 URL_CNSA_2_0 = "https://media.defense.gov/2025/May/30/2003728741/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS.PDF"
+# Source: NSA CNSA 2.0 FAQ (U/OO/194427-22, v2.1 Dec 2024), acquisition and mandate dates: https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0_FAQ_.PDF
+URL_CNSA_2_0_FAQ = "https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0_FAQ_.PDF"
 # Source: CERT-In Technical Guidelines SBOM/QBOM/CBOM/AIBOM/HBOM v2.0 (09.07.2025): https://cert-in.org.in/PDF/TechnicalGuidelines-on-SBOM,QBOM&CBOM,AIBOM_and_HBOM_ver2.0.pdf
 URL_CERT_IN_TG = "https://cert-in.org.in/PDF/TechnicalGuidelines-on-SBOM,QBOM&CBOM,AIBOM_and_HBOM_ver2.0.pdf"
 
@@ -306,6 +308,7 @@ FINDING_LABELS = {
     "HARDCODED_KEY": "Hard-coded key material",
     "STATIC_SALT": "Constant salt for password-based key derivation",
     "WEAK_KDF_ITERATIONS": "Too few key-derivation iterations",
+    "WEAK_KDF_COST": "scrypt cost below the minimum",
     "WEAK_RSA_EXPONENT": "RSA public exponent 3",
     "WEAK_PADDING": "Weak RSA encryption padding",
     "WEAK_CERTIFICATE_SIGNATURE": "Certificate signed with a weak hash",
@@ -382,6 +385,11 @@ FINDING_ACTIONS = {
     "WEAK_KDF_ITERATIONS": (
         "Raise the iteration count well above the 1,000 minimum (for example 600,000 for "
         "PBKDF2-HMAC-SHA256) or use a memory-hard function such as Argon2id or scrypt."
+    ),
+    # Source: CWE-916, password hash with insufficient computational effort: https://cwe.mitre.org/data/definitions/916.html
+    "WEAK_KDF_COST": (
+        "Raise the scrypt cost to at least N = 2^17 with r = 8 and p = 1 (or an equal-strength pair), or use "
+        "Argon2id, and keep the cost in configuration so it can rise."
     ),
     # Source: FIPS 186-5, the RSA public exponent shall exceed 2^16: https://csrc.nist.gov/pubs/fips/186-5/final
     "WEAK_RSA_EXPONENT": (
@@ -518,22 +526,31 @@ class TimelineRow:
 # RSA/ECC/DH without the 112-bit distinction) so it is NOT printed (decision D-06) and is kept
 # only so a contract test notices if the engine's wording ever changes.
 CNSA_2_0_SENTENCE = (
-    "CNSA 2.0 NSS milestones: software/firmware signing 2025, "
-    "networking 2030, all NSS by 2033-2035"
+    "CNSA 2.0 NSS milestones (prefer by / exclusively by): software/firmware signing "
+    "2025/2030, networking equipment 2026/2030, operating systems 2027/2033, "
+    "all NSS by 2035"
 )
 PINNED_ENGINE_NIST_TIMELINE = (
     "NIST deprecates RSA/ECC/DH after 2030 and disallows them from 2035 "
     "(NIST SP 1800-38 / IR 8547)"
 )
-# The engine's compressed CNSA sentence gives one date per category, but CNSA 2.0 gives two (support and prefer by,
-# then exclusively use by), so it is NOT printed either (review 6057476173 m3): it stays pinned for the contract test.
-# Source: NSA CNSA 2.0 FAQ (Sept 2022, updated Dec 2024) transition timetable, and NSM-10 for the 2035 goal.
+# The engine's CNSA sentence names four categories (both dates since pre-staging QA 3, N15); this fuller timetable is
+# what is printed (review 6057476173 m3): the engine sentence stays pinned for the contract test.
+# Source: the per-category "support and prefer by" / "exclusively use by" years are the NSA CNSA 2.0 advisory's
+# timeline (PP-22-1338, Sept 2022; the May 2025 reissue at URL_CNSA_2_0), not the FAQ's (review 6151264901 m2); NSM-10
+# for the 2035 goal. The FAQ's own dates are CNSA_2_0_FAQ_DATES.
 CNSA_2_0_TIMETABLE = (  # one table cell: pdf_text keeps 300 characters, the verify note included
     "CNSA 2.0, prefer by / exclusively by: software/firmware signing 2025/2030; browsers, servers, cloud 2025/2033; "
     "networking equipment 2026/2030; operating systems 2027/2033; niche equipment 2030/2033; custom and legacy by "
     "2033; all NSS by 2035"
 )
 CNSA_VERIFY_NOTE = "Verify against the NSA advisory before submission."
+# Product text, quoting the NSA CNSA 2.0 FAQ (v2.1, Dec 2024) at URL_CNSA_2_0_FAQ
+CNSA_2_0_FAQ_DATES = (
+    "CNSA 2.0 FAQ: new national security system acquisitions CNSA 2.0 compliant from 1 Jan 2027 (CNSSP 15); "
+    "equipment that cannot support CNSA 2.0 phased out by 31 Dec 2030; CNSA 2.0 mandated from 31 Dec 2031 unless an "
+    "exception applies."
+)
 
 def pqc_timeline_rows() -> tuple[TimelineRow, ...]:
     """The regulatory timeline (D13 section 2, D14 section 7). The NIST IR 8547 rows are built from the knowledge
@@ -577,8 +594,18 @@ def pqc_timeline_rows() -> tuple[TimelineRow, ...]:
             when="2025 to 2035",
             milestone=f"{CNSA_2_0_TIMETABLE}. {CNSA_VERIFY_NOTE}",
             status="Advisory",
-            source="NSA CNSA 2.0 advisory",
+            # staging QA round 3 R3-04: the label names the document the link opens (the May 2025 re-issue)
+            source="NSA CNSA 2.0 advisory (May 2025 re-issue of Sept 2022)",
             url=URL_CNSA_2_0,
+        ),
+        TimelineRow(
+            when="2027 to 2031",
+            milestone=CNSA_2_0_FAQ_DATES,
+            status="Advisory",
+            # the FAQ's v2.1 (Dec 2024) is served at its first (Sept 2022) address: both dates named, so the label
+            # and the link's path agree
+            source="NSA CNSA 2.0 FAQ (v2.1 Dec 2024; first issued Sept 2022)",
+            url=URL_CNSA_2_0_FAQ,
         ),
     ]
     return tuple(rows)
@@ -616,14 +643,18 @@ PQC_PRIMITIVE_LABELS = {
 }
 
 # ---------------------------------------------------------------------------------------------
-# Board report: posture grade (D14) - pinned to report_branding.compute_risk_score
+# Board report: posture grade (D14) - pinned to the shared posture (report_branding.compute_posture_risk_score,
+# the engine's aibom/src/aibom/score/posture.py), the score every other product and report prints
 # ---------------------------------------------------------------------------------------------
 GRADE_NOT_ASSESSED = "NOT ASSESSED"
-# Product text: formula of backend/utilities/pdf/report_branding.py compute_risk_score; the
-# constants below are checked against that function by test_grade_constants_are_pinned.
+# Product text: formula of the engine's posture_score; the constants below are checked against that function by
+# test_grade_constants_are_pinned_to_the_shared_posture.
 GRADE_WEIGHTS = {"Critical": 10, "High": 5, "Medium": 2, "Low": 1}
 GRADE_SCORE_MULTIPLIER = 4
 GRADE_SCORE_CAP = 100
+# the worst severity present bounds the score: at most its cap, at least its floor (review 6065663183 of #505, 3)
+GRADE_CAPS = {"Critical": 100, "High": 69, "Medium": 49, "Low": 14}
+GRADE_FLOORS = {"Critical": 70, "High": 50, "Medium": 15}
 GRADE_BANDS = (
     (70, "F", "Critical risk"),
     (50, "D", "High risk"),
@@ -633,8 +664,16 @@ GRADE_BANDS = (
 )
 GRADE_FORMULA = (
     "Weighted points = 10 x Critical + 5 x High + 2 x Medium + 1 x Low. "
-    "Score = min(100, 4 x weighted points). Grade bands: F at 70 or above, D at 50, "
-    "C at 30, B at 15, A below 15."
+    "Score = min(100, 4 x weighted points), then set by the worst severity found: any Critical scores at least 70, "
+    "any High at least 50 and at most 69, any Medium at least 15 and at most 49, Low only at most 14. Grade bands: "
+    "F at 70 or above, D at 50, C at 30, B at 15, A below 15. The same score as every scan's list row, results page "
+    "and PDF."
+)
+# the exclusion every CBOM surface applies, printed after the grade input in Appendix A (review 6066492618 of #505, 3)
+GRADE_EXCLUSION = (
+    "Findings in test, fixture or example code are listed but not scored. A setting no crypto call is "
+    "proven to read is unverified: graded on its worst case and marked unverified only when the team has "
+    "no other finding, else noted beside the grade. The dashboard tile counts the same way."
 )
 GRADE_INPUT = (
     "Grade input: current crypto assets that carry at least one finding, counted once per "
@@ -1027,8 +1066,10 @@ METHOD_LIMITS = (
     "that scanned code references.",
     "Outside Python, Java and Go, algorithm detection relies on literal patterns and can miss "
     "indirect usage.",
-    "Names that contain characters outside the Latin alphabet are printed with '?' because "
-    "of the PDF font.",
+    # one line on the page (review 6153300419 n4: the three-line list pushed a 5-page board report to 6); D2 names
+    # the nine Indian scripts (cbom_methodology_text.LIMIT_FONT)
+    "Names print in Latin, nine Indian scripts, Chinese and Japanese; other scripts (e.g. Urdu, Korean, emoji) "
+    "print as '?'.",
 )
 RACI_ACTIVITIES = (
     "Run and schedule CBOM scans",
@@ -1192,8 +1233,10 @@ SCOPE_BOUNDARY_STATEMENT = "Assessment boundary statement and approver"
 # Product text: the engine records a library's name and where it was found, nothing else
 # (backend/utilities/dashboard/cbom_team_rollup.py LibAgg).
 ASSURANCE_LIBRARY_NOTE = (
-    "Code-scan libraries and the packages and mapped libraries CBOM Sources collections found, one "
-    "row per component (same package URL, or same name and version). Version, package URL and "
+    "Code-scan libraries, the packages and mapped libraries CBOM Sources collections found, and the "
+    "cryptographic products those collections read (HSMs, KMIP servers, key managers, network appliances, "
+    "cloud key services; ecosystem \"crypto product\"), one row per component (same package URL, or same "
+    "name and version) with every source that relies on it. Version, package URL and "
     "known-vulnerability or end-of-life status are printed where they were recorded; vendors and "
     "licences are not captured, so those columns are left for the assessor."
 )
@@ -1285,6 +1328,7 @@ __all__ = [
     "CERT_FINDING_CODES",
     "CERT_SCAN_FLAG_DIFFERS",
     "CNSA_2_0_SENTENCE",
+    "CNSA_2_0_FAQ_DATES",
     "CNSA_2_0_TIMETABLE",
     "CNSA_VERIFY_NOTE",
     "CONTROL_LABELS",
@@ -1300,6 +1344,9 @@ __all__ = [
     "GENERIC_FINDING_ACTION",
     "GOVERNANCE_ACTIONS",
     "GRADE_BANDS",
+    "GRADE_CAPS",
+    "GRADE_EXCLUSION",
+    "GRADE_FLOORS",
     "GRADE_DISCLAIMER",
     "GRADE_FORMULA",
     "GRADE_INPUT",
@@ -1350,6 +1397,7 @@ __all__ = [
     "TOOL_NAME",
     "URL_CERT_IN_TG",
     "URL_CNSA_2_0",
+    "URL_CNSA_2_0_FAQ",
     "URL_NIST_IR_8547",
     "URL_NIST_PQC",
     "VERDICT_LABELS",

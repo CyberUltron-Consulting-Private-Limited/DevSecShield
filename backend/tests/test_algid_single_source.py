@@ -97,7 +97,7 @@ ALLOWED = {
     "aibom/src/aibom/cbom/scanners/protocol_scan.py": 1,
     "aibom/src/aibom/cbom/strength.py": 40,
     "aibom/src/aibom/cbom/weakness.py": 18,
-    "aibom/src/aibom/emit/crypto_oid.py": 27,
+    "aibom/src/aibom/emit/crypto_oid.py": 10,  # stg3 N-Q2-1: post-quantum OIDs read from algid
     "aibom/src/aibom/emit/cyclonedx.py": 15,
     "aibom/src/aibom/integrations/cbom_devsecshield.py": 1,
     "aibom/src/aibom/schemas/bom-1.6.schema.json": 2,

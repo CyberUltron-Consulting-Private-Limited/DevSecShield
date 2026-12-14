@@ -314,6 +314,11 @@ def test_ssh_endpoints_export_the_algorithms_the_server_offered(exported):
     assert _one(config, "zs:kex_algorithms").split(",") == ["curve25519-sha256", "diffie-hellman-group14-sha1"]
 
 
+def _suites(suites: list[dict]) -> list[dict]:
+    """The suites without their algorithm refs (pre-staging QA 3, N6: test_cbom_qa3_crypto checks those)."""
+    return [{k: v for k, v in s.items() if k != "algorithms"} for s in suites]
+
+
 def test_protocols_export_the_versions_and_suites_the_collector_saw(exported):
     """Found by CB-01's G11 join on this branch (L probe): the network collector writes ``versions`` (a dict of
     probes), ``negotiated_cipher`` and ``weak_ciphers_accepted``; the export read only ``protocols`` / ``ciphers``,
@@ -323,11 +328,11 @@ def test_protocols_export_the_versions_and_suites_the_collector_saw(exported):
         return _component(exported, location)["cryptoProperties"]["protocolProperties"]
 
     assert proto(TLS_HYBRID["location"])["version"] == "TLSv1.3"
-    assert proto(TLS_HYBRID["location"])["cipherSuites"] == [{"name": "TLS_AES_256_GCM_SHA384",
-                                                             "identifiers": ["0x13", "0x02"]}]
+    assert _suites(proto(TLS_HYBRID["location"])["cipherSuites"]) == [{"name": "TLS_AES_256_GCM_SHA384",
+                                                                      "identifiers": ["0x13", "0x02"]}]
     legacy = proto(TLS_LEGACY["location"])
     assert legacy["version"].split(",") == ["TLSv1.0", "TLSv1.2"]  # True probes only; None = not read, not accepted
-    assert legacy["cipherSuites"] == LEGACY_SUITES
+    assert _suites(legacy["cipherSuites"]) == LEGACY_SUITES
     assert proto(SSH["location"])["version"] == "SSHv2"  # banner "SSH-2.0-OpenSSH_10.0" (RFC 4253 section 4.2)
     assert [c["name"] for c in proto("sshd -T")["cipherSuites"]] == ["aes128-cbc", "aes256-ctr"]
     assert all("identifiers" not in c for c in proto("sshd -T")["cipherSuites"])  # SSH ciphers have no TLS code
@@ -340,7 +345,7 @@ def test_one_suite_is_listed_once_under_its_iana_name_with_its_code(exported):
     suite is listed once, by its IANA name, with its code; a row stored with IANA names exports the same."""
     for location in (TLS_LEGACY["location"], TLS_LEGACY_IANA["location"]):
         suites = _component(exported, location)["cryptoProperties"]["protocolProperties"]["cipherSuites"]
-        assert suites == LEGACY_SUITES, location
+        assert _suites(suites) == LEGACY_SUITES, location
     xml = exported["xml"].content.decode()
     assert xml.count("<name>TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA</name>") == 2  # once per endpoint
     assert "ECDHE-RSA-AES128-SHA" not in json.dumps([(c.get("cryptoProperties") or {}).get("protocolProperties")
@@ -440,10 +445,12 @@ def test_database_tls_exports_the_suites_its_connections_used(exported):
     """[minor] The database collector reads the suite of its own connection and of every live connection
     (``own_connection`` / ``live_connections``); the export listed none of them."""
     pg = _component(exported, DB_PG_TLS["location"])["cryptoProperties"]["protocolProperties"]
-    assert pg["cipherSuites"] == [{"name": "TLS_AES_256_GCM_SHA384", "identifiers": ["0x13", "0x02"]},
-                                  {"name": "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", "identifiers": ["0xC0", "0x30"]}]
+    assert _suites(pg["cipherSuites"]) == [
+        {"name": "TLS_AES_256_GCM_SHA384", "identifiers": ["0x13", "0x02"]},
+        {"name": "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", "identifiers": ["0xC0", "0x30"]}]
     mysql = _component(exported, DB_MYSQL_TLS["location"])["cryptoProperties"]["protocolProperties"]
-    assert mysql["cipherSuites"] == [{"name": "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", "identifiers": ["0xC0", "0x30"]}]
+    assert _suites(mysql["cipherSuites"]) == [
+        {"name": "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", "identifiers": ["0xC0", "0x30"]}]
 
 
 def test_certificate_dates_keep_only_offsets_xs_datetime_allows(exported):
@@ -566,8 +573,11 @@ def test_certificates_share_their_algorithm_and_key_parts_by_bom_ref(exported):
     assert same_key["subjectPublicKeyRef"] == odd["subjectPublicKeyRef"]
     assert same_key["signatureAlgorithmRef"] == odd["signatureAlgorithmRef"] == big["signatureAlgorithmRef"]
     assert big["subjectPublicKeyRef"] != same_key["subjectPublicKeyRef"]
-    parts = [c for c in doc["components"] if not ASSET_REF.match(c["bom-ref"])]
-    assert parts and all(_one(p, "zs:part_of") == "certificate" for p in parts)
+    every_part = [c for c in doc["components"] if not ASSET_REF.match(c["bom-ref"])]
+    # pre-staging QA 3, N6: keys and TLS suites reference their algorithms as parts too
+    assert {_one(p, "zs:part_of") for p in every_part} <= {"certificate", "key", "cipher_suite"}
+    parts = [p for p in every_part if _one(p, "zs:part_of") == "certificate"]
+    assert parts
     assert all(ASSET_REF.match(c["bom-ref"]) for c in doc["components"][:len(_assets(doc))])  # assets first
     # the parts the inputs imply: one per distinct signature algorithm, (key algorithm, size, curve) and key algorithm
     cert_inputs = [CERT_RSA3072, CERT_RSA2048, CERT_P384, CERT_P256, CERT_MLDSA, *[a for a in OTHERS if a["type"] == "certificate"]]

@@ -105,6 +105,66 @@ _FIELD_BY_ID: dict[str, tuple[str, str | None]] = {
 }
 
 
+def _has_mode(comp: AIComponent) -> bool:
+    """A mode of operation applies to a block cipher (CycloneDX ``mode``: "the mode of
+    operation in which the
+    cryptographic algorithm (block cipher) is used"), or to an asset whose mode the scan
+    read (AES-GCM). A hash, MAC,
+    KDF, signature or stream cipher has none, so its missing mode is not a gap (staging
+    QA Q2-04)."""
+    return prop(comp, "crypto:primitive") == "block-cipher" or has_nonempty(
+        prop(comp, "crypto:mode")
+    )
+
+
+# Requirements where a partly carried fact is evidence (Q2-04): an algorithm has an OID
+# only when its identity pins one (AES needs its key size and mode, a bare HMAC or
+# Argon2 has none), and a block cipher states its mode only where the call site names
+# it. What the assets without the fact are, for the evidence text.
+_COUNTED = {
+    "T9-Algorithms-OID": (
+        "do not: what the scan read does not resolve to one OID (for example AES "
+        "without key size and mode, or a bare HMAC); none is invented"
+    ),
+    "T9-Algorithms-Mode": (
+        "block-cipher asset(s) whose call site does not name the mode; none is invented"
+    ),
+}
+
+def _resolvable_gaps(rid: str, absent: list[AIComponent]) -> list[AIComponent]:
+    """Assets without an OID whose identity (name and parameters) does resolve to one
+    through the emitter's and algid's tables: a gap, never "no OID to state"."""
+    if rid != "T9-Algorithms-OID":
+        return []
+    from aibom.cbom.normalize import algorithm_identity_oid
+
+    return [
+        c for c in absent if algorithm_identity_oid(str(c.name), c.properties or {})
+    ]
+
+
+def _wrong_oid(c: AIComponent) -> bool:
+    """A post-quantum asset (by algid) whose ``crypto:oid`` is not a post-quantum
+    identifier, or not the one algid assigns to the asset's own name."""
+    from aibom.cbom import algid
+
+    ident = algid.resolve(str(c.name or ""))
+    if ident is None or ident.family_label != "PQ":
+        return False
+    oid = str(prop(c, "crypto:oid") or "").strip()
+    named = algid.resolve(oid)
+    if named is None or named.family_label != "PQ":
+        return True
+    return bool(ident.oid) and ident.oid != oid
+
+
+# Requirements that apply only to some assets of their class, and what those are.
+_APPLIES: dict[str, Callable[[AIComponent], bool]] = {"T9-Algorithms-Mode": _has_mode}
+_APPLIES_TEXT = {
+    "T9-Algorithms-Mode": "a mode of operation applies only to block-cipher algorithms"
+}
+
+
 def _make_auto_check(
     *,
     asset_type: str,
@@ -116,6 +176,12 @@ def _make_auto_check(
 
     def _check(r: ScanResult, req: Requirement) -> CheckResult:
         assets = _of_type(r, asset_type)
+        if rid in _APPLIES:
+            assets = [c for c in assets if _APPLIES[rid](c)]
+            if not assets:
+                return PASS(
+                    f"{rid}: {_APPLIES_TEXT[rid]}; no such asset in the inventory"
+                )
         if not assets:
             return PASS(
                 f"no {asset_type} assets in inventory; {rid} vacuously satisfied"
@@ -136,8 +202,36 @@ def _make_auto_check(
             else:
                 absent.append(c)
 
+        if field == "crypto:oid":
+            # an OID counts only when it names the asset's own algorithm: a
+            # post-quantum or hybrid asset that carries a classical curve's OID
+            # (staging QA round 3, N-Q2-1) is a wrong fact, never evidence
+            wrong = [c for c in present if _wrong_oid(c)]
+            if wrong:
+                return FAIL(
+                    f"{rid}: {len(wrong)}/{len(assets)} {asset_type} asset(s) carry an "
+                    "OID that names a different algorithm",
+                    _refs(wrong),
+                )
+
         # OID / nbe-missing policy: known → pass; unknown → NBE (never invent).
         if missing == "nbe" or field == "crypto:oid" or rid.endswith("-OID"):
+            if present and absent and rid in _COUNTED:
+                # The inventory states the fact wherever the asset pins it (pre-staging
+                # QA 3, Q2-04): pass with the counts, unless an asset lacks a fact its
+                # own identity resolves to (review 6151264901 m1), which stays NBE.
+                carried = f"{len(present)}/{len(assets)} {asset_type} asset(s)"
+                gaps = _resolvable_gaps(rid, absent)
+                if gaps:
+                    return NOT_EVIDENCEABLE(
+                        f"{rid}: {carried} carry {field}; {len(gaps)} lack the {field} "
+                        f"their identity resolves to ({CERTIN_DISCLAIMER})",
+                        _refs(gaps),
+                    )
+                return PASS(
+                    f"{carried} carry {field}; {len(absent)} {_COUNTED[rid]}",
+                    _refs(present),
+                )
             if not absent:
                 return PASS(
                     f"all {len(assets)} {asset_type} asset(s) carry {field}",
@@ -172,6 +266,30 @@ def _make_auto_check(
     return _check
 
 
+# Process requirements the code scan's own outputs evidence: every CBOM code scan is
+# emitted as a schema-validated
+# CycloneDX 1.6 document (JSON, and XML on download), and its VEX (CycloneDX 1.6) is
+# issued with it (GET .../vex and
+# the evidence pack's vex.json) for every finding code and matched CVE. Not "not BOM-
+# evidenceable": the BOM is the
+# evidence.
+_PRODUCT_EVIDENCED = {
+    "8.4.1.5": "this CBOM is emitted in CycloneDX 1.6 (JSON and XML), validated "
+    "against the CycloneDX schema",
+    "8.4.1.6": "a CycloneDX 1.6 VEX is issued with this CBOM (the VEX download and the "
+    "evidence pack's vex.json) for its finding codes and matched CVEs",
+}
+
+
+def _product_check(rid: str) -> Callable[[ScanResult, Requirement], CheckResult]:
+    def _check(r: ScanResult, req: Requirement) -> CheckResult:
+        return PASS(f"{rid}: {_PRODUCT_EVIDENCED[rid]} ({CERTIN_DISCLAIMER})")
+
+    _check.__name__ = f"_certin_{rid.replace('.', '_')}_product"
+    _check.__qualname__ = _check.__name__
+    return _check
+
+
 def _register_from_ledger() -> None:
     doc = load_ledger()
     for raw in doc.get("requirements") or []:
@@ -180,6 +298,13 @@ def _register_from_ledger() -> None:
         missing = str(raw.get("missing") or "fail")
         title = str(raw.get("title") or rid)
         source = str(raw.get("pdf") or "CERT-In TG v2.0")
+
+        if rid in _PRODUCT_EVIDENCED:
+            # the scan itself produces this evidence (staging QA N7): a CycloneDX 1.6
+            # CBOM and its VEX
+            req = Requirement(id=rid, framework=_FW, title=title, source=source)
+            register_check(req)(_product_check(rid))
+            continue
 
         if mode == "manual" and rid.startswith("8.4.1."):
             req = Requirement(

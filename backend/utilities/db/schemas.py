@@ -1,11 +1,12 @@
 from pydantic import BaseModel, Field
-from typing import Literal
+from typing import Any, Literal
 from fastapi import HTTPException, status
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 
 from backend.utilities.scan.path_patterns import check_excludes
 
 from backend.utilities.git_hosts import check_repo_url
+from backend.utilities.dast.schemas import DastAuthType, DastOtpSource, validate_auth_fields
 
 class CreateScanData(BaseModel):
     title: str = Field(min_length=1, max_length=256)
@@ -48,6 +49,33 @@ class ScanTicketingIntegrationSettingsData(BaseModel):
 class UpdateScanData(BaseModel):
     title: str | None = Field(default=None, max_length=256)
     integration_settings: ScanTicketingIntegrationSettingsData | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _title_not_blank(cls, value: str | None) -> str | None:
+        """A rename to an empty or blank title is refused (422), as a new scan's (QA stg3 Q3-15: it returned 200 and
+        left the scan untitled); no ``title`` keeps the current one."""
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("title must not be empty")
+        return stripped
+
+    @model_validator(mode="before")
+    @classmethod
+    def _title_null_is_not_a_rename(cls, raw: Any) -> Any:
+        """``{"title": null}`` renames nothing and is refused (422), as a blank title (QA stg4 q3 N7: it returned 200)."""
+        if isinstance(raw, dict) and "title" in raw and raw["title"] is None:
+            raise ValueError("title must be a non-empty string")
+        return raw
+
+    @model_validator(mode="after")
+    def _something_to_update(self) -> "UpdateScanData":
+        """A body with nothing to change (``{}``) is refused (422), never a silent 200 (QA stg4 q3 N7)."""
+        if self.title is None and self.integration_settings is None:
+            raise ValueError("nothing to update: give a title or integration_settings")
+        return self
 
 class RemoveOrAddMembersToTeamData(BaseModel):
     intent : Literal["remove" , "add"]
@@ -202,12 +230,56 @@ class StartLLMBenchmarkingData(BaseModel):
 
 
 class AuthRequirements(BaseModel):
-    login_url: str 
-    xpath_of_username_field: str 
-    xpath_of_password_field: str    
-    username: str 
-    password: str = Field(repr=False)  # secret: never in a printed or logged model
-    xpath_of_submit_button: str 
+    auth_type: DastAuthType = "password"
+    login_url: str | None = None
+    xpath_of_username_field: str | None = None
+    xpath_of_password_field: str | None = None
+    username: str | None = None
+    password: str | None = Field(default=None, repr=False)  # secret: never in a printed or logged model
+    xpath_of_submit_button: str | None = None
+    # Session import (for live SMS OTP / MPIN / CAPTCHA / SSO)
+    session_cookie: str | None = Field(default=None, repr=False)
+    auth_header_name: str | None = None
+    auth_header_value: str | None = Field(default=None, repr=False)
+    local_storage_json: str | None = Field(default=None, repr=False)
+    session_storage_json: str | None = Field(default=None, repr=False)
+    session_check_url: str | None = None
+    logged_in_indicator: str | None = None
+    # 2-step mobile/email + OTP form (static test OTP or TOTP, with optional MPIN)
+    xpath_of_send_otp_button: str | None = None
+    xpath_of_otp_field: str | None = None
+    otp_source: DastOtpSource = "static"
+    otp_code: str | None = Field(default=None, repr=False)
+    totp_secret: str | None = Field(default=None, repr=False)
+    mpin: str | None = Field(default=None, repr=False)
+    xpath_of_mpin_field: str | None = None
+    xpath_of_mpin_submit_button: str | None = None
+
+    @model_validator(mode="after")
+    def validate_auth(self):
+        validate_auth_fields(
+            auth_type=self.auth_type,
+            login_url=self.login_url,
+            xpath_of_username_field=self.xpath_of_username_field,
+            xpath_of_password_field=self.xpath_of_password_field,
+            username=self.username,
+            password=self.password,
+            xpath_of_submit_button=self.xpath_of_submit_button,
+            session_cookie=self.session_cookie,
+            auth_header_name=self.auth_header_name,
+            auth_header_value=self.auth_header_value,
+            local_storage_json=self.local_storage_json,
+            session_storage_json=self.session_storage_json,
+            xpath_of_otp_field=self.xpath_of_otp_field,
+            otp_source=self.otp_source,
+            otp_code=self.otp_code,
+            totp_secret=self.totp_secret,
+            mpin=self.mpin,
+            xpath_of_mpin_field=self.xpath_of_mpin_field,
+            logged_in_indicator=self.logged_in_indicator,
+            require_secrets=True,
+        )
+        return self
 
 class StartDASTScanData(BaseModel):
     """

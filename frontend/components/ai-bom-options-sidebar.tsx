@@ -1,6 +1,6 @@
 "use client";
 
-import { Dispatch, SetStateAction, useEffect, useState } from "react";
+import { Dispatch, SetStateAction, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
@@ -38,7 +38,7 @@ import { handleApiError } from "@/utils/error-handler";
 import { refreshCreditBalance } from "@/utils/creditBalance";
 import { stateAfterError } from "@/utils/scanErrorRecovery";
 import { ScanRequestError } from "@/components/scan-request-error";
-import { scanFailureMessage } from "@/utils/scanFailure";
+import { failsTheSameWayAgain, scanFailureMessage } from "@/utils/scanFailure";
 import { refreshCredits } from "@/utils/creditRefresh";
 import { RerunNotice, RunAgainButton, useRerunPrefill } from "@/components/scan-run-again";
 import { CancelledScanPanel, CancelScanButton } from "@/components/scan-cancel";
@@ -133,19 +133,24 @@ export function AiBomOptionsSidebar({
   const estimateCreditsMutation = useMutation({
     mutationFn: () =>
       estimateCreditsForScan(team_id, "ai_bom", scan_id, buildStartScanPayloadString(), getUploadedFileForApi()),
+    // the result is shown inline, next to "Start scan" (QA stg3 Q3-06: a toast over the Start scan button at 1366 px
+    // took the first press, so the scan silently stayed Not started)
     onSuccess: (data) => {
       setEstimatedCredits(data.credits_required);
       setEstimationProcessDone(true);
-      if (data.credits_required !== -1) {
-        toast.success(`This scan will use ${data.credits_required} credits`);
-      } else {
-        toast.error("These settings cannot be scanned. Check them and estimate again.");
-      }
     },
     onError: (err) => {
       setErrorMessage(handleApiError(err).message);
     },
   });
+
+  // why the last "Start scan" press did not start a scan, shown under the button (QA stg3 Q3-06)
+  const [startError, setStartError] = useState<string | null>(null);
+  const startErrorRef = useRef<HTMLDivElement | null>(null);
+  // the refusal is brought into view: the button can sit at the foot of the sidebar
+  useEffect(() => {
+    if (startError) startErrorRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [startError]);
 
   const startScanMutation = useMutation({
     mutationFn: () =>
@@ -157,7 +162,7 @@ export function AiBomOptionsSidebar({
       queryClient.invalidateQueries({ queryKey: ["ai_bom-conversation-data", team_id, scan_id] });
     },
     onError: (err) => {
-      setErrorMessage(handleApiError(err).message);
+      setStartError(handleApiError(err).message);
       setOptionsSidebarState("ready");
     },
     // the start charges credits (a refusal still shows the server's balance): one GET /teams (#13)
@@ -177,11 +182,15 @@ export function AiBomOptionsSidebar({
   };
 
   const handleStartScanAfterEstimate = () => {
+    if (startScanMutation.isPending) return; // one start per press: the button is disabled while it is sent
     const validation = validateScanInputs();
     if (!validation.valid) {
+      // said next to the button, never only in a toast that can cover it (QA stg3 Q3-06)
+      setStartError(validation.message);
       toast.error(validation.message);
       return;
     }
+    setStartError(null);
     startScanMutation.mutate();
   };
 
@@ -191,13 +200,16 @@ export function AiBomOptionsSidebar({
     setEstimationProcessDone(false);
     setEstimatedCredits(null);
     setErrorMessage(null);
+    setStartError(null);
   }, [mode, repo_url, PAT, uploaded_file, uploaded_ai_bom_file]);
 
   const displayCredits = estimatedCredits;
   const creditsInvalid = estimatedCredits === -1;
   const canRunScan = estimationProcessDone && !creditsInvalid;
 
-  const failureMessage = scanFailureMessage(query.data);
+  // an oversized or unreadable upload fails the same way again: no "Run again" for it (QA stg4 q3 N6)
+  const rerunnable = !failsTheSameWayAgain(query.data);
+  const failureMessage = scanFailureMessage(query.data, { rerunnable });
   useEffect(() => {
     if (query.data?.scan_status === "success") {
       setOptionsSidebarState("done");
@@ -413,6 +425,10 @@ export function AiBomOptionsSidebar({
                 {displayCredits != null && !creditsInvalid && (
                   <p className="text-xs text-zinc-500">Uses {displayCredits} credits.</p>
                 )}
+                {/* a refused start is said here, next to the button pressed (QA stg3 Q3-06) */}
+                <div ref={startErrorRef}>
+                  <ScanRequestError message={startError} />
+                </div>
               </div>
             ) : creditsInvalid ? (
               <p className="text-sm text-amber-400">Credit Estimation failed due to invalid inputs from user. Ensure there are documents that match the include/exclude patterns.</p>
@@ -471,10 +487,10 @@ export function AiBomOptionsSidebar({
       {optionsSidebarState === "error" && (
         <div className="p-6 flex flex-col items-center justify-center min-h-[200px] space-y-4">
           <p className="text-red-400 text-center">
-            {query.data?.scan_status === "failure" ? scanFailureMessage(query.data) : (error_message ?? "The request failed. Try again.")}
+            {query.data?.scan_status === "failure" ? failureMessage : (error_message ?? "The request failed. Try again.")}
           </p>
           {query.data?.scan_status === "failure" ? (
-            <RunAgainButton type="ai_bom" teamId={team_id} scan={query.data} />
+            rerunnable ? <RunAgainButton type="ai_bom" teamId={team_id} scan={query.data} /> : null
           ) : (
             <Button
               variant="ghost"

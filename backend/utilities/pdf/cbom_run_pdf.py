@@ -17,6 +17,7 @@ from reportlab.lib.units import inch
 from reportlab.platypus import CondPageBreak, PageBreak, Paragraph, SimpleDocTemplate, Spacer
 
 from backend.utilities.pdf.report_branding import (
+    CBOM_METHOD_NOTE,
     append_executive_summary,
     append_findings_catalog,
     count_label,
@@ -57,6 +58,60 @@ def _p(text: Any, styles: dict, style: str = "table_cell") -> Paragraph:
     return Paragraph(escape_html(str(text if text is not None else "—")), styles[style])
 
 
+# The headline's words for a run whose status alone says it has no score (``cbom_metrics.run_risk_gate``): the list
+# row and the results card show "incomplete" and "—" for the same runs (review 6112258694 of #505)
+# short, so the risk card is no taller than the KPI cards beside it (review of #512, nit); the sentence below says why
+RUN_HEADLINE_WORDS = {
+    "incomplete": "Incomplete run: no grade",
+    "not_scored": "Not scored: run unfinished",
+}
+# printed in place of the scoring method under a "—" headline (the method explains a number; review of #512, nit)
+RUN_NO_SCORE_SENTENCE = {
+    "incomplete": "Not every source was read in full, so no score or grade is given for this run.",
+    "not_scored": "The run did not finish, so no score or grade is given.",
+}
+# a queued or running run has not finished YET (review 6127363316 of #516, n2)
+RUN_ACTIVE_SENTENCE = "The run has not finished, so no score or grade is given."
+RUN_ACTIVE_STATUSES = frozenset({"queued", "running"})
+
+
+def _no_score_note(status: Any) -> str | None:
+    """The "Risk score:" line of a run whose status alone says it has no score (``cbom_metrics.run_risk_gate``)."""
+    from backend.utilities.cbom_sources.cbom_metrics import run_risk_gate  # noqa: PLC0415
+
+    gate = run_risk_gate(status)
+    if gate == "not_scored" and str(status or "") in RUN_ACTIVE_STATUSES:
+        return RUN_ACTIVE_SENTENCE
+    return None if gate is None else RUN_NO_SCORE_SENTENCE[gate]
+
+
+def _assets_text(posture: dict[str, Any]) -> str:
+    rows, distinct = int(posture.get("asset_rows", posture.get("assets", 0)) or 0), int(posture.get("assets", 0) or 0)
+    if rows == distinct:
+        return str(rows)
+    return f"{rows} ({distinct} distinct: a certificate read at several places counted once)"
+
+
+def _quantum_text(posture: dict[str, Any]) -> str:
+    """Staging QA round 4 N4-01: the quantum-vulnerable rows (the results card's, the list row's and the filter's
+    basis, ``run_quantum.with_quantum``), the distinct count (the readiness basis) beside it when they differ."""
+    distinct = int((posture.get("pqc_classes") or {}).get("quantum-vulnerable", 0) or 0)
+    rows = int(posture.get("quantum_vulnerable_rows", distinct) or 0)
+    if rows == distinct:
+        return str(rows)
+    return f"{rows} ({distinct} distinct: a certificate read at several places counted once)"
+
+
+# Staging QA round 4 N4-03: the top-risk number is the posture's PRIORITY (a ranking), not the asset's 0-10 risk score
+# the findings list and the asset page show: the column says so and the formula is printed under the table (the run
+# page's Top risks says the same words, TopRisksSummary.tsx PRIORITY_FORMULA)
+PRIORITY_FORMULA = ("Priority = impact weight (Critical 10, High 7, Medium 4, Low 1) x business criticality (0.5 to 2) "
+                    "x internet exposure (1.5 internet-facing, else 1), from the run posture: it ranks the top risks. "
+                    "It is not the asset's 0-10 risk score that the findings list shows.")
+# keep the "Top risks" heading with its table's header and first row (N4-04: the heading stood alone at a page foot)
+TOP_RISKS_KEEP = 1.6 * inch
+
+
 def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture: dict[str, Any],
                   heatmap: dict[str, Any], head: dict[str, Any], findings: list[dict[str, Any]],
                   vex_states: dict[str, int],
@@ -94,12 +149,18 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
     generated = at.strftime("%b %d, %Y · %H:%M UTC")  # the run's time (run_deliverables.stamp), not the request's
     truncated = meta.get("zs:truncated") == "true"
     mosca = posture.get("mosca") or {}
+    # the headline follows the run's status first, as the list row and the results card (Rule P; review 6112258694):
+    # a partial run is "incomplete" and an unfinished one "not scored" whatever its counts; a done run is scored, or
+    # "Not assessed" when it inventoried nothing
+    not_assessed, risk_override = run_headline(run.get("status"), posture)
 
     overview = [
         ("Scan type", "CBOM Sources run (collected from infrastructure)"),
         ("Run", f"#{run['id']} · {run['status']}"),
         ("Sources", source_names),
-        ("Assets judged", str(posture.get("assets", 0))),
+        # staging QA round 3 R3-02: the run's asset count (the list row's, the header's, the card's), the distinct
+        # count beside it when a certificate read at several places makes them differ
+        ("Assets", _assets_text(posture)),
         ("Findings", str(findings_total)),
         ("PQC readiness", readiness),
         ("Report as of", generated),
@@ -109,7 +170,8 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
         ["Metric", "Value"],
         [["PQC readiness", readiness],
          ["Harvest-now-decrypt-later assets", str(posture.get("hndl_assets", 0))],
-         *[[PQC_LABEL.get(k, k), str(v)] for k, v in (posture.get("pqc_classes") or {}).items()],
+         *[[PQC_LABEL.get(k, k), _quantum_text(posture) if k == "quantum-vulnerable" else str(v)]
+           for k, v in (posture.get("pqc_classes") or {}).items()],
          *[[f"Exposure: {k}", str(v)] for k, v in (posture.get("exposure") or {}).items()],
          ["Mosca (X + Y > Z)", str(mosca.get("verdict") or mosca.get("note") or "—")]],
         [3.2 * inch, 3.9 * inch],
@@ -120,6 +182,9 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
     else:
         append_executive_summary(
             summary_part, report_key="cbom", overview_rows=overview,
+            # the scoring method explains a number: none under a "—" headline (review of #512, nit)
+            posture_method=risk_override is None, method_note=CBOM_METHOD_NOTE,
+            not_assessed=not_assessed, risk_override=risk_override, risk_note=_no_score_note(run.get("status")),
             severity_counts={count_label(k): v for k, v in impacts.items() if v},
             styles=styles, extra_tables=extra_tables, project_name=f"Sources run #{run['id']}",
             scan_time=_duration(run), scan_time_hint="Still collecting" if as_of_note else f"Run {run['status']}",
@@ -186,6 +251,7 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
         story.append(_p("No certificate with an expiry date was collected.", styles, "muted"))
 
     # top risks
+    story.append(CondPageBreak(TOP_RISKS_KEEP))
     story.append(Paragraph("Top risks", styles["heading"]))
     top = posture.get("top_risks") or []
     hidden = 0
@@ -194,12 +260,12 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
         hidden, top = len(top) - len(kept), kept
     if top:
         story.append(styled_data_table(
-            ["Score", "Severity", "Asset", "Where", "Exposure"],
+            ["Priority", "Severity", "Asset", "Where", "Exposure"],
             [[str(r.get("score")), count_label(r.get("impact") or "low"), _p(r.get("finding") or r.get("name"), styles),
               _p(r.get("location"), styles, "mono_cell"), _p(f"{r.get('exposure')} · {r.get('criticality')}", styles)]
              for r in top],
-            styles=styles, severity_col=1, col_widths=[0.65 * inch, 0.85 * inch, 2.5 * inch, 1.9 * inch, 1.2 * inch]))
-        story.append(_p("Score = impact weight x business criticality x internet exposure (posture).", styles, "muted"))
+            styles=styles, severity_col=1, col_widths=[0.8 * inch, 0.85 * inch, 2.35 * inch, 1.9 * inch, 1.2 * inch]))
+        story.append(_p(PRIORITY_FORMULA, styles, "muted"))
         if hidden:
             story.append(_p(f"{hidden} more top risk(s) are outside the selected severities.", styles, "muted"))
     elif hidden:
@@ -253,7 +319,7 @@ def build_run_pdf(*, run: dict[str, Any], sources: list[dict[str, Any]], posture
             ["Source", "Scan node", "Job", "Outcome", "Assets", "Duration"],
             [[_p(p["source"], styles), _p(p.get("node"), styles), f"{p['kind']} · {p['status']}",
               _p(str(p.get("outcome") or "—") + (f": {short(p['error'], ERROR_CHARS)}" if p.get("error") else ""),
-                 styles), str(p.get("assets") or 0),
+                 styles), str(p.get("assets") or 0) + (f" (+{p['not_collected']} gap)" if p.get("not_collected") else ""),
               f"{p['duration_s']} s" if p.get("duration_s") is not None else "—"] for p in provenance],
             styles=styles, col_widths=[1.4 * inch, 1.2 * inch, 1.2 * inch, 1.8 * inch, 0.7 * inch, 0.8 * inch]))
     else:
@@ -410,3 +476,27 @@ def _duration(run: dict[str, Any]) -> str:
         return "—"
     seconds = int((b - a).total_seconds())
     return f"{seconds // 60}m {seconds % 60}s" if seconds >= 60 else f"{seconds}s"
+
+
+def run_headline(status: Any, posture: Any) -> tuple[str | None, tuple[str, str, str] | None]:
+    """``(not_assessed, risk_override)`` for ``append_executive_summary``: the status gate
+    (``cbom_metrics.run_risk_gate``, the one rule of the run's list row and results card) before the counts."""
+    from backend.utilities.cbom_sources.cbom_metrics import run_risk_gate  # noqa: PLC0415
+
+    gate = run_risk_gate(status)
+    if gate is not None:
+        return None, ("—", "—", RUN_HEADLINE_WORDS[gate])
+    return headline_not_assessed(posture), None
+
+
+def headline_not_assessed(posture: Any) -> str | None:
+    """Why this run's headline prints "Not assessed" (no grade letter, no band word), or None when it has a score:
+    the roll-up's one rule (``cbom_team_rollup.run_not_assessed``; review 6108374811 of #505) over the run posture's
+    own numbers, the ones this report prints as "Assets" and "Findings"."""
+    from backend.utilities.dashboard.cbom_team_rollup import RUN_NOT_ASSESSED_REASONS, run_not_assessed  # noqa: PLC0415
+
+    data = posture if isinstance(posture, dict) else {}
+    impacts = data.get("impacts") if isinstance(data.get("impacts"), dict) else {}
+    findings = sum(int(v or 0) for v in impacts.values() if isinstance(v, (int, float)))
+    code = run_not_assessed(data.get("assets"), findings)
+    return None if code is None else RUN_NOT_ASSESSED_REASONS[code]

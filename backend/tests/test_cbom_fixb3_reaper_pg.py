@@ -9,7 +9,6 @@ not.  One reaper pass at a time (a transaction-scoped advisory lock) ends them.
 from __future__ import annotations
 
 import datetime as dt
-import os
 import sys
 import threading
 import time
@@ -36,7 +35,8 @@ from backend.new_models import (  # noqa: E402
 from backend.utilities.cbom_sources import jobs as J  # noqa: E402
 from test_cbom_sources_api import USERS, api, enroll_node, linux_body  # noqa: E402,F401
 
-PG = os.environ.get("CBOM_TEST_PG_URL")
+from backend.tests.support.pg_test_db import cbom_test_pg_url  # noqa: E402  (review 6065677758 n1)
+PG = cbom_test_pg_url()  # a database named *test* only
 pytestmark = pytest.mark.skipif(not PG, reason="CBOM_TEST_PG_URL not set")
 THREADS = 8
 
@@ -232,9 +232,9 @@ def test_m1_concurrent_passes_after_a_long_outage_keep_live_nodes_jobs(api, worl
 
 def test_m4_a_closer_holding_the_run_row_and_the_reapers_settle_never_deadlock(api, world):  # noqa: F811
     """The interleaving behind the one deadlock CI still saw after the advisory lock (run 1, node_offline round 0): a
-    run closer takes the run row (FOR UPDATE SKIP LOCKED), then settles its jobs; the reaper's whole-table settle
-    used to update the jobs first, then the run row.  Run row first in both, the settle leaves a held run to its
-    closer."""
+    run closer takes the run row (FOR NO KEY UPDATE SKIP LOCKED, ``J.RUN_ROW_LOCK``), then settles its jobs; the
+    reaper's whole-table settle used to update the jobs first, then the run row.  Run row first in both, the settle
+    leaves a held run to its closer."""
     engine, _ = world
     node_id, _token, _src, run, job_id = _queue(api, engine, "fixb3-pg-order-0001")
     with Session(engine) as s:

@@ -28,6 +28,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { getTeam } from "@/utils/backend_api";
 import { showErrorToast } from "@/utils/error-handler";
+
+import { detailOf, fieldErrorOf, type FieldError } from "./fieldError";
 import {
   deleteIntegration,
   integrationKeys,
@@ -240,8 +242,13 @@ function IntegrationCard({ teamId, integration, isAdmin, snippet, lastTicket }: 
   const [shownSecret, setShownSecret] = useState<string | null>(null);
   const set = (key: string, value: string) => setForm((f) => ({ ...f, [key]: value }));
   const refresh = () => queryClient.invalidateQueries({ queryKey: integrationKeys.all(teamId) });
+  // staging QA stg4 N7: a refused save is shown under the field it names (and in the toast), without "url:"
+  const [fieldError, setFieldError] = useState<FieldError | null>(null);
+  const leaf = (key: string) => key.split(".").pop() ?? key;
+  const errorFor = (key: string) => (fieldError?.field === leaf(key) ? fieldError.message : null);
 
   const save = useMutation({
+    onMutate: () => setFieldError(null),
     mutationFn: () => saveIntegration(teamId, kind, {
       enabled, config: configFrom(kind, form, kind === "oscal" ? null : events),
       secrets: Object.fromEntries(Object.entries(secrets).filter(([, v]) => v !== "")),
@@ -253,7 +260,16 @@ function IntegrationCard({ teamId, integration, isAdmin, snippet, lastTicket }: 
       setShownSecret(null);
       refresh();
     },
-    onError: (e) => showErrorToast(e),
+    onError: (e) => {
+      const keys = [...FIELDS[kind].map((d) => leaf(d.key)), ...secretsFor(kind, form).map((x) => x.key)];
+      const found = fieldErrorOf(detailOf(e), keys);
+      if (found?.field) {
+        setFieldError(found);
+        toast.error(found.message);
+      } else {
+        showErrorToast(e);
+      }
+    },
   });
   const test = useMutation({
     mutationFn: () => testIntegration(teamId, kind),
@@ -319,7 +335,8 @@ function IntegrationCard({ teamId, integration, isAdmin, snippet, lastTicket }: 
             const value = form[def.key] ?? "";
             if (def.type === "select") {
               return (
-                <Field key={def.key} infoId={def.infoId} label={def.label} htmlFor={id} hint={def.hint}>
+                <Field key={def.key} infoId={def.infoId} label={def.label} htmlFor={id} hint={def.hint}
+                       error={fieldError?.field === leaf(def.key) ? fieldError.message : null}>
                   <Select value={value || def.options![0][0]} onValueChange={(v) => set(def.key, v)} disabled={disabled}>
                     <SelectTrigger id={id} className="w-full cursor-pointer"><SelectValue /></SelectTrigger>
                     <SelectContent>
@@ -331,14 +348,16 @@ function IntegrationCard({ teamId, integration, isAdmin, snippet, lastTicket }: 
             }
             if (def.type === "textarea") {
               return (
-                <Field key={def.key} infoId={def.infoId} label={def.label} htmlFor={id} hint={def.hint} className="md:col-span-2">
+                <Field key={def.key} infoId={def.infoId} label={def.label} htmlFor={id} hint={def.hint} className="md:col-span-2"
+                       error={errorFor(def.key)}>
                   <Textarea id={id} value={value} onChange={(e) => set(def.key, e.target.value)} disabled={disabled}
                             spellCheck={false} className="font-mono text-xs min-h-[72px]" placeholder="-----BEGIN CERTIFICATE-----" />
                 </Field>
               );
             }
             return (
-              <Field key={def.key} infoId={def.infoId} label={def.label} htmlFor={id} hint={def.hint} required={def.required}>
+              <Field key={def.key} infoId={def.infoId} label={def.label} htmlFor={id} hint={def.hint} required={def.required}
+                     error={errorFor(def.key)}>
                 <Input id={id} value={value} inputMode={def.type === "number" ? "numeric" : undefined}
                        placeholder={def.placeholder} onChange={(e) => set(def.key, e.target.value)} disabled={disabled} />
               </Field>
@@ -348,7 +367,7 @@ function IntegrationCard({ teamId, integration, isAdmin, snippet, lastTicket }: 
             const isSet = integration.secrets_set.includes(s.key);
             const id = `${prefix}-secret-${s.key}`;
             return (
-              <Field key={s.key} infoId={s.infoId} label={s.label} htmlFor={id} required={!isSet}
+              <Field key={s.key} infoId={s.infoId} label={s.label} htmlFor={id} required={!isSet} error={errorFor(s.key)}
                      hint="Encrypted at rest; never shown again. Changing the URL, host or user clears it unless you enter it again.">
                 <div className="flex gap-2">
                   <Input id={id} type="password" autoComplete="new-password" value={secrets[s.key] ?? ""} disabled={disabled}

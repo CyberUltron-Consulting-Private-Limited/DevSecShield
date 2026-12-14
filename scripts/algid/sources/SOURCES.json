@@ -29,8 +29,8 @@
    "file": "curated.json",
    "url": "hand-curated; every section cites its document",
    "retrieved_utc": "2026-11-14T04:15:00Z",
-   "sha256": "631db243fad9d84cd17580aeccfe79e91e0d9079290b1d843c49e4bbcb409009",
-   "tool": "hand, second-agent review (O-9) recorded in PR #94 (review 5874701640: all 20 categories agree); prober.SSH_PQ_PROBE_KEX added by PR #111 (CB-13); SSH DSA key names (RFC 4253 ssh-dss, RFC 6187 x509v3-ssh-dss / x509v3-sign-dss) added for #126",
+   "sha256": "95494a21039e6ce126d03ef1b0840c314e61e12e3ab6920f12f91203505f5326",
+   "tool": "hand, second-agent review (O-9) recorded in PR #94 (review 5874701640: all 20 categories agree); prober.SSH_PQ_PROBE_KEX added by PR #111 (CB-13); SSH DSA key names (RFC 4253 ssh-dss, RFC 6187 x509v3-ssh-dss / x509v3-sign-dss) added for #126; id-ecDH, ECDHE and the Windows signature names (sha256RSA, ...) added for staging QA stg3 Q4-02",
    "licence": "this repository"
   },
   {

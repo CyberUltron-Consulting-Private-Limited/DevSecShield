@@ -213,6 +213,14 @@ def drop_own_modules(components: list[dict[str, Any]], own: set[str]) -> list[di
             if str(c.get("purl") or "").split("?", 1)[0].split("@", 1)[0] not in own]
 
 
+def party_name(value: Any) -> str:
+    """The name of a CycloneDX party: ``supplier`` / ``manufacturer`` are objects (``{"name": ...}``), ``publisher``
+    a string. Never the ``str()`` of an object (staging QA round 4 q2 B2: "{'name': 'debian'}")."""
+    if isinstance(value, dict):
+        return str(value.get("name") or "").strip()
+    return value.strip() if isinstance(value, str) else ""
+
+
 def inventory_to_finding_rows(
     components: list[dict[str, Any]],
     *,
@@ -239,7 +247,7 @@ def inventory_to_finding_rows(
         lic_raw = _license_str(c)
         license_spdx, license_type = resolve_emit_license(name, lic_raw)
         h = _hash_str(c)
-        supplier = str(c.get("publisher") or c.get("supplier") or "").strip()
+        supplier = party_name(c.get("publisher")) or party_name(c.get("supplier"))
         row: dict[str, Any] = {
             "dependency": dep,
             "title": f"Inventory: {name}",
@@ -394,6 +402,20 @@ def subject_from_repo(
     if props:
         comp["properties"] = props
     return comp
+
+
+def stamp_cbom_subject(run: Any, repo_url: str | None, branch: str | None,
+                       directory: Path | str | None) -> None:
+    """A code CBOM's subject (``cbom_json.metadata.component``) as an SBOM's (``subject_from_repo``): the repository,
+    the commit scanned and its purl (staging QA round 3, m-Q2-20: it named the repository only). Without a repository
+    URL (a zip) the engine's name stays and the commit is added when the tree has one. In place."""
+    bom = run.get("cbom_json") if isinstance(run, dict) else None
+    if not isinstance(bom, dict):
+        return
+    meta = bom.setdefault("metadata", {})
+    current = meta.get("component") if isinstance(meta.get("component"), dict) else {}
+    subject = subject_from_repo(repo_url, branch, directory, fallback_name=current.get("name") or None)
+    meta["component"] = {**current, **subject} if repo_url else {**subject, **current}
 
 
 def _canonical_ref(c: dict[str, Any]) -> str:
@@ -579,7 +601,7 @@ def assemble_cyclonedx(
 def graph_completeness(
     root_ref: str, refs: list[str], dependencies: list[dict[str, Any]]
 ) -> tuple[str, list[dict[str, Any]]]:
-    """``(declared | partial | none, compositions)`` for a graph that holds only declared edges.
+    """``(declared | flat | partial | none, compositions)`` for a graph that holds only declared edges.
 
     ``declared``: every component is reachable from the subject. Otherwise the subject's dependency list is
     ``incomplete`` and the components without an entry of their own have ``unknown`` dependencies (CycloneDX 1.6
@@ -597,6 +619,14 @@ def graph_completeness(
     reached = sum(1 for r in refs if r in seen)
     if not refs:
         return "none", []
+    own = [d for d in dependencies if isinstance(d, dict) and str(d.get("ref") or "") not in ("", root_ref)]
+    if reached == len(refs) and len(refs) > 1 and not any(d.get("dependsOn") for d in own):
+        # flat (QA round 3, N20): every component hangs off the subject and none has relationships of its own;
+        # the transitive graph was never resolved (the backend's sbom_minimum_elements.flat_graph says the same)
+        known = {str(d.get("ref")) for d in own}  # an entry of its own, even empty: its relationships are known
+        unknown = [r for r in refs if r not in known]
+        if unknown:
+            return "flat", [{"aggregate": "unknown", "dependencies": unknown}]
     if reached == len(refs):
         return "declared", []
     state = "partial" if reached else "none"

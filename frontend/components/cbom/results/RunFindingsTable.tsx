@@ -47,11 +47,13 @@ import {
   serverSupportsFindingsView,
   tableTotal,
   viewCounts,
+  allAssetsLabel,
   type RunTableFilters,
 } from "./model";
 import { InfoTip } from "@/components/ui/info-tip";
 import { ColumnChooser, useColumnPrefs } from "./ColumnChooser";
 import { rowOpenProps, RUN_TABLE_COLUMNS, STICKY_ACTIONS, type RunColumnId } from "./findingTable";
+import { showsBothScales, TWO_SCALES_NOTE } from "./scales";
 
 const IMPACTS: CbomImpact[] = ["Critical", "High", "Medium", "Low"];
 const IMPACT_TONE = { Critical: "red", High: "red", Medium: "amber", Low: "blue" } as const;
@@ -191,7 +193,7 @@ export function RunFindingsTable({
                       data-testid={`run-results-view-${v}`}
                       onClick={() => onFilters({ view: v, page: 1 })}
                       className={`px-3 py-1 text-sm rounded cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${effectiveView === v ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900" : "text-zinc-600 dark:text-zinc-400"}`}>
-                {v === "findings" ? `Findings (${counts.findings ?? "—"})` : `All assets (${counts.all ?? "—"})`}
+                {v === "findings" ? `Findings (${counts.findings ?? "—"})` : `All assets (${allAssetsLabel(page)})`}
               </button>
             ))}
           </div>
@@ -358,6 +360,10 @@ export function RunFindingsTable({
               : hasActiveFilters(filters) ? "No assets match these filters." : effectiveView === "findings" ? "No findings in this run." : "No assets match these filters."}
           </p>
         ) : (
+          <>
+          {showsBothScales(show("impact"), show("qgrade")) && (
+            <p className="text-xs text-zinc-500 dark:text-zinc-400" data-testid="run-results-scales-note">{TWO_SCALES_NOTE}</p>
+          )}
           <ScrollArea className={`w-full rounded-md border border-zinc-200 dark:border-zinc-800 ${VIEWPORT_MAX_H_TABLE} ${TABLE_WRAPPER_VISIBLE}`} data-testid="run-results-scroll">
             <Table className="min-w-max">
               <TableHeader>
@@ -450,7 +456,18 @@ export function RunFindingsTable({
                           </span>
                         </TableCell>
                         )}
-                        {show("source") && <TableCell data-col="source" className="max-w-[160px]"><Truncate text={item.source_name} className="text-sm text-zinc-600 dark:text-zinc-400" /></TableCell>}
+                        {show("source") && (
+                          <TableCell data-col="source" className="max-w-[160px]">
+                            <Truncate text={item.source_name} className="text-sm text-zinc-600 dark:text-zinc-400" />
+                            {/* pre-staging QA 3 Q101: read by a source deleted since: listed, counted in no figure */}
+                            {item.source_deleted && (
+                              <span className="mt-0.5 inline-flex rounded-full border border-zinc-300 px-1.5 text-[11px] font-medium text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
+                                    data-testid={`run-asset-deleted-${item.id}`} title="This source was deleted since: the asset is listed for the record and counted in no figure of this run.">
+                                Deleted source
+                              </span>
+                            )}
+                          </TableCell>
+                        )}
                         {show("wave") && <TableCell data-col="wave"><WaveBadge item={wave ?? undefined} /></TableCell>}
                         {show("status") && (
                         <TableCell data-col="status">
@@ -507,6 +524,7 @@ export function RunFindingsTable({
             </Table>
             <ScrollBar orientation="horizontal" />
           </ScrollArea>
+          </>
         )}
 
         {pages > 1 && (

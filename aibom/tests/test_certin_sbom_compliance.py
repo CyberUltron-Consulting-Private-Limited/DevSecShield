@@ -81,7 +81,8 @@ def test_core_fail_mode_fields() -> None:
     assert by_id["T5-Component-License"]["verdict"] == "pass"
     assert by_id["T5-Component-Dependencies"]["verdict"] == "pass"
     assert by_id["T5-Vulnerabilities"]["verdict"] == "pass"
-    assert by_id["T5-Unique-Identifier"]["verdict"] == "pass"
+    # a bom-ref is no unique identifier (purl / CPE / SWID; staging QA round 3, N-Q2-6)
+    assert by_id["T5-Unique-Identifier"]["verdict"] == "fail"
     assert by_id["T5-Author-of-SBOM-Data"]["verdict"] == "pass"
     assert by_id["T5-Timestamp"]["verdict"] == "pass"
     assert by_id["T5-Component-Supplier"]["verdict"] == "fail"
@@ -92,7 +93,9 @@ def test_core_fail_mode_fields() -> None:
         [_row(purl="pkg:pypi/requests@2.31.0")]
     )
     by_purl = {r["id"]: r for r in with_purl["cert_in_sbom"]["requirements"]}
-    assert by_purl["T5-Component-Supplier"]["verdict"] == "pass"
+    # a purl identifies the component; it does not name its supplier (stg3 m-Q2-15)
+    assert by_purl["T5-Component-Supplier"]["verdict"] == "fail"
+    assert by_purl["T5-Unique-Identifier"]["verdict"] == "pass"
 
 
 def test_nbe_fields_when_absent() -> None:

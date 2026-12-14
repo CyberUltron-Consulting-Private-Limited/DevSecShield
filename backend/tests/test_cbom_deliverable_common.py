@@ -58,6 +58,7 @@ from backend.utilities.pdf.cbom_deliverable_common import (  # noqa: E402
 from backend.utilities.pdf.report_branding import (  # noqa: E402
     PILL_MEDIUM_BG,
     REPORT_META,
+    compute_posture_risk_score,
     compute_risk_score,
     get_report_styles,
 )
@@ -338,6 +339,7 @@ def test_harness_sees_unescaped_markup_as_markup():
 # ---------------------------------------------------------------------------------------------
 # pdf_text / pdf_plain
 # ---------------------------------------------------------------------------------------------
+_SHAPING = __import__("importlib.util").util.find_spec("uharfbuzz") is not None
 _KEEP = "caf\u00e9 \u00b7 \u2014 \u2022 \u2026 \u20ac \u00b5 \u00bd"
 
 
@@ -362,8 +364,9 @@ _KEEP = "caf\u00e9 \u00b7 \u2014 \u2022 \u2026 \u20ac \u00b5 \u00bd"
         ("dash\u2015bar", "dash-bar"),
         # WinAnsi-encodable characters survive untouched (NFKC must not turn mu into Greek mu)
         (_KEEP, _KEEP),
-        # everything else is one '?' per code point (emoji, RTL, CJK)
-        ("\u65e5\u672c\u8a9e", "???"),
+        # what the report fonts draw is kept (CJK, Indian scripts: review 6136318080 M2; '?' without HarfBuzz) ...
+        ("\u65e5\u672c\u8a9e", "\u65e5\u672c\u8a9e" if _SHAPING else "???"),
+        # ... everything else is one '?' per code point (emoji, RTL)
         ("\U0001f600", "?"),
         ("\u05e9\u05dc\u05d5\u05dd", "????"),
         ("\ud800", "?"),  # lone surrogate must never reach the PDF writer
@@ -479,7 +482,11 @@ def test_emoji_rtl_and_cjk_render_as_question_marks_without_crashing():
     def body(styles, width):
         return [Paragraph(BODY_MARK, styles["body"]), dense_table(["Name"], [[cell]], [300])]
 
-    assert "? ???? ????? ??" in after_body(build(body=body))
+    text = after_body(build(body=body))
+    # emoji, Hebrew and Arabic have no report font: '?'. CJK is drawn in Noto Sans SC when HarfBuzz is installed
+    # (review 6136318080 M2; this naive extractor cannot read its glyph codes, test_pdf_body_scripts checks the text)
+    assert "? ???? ????? " + ("" if _SHAPING else "??") in text
+    assert ("? ???? ????? ??" in text) is not _SHAPING
 
 
 def test_pdf_plain_sanitises_without_escaping():
@@ -1181,6 +1188,8 @@ ALLOWED_SOURCE_URLS = {
     "https://csrc.nist.gov/pubs/fips/204/final",
     "https://csrc.nist.gov/pubs/fips/205/final",
     "https://media.defense.gov/2025/May/30/2003728741/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS.PDF",
+    # review 6151264901 m2: the CNSA 2.0 FAQ's acquisition and mandate dates
+    "https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0_FAQ_.PDF",
     "https://cert-in.org.in/PDF/TechnicalGuidelines-on-SBOM,QBOM&CBOM,AIBOM_and_HBOM_ver2.0.pdf",
     "https://www.nccoe.nist.gov/crypto-agility-considerations-migrating-post-quantum-cryptographic-algorithms",
     "https://csrc.nist.gov/pubs/sp/800/131/a/r2/final",
@@ -1380,7 +1389,7 @@ def test_unknown_finding_codes_degrade_gracefully():
     assert text.finding_action(None) == text.GENERIC_FINDING_ACTION
 
 
-def test_grade_constants_are_pinned_to_compute_risk_score():
+def test_grade_constants_are_pinned_to_the_shared_posture():
     assert text.GRADE_NOT_ASSESSED == "NOT ASSESSED"
     levels = ("Critical", "High", "Medium", "Low")
     samples = [
@@ -1401,8 +1410,15 @@ def test_grade_constants_are_pinned_to_compute_risk_score():
             text.GRADE_WEIGHTS[level] * n for level, n in zip(levels, counts, strict=True)
         )
         score = min(text.GRADE_SCORE_CAP, weighted * text.GRADE_SCORE_MULTIPLIER)
+        # the worst severity present bounds it (the shared posture, #505 round 3): at most its cap, at least its floor
+        worst = next((level for level, n in zip(levels, counts, strict=True) if n), None)
+        if worst is None:
+            score = 0
+        else:
+            score = max(min(score, text.GRADE_CAPS[worst]), text.GRADE_FLOORS.get(worst, 0))
         grade, band = next((g, b) for floor, g, b in text.GRADE_BANDS if score >= floor)
-        assert compute_risk_score(*counts) == (score, grade, band), counts
+        assert compute_posture_risk_score(*counts) == (score, grade, band), counts
+        assert compute_risk_score(*counts) == (score, grade, band), counts  # one score: the same function
     disclaimer = text.GRADE_DISCLAIMER.lower()
     assert "platform posture grade" in disclaimer
     assert "not a regulatory rating" in disclaimer

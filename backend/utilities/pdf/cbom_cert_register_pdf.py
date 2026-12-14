@@ -35,18 +35,24 @@ the register's text cells are ``_TextBlock`` flowables: the text is sanitised
 (``pdf_plain``: controls stripped, folded to WinAnsi, clamped), wrapped to the column here
 (``_wrap``, which also breaks over-wide host names, paths and identifiers at punctuation
 instead of mid-word) and drawn straight onto the canvas.  There is no markup to interpret, so
-hostile certificate fields (``<img src=...>``, ``<font ...>``) are printed literally.  The
-status chips and the table chrome are the shared ``cbom_deliverable_common`` helpers.
+hostile certificate fields (``<img src=...>``, ``<font ...>``) are printed literally.  Text in a
+script Helvetica cannot draw (a Hindi, Tamil or Chinese certificate name) is the exception: it is
+set as an escaped Paragraph in its Noto face, shaped (``_script_lines``), where it printed as
+"??????" before (review 6153300419 n2).  The status chips and the table chrome are the shared
+``cbom_deliverable_common`` helpers.
 
 Hard rules (plan 5.1 / 6.5): reportlab + standard library + ``backend.utilities.pdf`` +
 ``backend.utilities.dashboard.cbom_team_rollup`` only; no network, no language model, no wall
-clock (everything is a function of the view); Helvetica/Courier; Python 3.10 syntax.
+clock (everything is a function of the view); Helvetica/Courier, and the report's Noto faces for
+other scripts; Python 3.10 syntax.
 """
 
 from __future__ import annotations
 
+import threading
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from functools import lru_cache
@@ -54,7 +60,7 @@ from typing import Any, NamedTuple
 
 from reportlab.lib.colors import Color
 from reportlab.lib.styles import ParagraphStyle
-from reportlab.pdfbase.pdfmetrics import stringWidth
+from reportlab.pdfbase.pdfmetrics import getFont, stringWidth
 from reportlab.platypus import Flowable, KeepTogether, Paragraph, Spacer, Table
 
 from backend.utilities.dashboard.cbom_team_rollup import (
@@ -71,11 +77,20 @@ from backend.utilities.dashboard.cbom_team_rollup import (
     ExpiryBand,
     TeamCbomView,
     classify_expiry,
+    newer_attempt_note,
 )
-from backend.utilities.cbom_sources.cert_estate import EstateCert, EstateResult, count_phrase, unique_certificates
+from backend.utilities.cbom_sources.cert_estate import (
+    WEAK_CERT_CODES,
+    EstateCert,
+    EstateResult,
+    count_phrase,
+    unique_certificates,
+    weak_crypto,
+)
 from backend.utilities.pdf import cbom_deliverable_text as authored
 from backend.utilities.pdf.cbom_deliverable_common import (
     Styles,
+    _is_winansi,
     build_document,
     dense_table,
     fmt_date_utc,
@@ -89,6 +104,7 @@ from backend.utilities.pdf.cbom_deliverable_common import (
 )
 from backend.utilities.pdf.cbom_pdf_outline import Bookmark
 from backend.utilities.pdf.report_branding import COLOR_BODY, COLOR_SLATE, REPORT_META
+from backend.utilities.pdf.report_fonts import _syllables
 
 REPORT_KEY = "cbom_cert_register"
 NUMBER = 8  # SOW D8 (REPORT_META sow_id; the Document ID reads it)
@@ -499,6 +515,8 @@ class _Line(NamedTuple):
     color: Color
     x: float  # left offset inside the cell (hanging indent of a bulleted entry)
     bullet: bool  # draw a bullet at x=0 before this line
+    para: Paragraph | None = None  # text Helvetica cannot draw: the wrapped Paragraph that shows ``text``
+    height: float = _LEADING
 
 
 class _TextBlock(Flowable):
@@ -513,7 +531,7 @@ class _TextBlock(Flowable):
     def __init__(self, lines: Sequence[_Line]) -> None:
         super().__init__()
         self.lines = tuple(lines)
-        self._block_height = len(self.lines) * _LEADING
+        self._block_height = sum(line.height for line in self.lines)
 
     def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
         return availWidth, self._block_height
@@ -522,20 +540,149 @@ class _TextBlock(Flowable):
         canv = self.canv
         font: str | None = None
         color: Color | None = None
-        for index, line in enumerate(self.lines):
+        top = self._block_height
+        for line in self.lines:
             if line.font != font:
                 font = line.font
                 canv.setFont(font, _FONT_SIZE)
             if line.color is not color:
                 color = line.color
                 canv.setFillColor(color)
-            baseline = self._block_height - _FONT_SIZE - index * _LEADING
+            baseline = top - _FONT_SIZE  # a Paragraph's first baseline too
             if line.bullet:
                 canv.drawString(0, baseline, _BULLET)
-            canv.drawString(line.x, baseline, line.text)
+            if line.para is None:
+                canv.drawString(line.x, baseline, line.text)
+            else:  # drawOn saves and restores the canvas state: font and colour stay as set here
+                line.para.drawOn(canv, line.x, top - line.height)
+            top -= line.height
 
     def getPlainText(self) -> str:
         return "\n".join(line.text for line in self.lines)
+
+
+_CELL_STYLES: dict[tuple[str, str], ParagraphStyle] = {}
+
+
+def _cell_style(font: str, color: Color) -> ParagraphStyle:
+    """The dense cell style (``dense_cell``: 7 pt on 8.6 pt) in ``font`` and ``color``, for a Paragraph line."""
+    key = (font, color.hexval())
+    style = _CELL_STYLES.get(key)
+    if style is None:
+        style = _CELL_STYLES[key] = ParagraphStyle(
+            f"CertRegisterCell-{font}-{key[1]}", fontName=font, fontSize=_FONT_SIZE, leading=_LEADING,
+            textColor=color, splitLongWords=1,
+        )
+    return style
+
+
+_script_cells = threading.local()  # the cells of the table being built in this thread (``_sharing_cells``)
+
+
+@contextmanager
+def _sharing_cells() -> Iterator[None]:
+    """While a register table's cells are made, ``_script_lines`` sets each repeated script cell once: a register
+    of 1,000 certificates from a few CAs repeats each CA's name in two columns (review 6154912951 m3). The kept
+    Paragraphs are only drawn, never changed, and are dropped when the table is made."""
+    _script_cells.cells = {}
+    try:
+        yield
+    finally:
+        _script_cells.cells = None
+
+
+def _script_lines(plain: str, usable: float, font: str, color: Color, max_lines: int) -> tuple[Paragraph, str]:
+    """``_wrap_script_lines``, once per text, column width, font, colour and line cap within ``_sharing_cells``."""
+    cache = getattr(_script_cells, "cells", None)
+    if cache is None:
+        return _wrap_script_lines(plain, usable, font, color, max_lines)
+    key = (plain, usable, font, color.hexval(), max_lines)
+    hit = cache.get(key)
+    if hit is None:
+        hit = cache[key] = _wrap_script_lines(plain, usable, font, color, max_lines)
+    return hit
+
+
+def _wrap_script_lines(plain: str, usable: float, font: str, color: Color, max_lines: int) -> tuple[Paragraph, str]:
+    """``plain`` (with letters Helvetica cannot draw: Hindi, Tamil, Chinese...) as a Paragraph wrapped to ``usable``
+    points: ``report_fonts.localize_paragraph`` sets each script run in its Noto face, shaped, and a word wider than
+    the column is cut between syllables. Escaped (``pdf_text``), so markup in a certificate field still prints literally. Longer than
+    ``max_lines`` lines, it is cut at a syllable and ends in an ellipsis, as ``_clip`` does. Returns the Paragraph and
+    the text it shows."""
+    style = _cell_style(font, color)
+
+    def wrapped(text: str) -> tuple[Paragraph, int]:
+        para = Paragraph(pdf_text(text, limit=len(text)), style)  # already sanitised: only escaped here
+        para.wrap(usable, 1e6)
+        return para, len(para.blPara.lines)
+
+    para, count = wrapped(plain)
+    if count <= max_lines:
+        return para, plain
+    cuts = [c for c in _syllables(plain) if c > 0]
+    # The longest prefix (cut at a syllable, with an ellipsis) that fits in ``max_lines`` lines. A Paragraph wrap of
+    # shaped text is costly (review 6154912951 m3: a bisection over every cut wrapped each cut cell ~8 times), so the
+    # search starts where the first wrap's ``max_lines`` lines end, steps out from there by 1, 2, 4... cuts until it
+    # brackets the answer, and bisects that bracket: usually 2 or 3 wraps. Line count grows with the prefix, so this
+    # finds the same cut as a bisection over all cuts.
+    fits: dict[int, tuple[Paragraph, str] | None] = {}
+
+    def trial(index: int) -> bool:
+        if index not in fits:
+            shown = plain[: cuts[index]].rstrip() + "\u2026"
+            candidate, lines = wrapped(shown)
+            fits[index] = (candidate, shown) if lines <= max_lines else None
+        return fits[index] is not None
+
+    start = _first_lines_cut(para.blPara.lines, max_lines, cuts)
+    if trial(start):  # step up: ``low`` fits, ``high`` is the first index found that does not
+        low, step, high = start, 1, len(cuts)
+        while low + step < len(cuts):
+            if not trial(low + step):
+                high = low + step
+                break
+            low, step = low + step, step * 2
+    else:  # step down: ``high`` does not fit, ``low`` is the first index found that does (-1: none does)
+        high, step, low = start, 1, -1
+        while high - step >= 0:
+            if trial(high - step):
+                low = high - step
+                break
+            high, step = high - step, step * 2
+    while high - low > 1:
+        mid = (low + high) // 2
+        if trial(mid):
+            low = mid
+        else:
+            high = mid
+    if low < 0:
+        return wrapped("\u2026")[0], "\u2026"
+    best = fits[low]
+    assert best is not None
+    return best
+
+
+def _first_lines_cut(lines: Sequence[Any], max_lines: int, cuts: Sequence[int]) -> int:
+    """The index in ``cuts`` where the text of the first ``max_lines`` of ``lines`` (a wrapped Paragraph's lines) ends:
+    where ``_script_lines`` starts its search for the cut. A shaped run's glyph
+    codes are counted as the text each stands for (``report_fonts`` fonts' ``text_of``: a conjunct is one glyph)."""
+    shown = max_lines - 1  # the spaces the line breaks took (none where a long word was cut: a step back then)
+    for line in lines[:max_lines]:
+        for word in getattr(line, "words", ()):
+            text = getattr(word, "text", "") or ""
+            text_of = getattr(_font_of(getattr(word, "fontName", "")), "text_of", None)
+            shown += len(text) if text_of is None else sum(len(text_of(ord(ch))) for ch in text)
+    index = 0
+    while index + 1 < len(cuts) and cuts[index + 1] <= shown:
+        index += 1
+    return index
+
+
+def _font_of(name: str) -> Any:
+    try:
+        return getFont(name)
+    except (KeyError, AttributeError):
+        return None
 
 
 def _lines(
@@ -548,9 +695,18 @@ def _lines(
     max_lines: int = 8,
     bullet: bool = False,
 ) -> list[_Line]:
-    """Sanitise, clamp and wrap ``text`` into drawable lines (a bulleted entry hangs its text)."""
+    """Sanitise, clamp and wrap ``text`` into drawable lines (a bulleted entry hangs its text).
+
+    Windows-1252 text is wrapped here and drawn on the canvas in Helvetica, as always. Text with letters of the
+    scripts the report's Noto faces draw (Hindi, Tamil, Bengali..., Chinese, Japanese) becomes one Paragraph line
+    (``_script_lines``): it printed as "??????" before (review 6153300419 n2)."""
     plain = pdf_plain(text, limit=limit)
     indent = _BULLET_INDENT if bullet else 0.0
+    # ``pdf_plain`` returns Windows-1252 and the script characters it keeps: any other character is one Helvetica
+    # cannot draw (the same test as comparing with ``pdf_plain(..., keep_scripts=False)``, without sanitising twice)
+    if not plain.isascii() and not all(_is_winansi(ch) for ch in plain):
+        para, shown = _script_lines(plain, max(usable - indent, 1.0), font, color, max_lines)
+        return [_Line(shown, font, color, indent, bullet, para, para.height)]
     wrapped = _wrap(plain, usable - indent, font, max_lines=max_lines)
     return [_Line(part, font, color, indent, bullet and i == 0) for i, part in enumerate(wrapped)]
 
@@ -606,11 +762,15 @@ def _certificate_cell(cert: CertAgg, usable: float) -> _TextBlock:
 
 def _expiry_cell(row: RegisterRow, usable: float) -> list[Flowable]:
     band = row.band.band
-    chip = status_chip(
+    lifecycle = row.estate.lifecycle if row.estate is not None else ""
+    # a certificate its provider took out of service (a DELETED AWS Private CA) is never shown as valid (Q3-08)
+    chip = status_chip(lifecycle.upper(), "high") if lifecycle else status_chip(
         authored.EXPIRY_BAND_CHIP_TEXT.get(band, band),
         authored.EXPIRY_BAND_TONE.get(band, "unknown"),
     )
     groups = [_lines(row.expiry_note, usable)]
+    if lifecycle:
+        groups.append(_lines(f"Provider status: {lifecycle}", usable, color=COLOR_SLATE))
     if row.flag_differs:
         groups.append(_lines(authored.CERT_SCAN_FLAG_DIFFERS, usable, color=COLOR_SLATE))
     return [chip, Spacer(1, 2), _block(*groups)]
@@ -717,9 +877,11 @@ def register_table(rows: Sequence[RegisterRow], width: float, *, as_of: date) ->
     usable = [w - 2 * _PAD for w in widths]
     headers = [name for name, _w in _COLUMNS]
     headers[_COL_EXPIRY] = f"Expiry as of {fmt_date_utc(as_of)}"
+    with _sharing_cells():
+        cells = [_row_cells(row, usable) for row in rows]
     return dense_table(
         headers,
-        [_row_cells(row, usable) for row in rows],
+        cells,
         widths,
         manual_cols=MANUAL_COLUMNS,
     )
@@ -755,10 +917,19 @@ def _appendix_table(certs: Sequence[CertAgg], width: float) -> Table:
 # ---------------------------------------------------------------------------------------------
 # Sections
 # ---------------------------------------------------------------------------------------------
+def _weak(row: RegisterRow) -> bool:
+    if row.estate is not None:
+        return weak_crypto(row.estate)
+    codes = set(row.cert.finding_codes)
+    return bool(codes & WEAK_CERT_CODES) or any(c.startswith("WEAK_") for c in codes)
+
+
 def _kpi_cards(rows: Sequence[RegisterRow]) -> list[tuple[str, ...]]:
     bands = Counter(row.band.band for row in rows)
     chips = authored.EXPIRY_BAND_CHIP_TEXT
-    weak = sum(1 for r in rows if any(c.startswith("WEAK_") for c in r.cert.finding_codes))
+    # the classifier's weak-key / weak-signature verdict (cert_estate.weak_crypto: SP 800-131A disallowed, or a weak
+    # code such as RSA_LT_2048, SIG_SHA1, CERT_SELF_SHA1), never a code prefix (staging QA Q3-02: always 0)
+    weak = sum(1 for r in rows if _weak(r))
     leaf = sum(1 for r in rows if r.chain_kind == "self_signed_leaf")
     orphan = sum(1 for r in rows if r.chain_kind == "issuer_not_in_estate")
     # hints stay on one line (about 20 characters) so the cards of the strip are equally tall
@@ -809,19 +980,30 @@ def _bullets(items: Sequence[str], styles: Styles) -> list[Flowable]:
     return [Paragraph(pdf_text(item, limit=700), style, bulletText=_BULLET) for item in items]
 
 
-def _scope_note(estate: EstateResult) -> str:
+def _scope_note(estate: EstateResult, view: TeamCbomView | None = None) -> str:
     """What the unique set leaves out, and where the full detail is (the CSV has every column untruncated)."""
     parts = ["The CSV export of this register has one row per certificate in the same order with the full "
              "thumbprint, serial, subject alternative names and every location.",
-             "The certificate hygiene list (orphaned / unmanaged) counts the Sources estate store, which also keeps "
-             "certificates not seen in a source's latest collection and leaves out code-scan certificates, so its "
-             "count can differ from this one; both use the same thumbprint identity."]
+             # staging QA Q3-04: the hygiene list is this list (cert_hygiene.build reads the same team view)
+             "The certificate hygiene list (orphaned / unmanaged) lists the same certificates: the code scans' and "
+             "each source's latest collection, with the same thumbprint identity; a certificate no source collects "
+             "any more is reported by drift."]
     if estate.deleted_only:
         parts.append(f"{count_phrase(estate.deleted_only)} seen only by deleted sources "
                      f"{'is' if estate.deleted_only == 1 else 'are'} not listed.")
+    if estate.provider_deleted:
+        parts.append(f"{count_phrase(estate.provider_deleted)} the cloud provider reports deleted "
+                     f"{'is' if estate.provider_deleted == 1 else 'are'} not listed: "
+                     f"{'; '.join(estate.provider_deleted_ids[:10])}"
+                     f"{f' and {estate.provider_deleted - 10} more' if estate.provider_deleted > 10 else ''}.")
     if estate.bundles_skipped:
         parts.append(f"{estate.bundles_skipped} trust-store bundle file row{'s' if estate.bundles_skipped != 1 else ''} "
                      "(a file of CA roots, not one certificate) not counted.")
+    # review 6039899144 M4: a newer attempt that read nothing never empties a source; its last real read is listed
+    for collection in (view.collections if view is not None else ()):
+        note = newer_attempt_note(collection)
+        if note:
+            parts.append(f"{collection.label}: {note}; the certificates of that last read are listed.")
     return " ".join(parts)
 
 
@@ -875,7 +1057,7 @@ def _body(view: TeamCbomView, max_rows: int) -> Callable[[Styles, float], list[F
             as_of=as_of_text,
             differs=authored.CERT_SCAN_FLAG_DIFFERS,
         )
-        story.append(Paragraph(pdf_text(f"{lead} {intro} {_scope_note(estate)}", limit=1400), styles["muted"]))
+        story.append(Paragraph(pdf_text(f"{lead} {intro} {_scope_note(estate, view)}", limit=2400), styles["muted"]))
         story.append(register_table(shown, width, as_of=view.as_of))
         if len(rows) > len(shown):
             story.append(Spacer(1, 4))

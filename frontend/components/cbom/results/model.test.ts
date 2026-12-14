@@ -45,6 +45,7 @@ import {
   serverSupportsFindingsView,
   statusRequestBodies,
   viewCounts,
+  allAssetsLabel,
   waveChips,
 } from "./model";
 
@@ -174,6 +175,12 @@ assert.equal(serverSupportsFindingsView({ findings_total: 0 }), true);
 assert.equal(serverSupportsFindingsView({}), false, "an older server sends no findings_total");
 assert.deepEqual(viewCounts({ findings_total: 12, all_total: 40 }), { findings: 12, all: 40 }, "toggle counts are the API's");
 assert.deepEqual(viewCounts({ all_total: 40 } as never), { findings: null, all: 40 });
+// staging QA round 3 R3-02 (run #58: header 50, "All assets (51)"): the header's count first, the rest named
+assert.equal(allAssetsLabel({ all_total: 51, asset_total: 50, coverage_total: 1, deleted_total: 0 }), "50 · +1 coverage gap");
+assert.equal(allAssetsLabel({ all_total: 362, asset_total: 0, coverage_total: 22, deleted_total: 340 }),
+  "0 · +22 coverage gaps · +340 from deleted sources");
+assert.equal(allAssetsLabel({ all_total: 40 } as never), "40", "an older server: its one total");
+assert.equal(allAssetsLabel(null), "—");
 assert.equal(pageCount({ total: 101, page_size: 50 }), 3);
 assert.equal(pageCount({ total: 0, page_size: 50 }), 1);
 

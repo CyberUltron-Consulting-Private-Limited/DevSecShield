@@ -91,3 +91,114 @@ def test_the_app_installs_this_filter():
     assert main.CredentialRedactionFilter is CredentialRedactionFilter
     assert any(isinstance(f, CredentialRedactionFilter) for f in logging.getLogger().filters)
     assert redact("password=abc") == "password=[REDACTED]"
+
+
+def test_redact_totp_secret_handles_spaced_base32_quoted_and_unquoted():
+    cases = [
+        ('totp_secret="JBSW Y3DP EHPK 3PXP" next=ok', "next=ok"),
+        ("totp_secret='JBSW Y3DP EHPK 3PXP', ok=1", ", ok=1"),
+        ("totp_secret=JBSW Y3DP EHPK 3PXP, user=alice", ", user=alice"),
+        ("totp_secret=JBSW Y3DP EHPK 3PXP}", "}"),
+        ("totp_secret=JBSW Y3DP EHPK 3PXP\nnext_line=1", "\nnext_line=1"),
+        ('{"totp_secret": "JBSW Y3DP EHPK 3PXP", "user": "alice"}', '"user": "alice"'),
+        # First chunk >= 8 chars must not be half-redacted by generic `secret` pattern
+        ('totp_secret="JBSWY3DP EHPK3PXP" keep=1', "keep=1"),
+    ]
+    for raw, must_keep in cases:
+        out = redact(raw)
+        for frag in ("JBSW", "Y3DP", "EHPK", "3PXP"):
+            assert frag not in out, f"leaked {frag!r} in {out!r} (from {raw!r})"
+        assert must_keep in out, f"lost {must_keep!r} in {out!r}"
+
+
+def test_redact_storage_json_handles_escaped_and_nested_braces():
+    import json
+
+    escaped_raw = r'local_storage_json={"auth":"{\"jwt\":\"topsecretjwt\"}"} after=ok'
+    out1 = redact(escaped_raw)
+    assert "topsecretjwt" not in out1 and "jwt" not in out1
+    assert out1 == "local_storage_json=[REDACTED] after=ok"
+
+    nested_raw = 'session_storage_json={"outer":{"inner":{"token":"deepsecret"}}} after=ok'
+    out2 = redact(nested_raw)
+    assert "deepsecret" not in out2 and "inner" not in out2
+    assert out2 == "session_storage_json=[REDACTED] after=ok"
+
+    single_quoted = """'local_storage_json': '{"auth":"{\\"jwt\\":\\"topsecretjwt\\"}"}', 'other': 'ok'"""
+    out3 = redact(single_quoted)
+    assert "topsecretjwt" not in out3
+    assert "'other': 'ok'" in out3
+
+    json_dumped = json.dumps(
+        {
+            "local_storage_json": '{"auth":"{\\"jwt\\":\\"topsecretjwt\\"}"}',
+            "session_storage_json": '{"nested":{"k":"sesssecret"}}',
+            "other": "ok",
+        }
+    )
+    out4 = redact(json_dumped)
+    assert "topsecretjwt" not in out4 and "sesssecret" not in out4
+    assert '"other": "ok"' in out4
+
+    brace_in_str = 'local_storage_json={"a":"x}y}z","tok":"secret999"} after=ok'
+    out5 = redact(brace_in_str)
+    assert "secret999" not in out5
+    assert out5 == "local_storage_json=[REDACTED] after=ok"
+
+    truncated = 'local_storage_json={"auth":"truncated_secret'
+    out6 = redact(truncated)
+    assert "truncated_secret" not in out6
+
+
+def test_console_print_exceptions_redacted_in_scan_and_celery_helpers(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from backend.utilities.celery import celery_connection
+    from backend.utilities.scan import estimate_scan, start_scan
+
+    secret_msg = 'boom totp_secret="JBSW Y3DP EHPK 3PXP" local_storage_json={"auth":"{\\"jwt\\":\\"secret999\\"}"}'
+    printed: list[str] = []
+
+    class _CapConsole:
+        def print(self, *args, **_kwargs):
+            printed.append(" ".join(str(a) for a in args))
+
+    # 1. estimate_scan.poll_for_estimated_credits
+    monkeypatch.setattr(estimate_scan, "console", _CapConsole())
+
+    class _ExplodingApp:
+        def AsyncResult(self, _tid):
+            raise RuntimeError(secret_msg)
+
+    with pytest.raises(HTTPException):
+        asyncio.run(estimate_scan.poll_for_estimated_credits("tid-1", _ExplodingApp(), scan_type="dast"))
+
+    # 2. estimate_scan.estimate_credits
+    async def _boom_format(**_kw):
+        raise RuntimeError(secret_msg)
+
+    monkeypatch.setattr(estimate_scan, "get_celery_app", lambda: SimpleNamespace())
+    monkeypatch.setattr(estimate_scan, "format_input_for_scan", _boom_format)
+    with pytest.raises(HTTPException):
+        asyncio.run(estimate_scan.estimate_credits("dast", None, None))
+
+    # 3. start_scan.start_scan_and_update_db
+    monkeypatch.setattr(start_scan, "console", _CapConsole())
+    monkeypatch.setattr(start_scan, "get_celery_app", lambda: SimpleNamespace())
+    monkeypatch.setattr(start_scan, "format_input_for_scan", _boom_format)
+    with pytest.raises(HTTPException):
+        asyncio.run(start_scan.start_scan_and_update_db("dast", None, 1, 1, None))
+
+    # 4. celery_connection.get_status_and_update_db outer exception handler
+    monkeypatch.setattr(celery_connection, "console", _CapConsole())
+    monkeypatch.setattr(celery_connection, "get_celery_app", lambda: _ExplodingApp())
+    with pytest.raises(HTTPException):
+        celery_connection.get_status_and_update_db(1, "tid-1", SimpleNamespace(), None)
+
+    assert len(printed) >= 4
+    joined = "\n".join(printed)
+    for leak in ("JBSW", "Y3DP", "EHPK", "3PXP", "secret999"):
+        assert leak not in joined, f"leaked {leak!r} in console output: {joined!r}"

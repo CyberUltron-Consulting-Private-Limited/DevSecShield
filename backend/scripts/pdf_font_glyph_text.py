@@ -24,14 +24,19 @@ from fontTools.ttLib import TTFont
 
 FONTS = Path(__file__).resolve().parents[1] / "utilities" / "pdf" / "fonts"
 FAMILIES = {"NotoSans": ("NotoSans-Regular.ttf", "NotoSans-Bold.ttf"),
-            "NotoSansDevanagari": ("NotoSansDevanagari-Regular.ttf", "NotoSansDevanagari-Bold.ttf")}
+            "NotoSansDevanagari": ("NotoSansDevanagari-Regular.ttf", "NotoSansDevanagari-Bold.ttf"),
+            # body text of every report (report_fonts.BODY_SCRIPTS): the other Indian scripts and CJK
+            **{f"NotoSans{s}": (f"NotoSans{s}-Regular.ttf", f"NotoSans{s}-Bold.ttf")
+               for s in ("Bengali", "Gujarati", "Gurmukhi", "Kannada", "Malayalam", "Oriya", "Tamil", "Telugu")},
+            "NotoSansSC": ("NotoSansSC-Regular.ttf",)}
 # Empty marks: no text of their own. HarfBuzz uses NullMark where a reph, anusvara or candrabindu was folded into
 # another glyph (र्षि is drawn iMatra_reph, ष, NullMark), so what it stands for depends on the word: a per-glyph table
 # cannot say it. report_fonts._copy_as_typed gives such a cluster its typed text at build time, whatever this table
 # says, so no glyph ever extracts as a private-use code point; this table is each glyph's text where the glyph alone
 # decides it.
 SKIP = ("NULL", "NullMark")
-LEGACY = {"dev2": "deva"}  # a script tag HarfBuzz prefers -> the old tag it then ignores
+LEGACY = {"dev2": "deva", "bng2": "beng", "gjr2": "gujr", "gur2": "guru", "knd2": "knda", "mlm2": "mlym",
+          "ory2": "orya", "tml2": "taml", "tel2": "telu"}  # a script tag HarfBuzz prefers -> the old tag it then ignores
 
 
 def applied_lookups(gsub) -> list[int]:
@@ -123,7 +128,10 @@ def main() -> int:
     for family, files in FAMILIES.items():
         tables = [glyph_text(FONTS / name) for name in files]
         if any(t != tables[0] for t in tables[1:]):
-            print(f"{family}: the weights differ; extend the table to one entry per file", file=sys.stderr)
+            diff = {g for t in tables[1:] for g in set(t) ^ set(tables[0])}
+            diff |= {g for t in tables[1:] for g in set(t) & set(tables[0]) if t[g] != tables[0][g]}
+            print(f"{family}: the weights differ in {sorted(diff)[:20]}; extend the table to one entry per file",
+                  file=sys.stderr)
             return 1
         out[family] = tables[0]
         print(f"{family}: {len(tables[0])} glyphs", file=sys.stderr)

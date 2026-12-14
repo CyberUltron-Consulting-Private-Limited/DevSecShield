@@ -53,9 +53,52 @@ def _cdx_validator() -> jsonschema.Draft7Validator:
     return jsonschema.Draft7Validator(bom, registry=registry)
 
 
+def _at(prefix: str, error: str) -> str:
+    """An item's error located in the whole document (``components/7/type: …``)."""
+    if error.startswith("(root)"):
+        return prefix + error[len("(root)") :]
+    return f"{prefix}/{error}"
+
+
+#: top-level CycloneDX arrays the schema marks ``uniqueItems``: jsonschema checks that
+#: pairwise (quadratic: 54 s for a 4,000-component import; review 6184914027 of #549,
+#: M3). From this length on, each item is checked against its definition and
+#: uniqueness by canonical JSON: the same rules, linear.
+_CDX_ARRAYS = {
+    "components": "component",
+    "services": "service",
+    "dependencies": "dependency",
+}
+CDX_ITEMWISE_FROM = 300
+
+
+@cache
+def _cdx_item_validator(definition: str) -> jsonschema.Draft7Validator:
+    bom = _load("bom-1.6.schema.json")
+    base = _cdx_validator()
+    return base.evolve(schema={"$ref": f"{bom['$id']}#/definitions/{definition}"})
+
+
 def validate_cyclonedx(bom: dict) -> list[str]:
     """Return human-readable CycloneDX 1.6 schema errors ([] == valid)."""
-    return _errors(_cdx_validator(), bom)
+    big = [
+        k for k in _CDX_ARRAYS
+        if isinstance(bom, dict) and isinstance(bom.get(k), list)
+        and len(bom[k]) >= CDX_ITEMWISE_FROM
+    ]
+    if not big:
+        return _errors(_cdx_validator(), bom)
+    errs = _errors(_cdx_validator(), {**bom, **{k: [] for k in big}})
+    for key in big:
+        validator = _cdx_item_validator(_CDX_ARRAYS[key])
+        seen: set[str] = set()
+        for i, item in enumerate(bom[key]):
+            errs.extend(_at(f"{key}/{i}", e) for e in _errors(validator, item))
+            canonical = json.dumps(item, sort_keys=True, separators=(",", ":"))
+            if canonical in seen:
+                errs.append(f"{key}: has non-unique elements (item {i})")
+            seen.add(canonical)
+    return errs
 
 
 # --------------------------------------------------------------------------- #
@@ -69,9 +112,55 @@ def _spdx_validator() -> jsonschema.Draft202012Validator:
     return jsonschema.Draft202012Validator(schema)
 
 
+#: above this many ``@graph`` elements each element is checked against the schema
+#: definition its ``type`` names instead of the ``AnyClass`` union (whose ~100 ``if``
+#: branches made an 8,000-library import spend 70 s here; review 6184914027 of #549,
+#: M3). Same rules, element by element; smaller documents keep the one-pass check.
+SPDX_ELEMENTWISE_FROM = 300
+
+
+@cache
+def _spdx_element_validator(type_name: str) -> jsonschema.Draft202012Validator | None:
+    schema = _load("spdx-3.0.1.schema.json")
+    if type_name not in schema["$defs"]:
+        return None
+    return jsonschema.Draft202012Validator(
+        {
+            "$defs": schema["$defs"],
+            "$ref": f"#/$defs/{type_name}",
+            "type": "object",
+            "unevaluatedProperties": False,
+        }
+    )
+
+
+@cache
+def _spdx_any_element_validator() -> jsonschema.Draft202012Validator:
+    schema = _load("spdx-3.0.1.schema.json")
+    return jsonschema.Draft202012Validator(
+        {
+            "$defs": schema["$defs"],
+            "$ref": "#/$defs/AnyClass",
+            "type": "object",
+            "unevaluatedProperties": False,
+        }
+    )
+
+
 def validate_spdx(doc: dict) -> list[str]:
     """Return human-readable SPDX 3.0.1 schema errors ([] == valid)."""
-    return _errors(_spdx_validator(), doc)
+    graph = doc.get("@graph") if isinstance(doc, dict) else None
+    if not isinstance(graph, list) or len(graph) < SPDX_ELEMENTWISE_FROM:
+        return _errors(_spdx_validator(), doc)
+    # the document around the graph (context, required keys), then each element
+    errs = _errors(_spdx_validator(), {**doc, "@graph": []})
+    for i, element in enumerate(graph):
+        type_name = element.get("type") if isinstance(element, dict) else None
+        validator = (
+            _spdx_element_validator(type_name) if isinstance(type_name, str) else None
+        ) or _spdx_any_element_validator()
+        errs.extend(_at(f"@graph/{i}", e) for e in _errors(validator, element))
+    return errs
 
 
 # --------------------------------------------------------------------------- #

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from aibom.cbom.posture.diagnostics import safe_parse
 
@@ -34,6 +34,10 @@ class Directive:
     line: int
     parent: str | None
     marker: str | None = None
+    # Ids of the enclosing block instances, outermost first.  Two sibling blocks
+    # with the same label (two ``server {}`` or two ``<VirtualHost *:443>``) share
+    # ``parent`` but never ``scope``, so they are never merged.
+    scope: tuple[int, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,14 +151,14 @@ def _collapse(
     casefold: bool,
     keep_repeats: frozenset[str] = frozenset(),
 ) -> tuple[Directive, ...]:
-    index: dict[tuple[str | None, str], int] = {}
+    index: dict[tuple[str | None, tuple[int, ...], str], int] = {}
     kept: list[Directive] = []
     for entry in entries:
         name = entry.name.casefold() if casefold else entry.name
         if name in keep_repeats:
             kept.append(entry)
             continue
-        key = (entry.parent, name)
+        key = (entry.parent, entry.scope, name)
         if key in index:
             previous = kept[index[key]]
             conditional = entry.marker == "unresolved_expression"
@@ -270,9 +274,10 @@ def _nginx(text: str, path: str, sink: object | None) -> DirectiveFile:
     entries: list[Directive] = []
     includes: list[str] = []
     cursor = 0
+    opened = 0
 
-    def block(parent: str | None) -> None:
-        nonlocal cursor
+    def block(parent: str | None, scope: tuple[int, ...] = ()) -> None:
+        nonlocal cursor, opened
         while cursor < len(tokens):
             kind, value, line = tokens[cursor]
             if kind == "brace" and value == "}":
@@ -286,7 +291,7 @@ def _nginx(text: str, path: str, sink: object | None) -> DirectiveFile:
             if not words:
                 if cursor < len(tokens) and tokens[cursor][1] == "{":
                     cursor += 1
-                    block(parent)
+                    block(parent, scope)
                     if cursor < len(tokens) and tokens[cursor][1] == "}":
                         cursor += 1
                 elif cursor < len(tokens):
@@ -297,14 +302,15 @@ def _nginx(text: str, path: str, sink: object | None) -> DirectiveFile:
                 cursor += 1
                 label = name if not args else name + " " + " ".join(args)
                 child = label if parent is None else parent + "." + label
-                block(child)
+                opened += 1
+                block(child, (*scope, opened))
                 if cursor < len(tokens) and tokens[cursor][1] == "}":
                     cursor += 1
                 continue
             if cursor < len(tokens) and tokens[cursor][1] == ";":
                 cursor += 1
             marker = "template_marker" if any("$" in arg for arg in args) else None
-            entries.append(Directive(name, args, wline, parent, marker))
+            entries.append(Directive(name, args, wline, parent, marker, scope))
             if name == "include":
                 includes.extend(args)
 
@@ -373,7 +379,8 @@ def _quoted(text: str, index: int, line: int, quote: str) -> tuple[str, int, int
 def _apache(text: str, path: str, sink: object | None) -> DirectiveFile:
     entries: list[Directive] = []
     includes: list[str] = []
-    stack: list[tuple[str | None, str | None]] = [(None, None)]
+    stack: list[tuple[str | None, str | None, tuple[int, ...]]] = [(None, None, ())]
+    opened = 0
     for number, raw in _logical_lines(text):
         line = _strip_comment(raw)
         if not line:
@@ -387,17 +394,18 @@ def _apache(text: str, path: str, sink: object | None) -> DirectiveFile:
             if not inner:
                 continue
             section = inner[0].casefold()
-            parent, marker = stack[-1]
+            parent, marker, scope = stack[-1]
             if section in _APACHE_TRANSPARENT:
-                stack.append((parent, marker))
+                stack.append((parent, marker, scope))
             elif section in _APACHE_CONDITIONAL:
-                stack.append((parent, "unresolved_expression"))
+                stack.append((parent, "unresolved_expression", scope))
             else:
                 label = (
                     section if len(inner) == 1 else section + " " + " ".join(inner[1:])
                 )
                 child = label if parent is None else parent + "." + label
-                stack.append((child, marker))
+                opened += 1
+                stack.append((child, marker, (*scope, opened)))
             continue
         words = split_words(line)
         if not words:
@@ -407,11 +415,11 @@ def _apache(text: str, path: str, sink: object | None) -> DirectiveFile:
         if "=" in name and not args:
             name, _, value = name.partition("=")
             args = (value,)
-        parent, marker = stack[-1]
+        parent, marker, scope = stack[-1]
         folded = name.casefold()
         if folded in {"define", "use"}:
             marker = "unresolved_expression"
-        entries.append(Directive(folded, args, number, parent, marker))
+        entries.append(Directive(folded, args, number, parent, marker, scope))
         if folded in {"include", "includeoptional"}:
             includes.extend(args)
     return _finish(
@@ -419,9 +427,14 @@ def _apache(text: str, path: str, sink: object | None) -> DirectiveFile:
     )
 
 
+# Lines HAProxy reads as a list, not as a setting a later line replaces.
+_HAPROXY_REPEATS = frozenset({"bind", "server", "acl", "http-request", "http-response"})
+
+
 def _haproxy(text: str, path: str, sink: object | None) -> DirectiveFile:
     entries: list[Directive] = []
     parent: str | None = None
+    scope: tuple[int, ...] = ()
     for number, raw in _logical_lines(text):
         line = _strip_comment(raw)
         words = split_words(line)
@@ -431,12 +444,21 @@ def _haproxy(text: str, path: str, sink: object | None) -> DirectiveFile:
         args = words[1:]
         if name in _HAPROXY_SECTIONS:
             parent = name if not args else name + " " + " ".join(args)
+            scope = (number,)
             entries.append(Directive(name, args, number, None, None))
             continue
         marked = any(arg.startswith("${") or "${" in arg for arg in args)
         marker = "template_marker" if marked else None
-        entries.append(Directive(name, args, number, parent, marker))
-    return _finish(entries, [], text, first_wins=False, sink=sink, path=path)
+        entries.append(Directive(name, args, number, parent, marker, scope))
+    return _finish(
+        entries,
+        [],
+        text,
+        first_wins=False,
+        sink=sink,
+        path=path,
+        keep_repeats=_HAPROXY_REPEATS,
+    )
 
 
 def _openssh(text: str, path: str, sink: object | None) -> DirectiveFile:

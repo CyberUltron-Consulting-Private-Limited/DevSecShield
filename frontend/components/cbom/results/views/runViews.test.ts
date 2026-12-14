@@ -158,6 +158,11 @@ test("drill tiles: each from its view's data; a dash and the view's note when th
     distributions: src.results!.distributions!, frameworks: [{ framework: "NIST", verdict: "fail" } as never],
     waves: { byWave: { "1": 1, "4": 1 }, loading: false, deferred: false } });
   assert.equal(fig.collection.value, "2 jobs: 1 done, 1 failed · 3 assets");
+  // staging QA round 3 R3-02: the asset rows (the header's count), not the distinct count, when both are sent
+  const rows = tileFigures({ run: RUN, posture: { ...POSTURE, assets: 48, asset_rows: 50 }, plan: src.plan, resultsPending: false,
+    dashboardModel: src.dashboardModel, distributions: src.results!.distributions!, frameworks: [],
+    waves: { byWave: null, loading: false, deferred: false } });
+  assert.equal(rows.collection.value, "2 jobs: 1 done, 1 failed · 50 assets");
   assert.equal(fig.quantum.value, "Q1 Critical 1 · Q2 High 1 · Q4 Low 1 · self-fixable 66.7%");
   assert.equal(fig.inventory.value, "5 crypto assets · 0 certificates · 1 key");
   assert.equal(fig.migration.value, "1 quantum-vulnerable asset · 1 fix");

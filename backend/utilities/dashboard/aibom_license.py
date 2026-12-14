@@ -67,9 +67,18 @@ def _is_concrete(lic: str) -> bool:
     return bool(low) and low not in ("unknown", "none", "null", "n/a")
 
 
+# SPDX's "not determined": a library licence the offline manifest did not resolve (QA round 2, Q2-07). Unknown /
+# partial: neither a declared licence (governance) nor an unlicensed library.
+LICENSE_UNKNOWN = "NOASSERTION"
+
+
+def is_unknown_license(lic: str) -> bool:
+    return str(lic or "").strip().upper() == LICENSE_UNKNOWN
+
+
 def is_governance_license(lic: str) -> bool:
     """True when license counts toward governance readiness (declared SPDX/proprietary)."""
-    if not _is_concrete(lic):
+    if not _is_concrete(lic) or is_unknown_license(lic):
         return False
     low = lic.strip().lower()
     if low in (
@@ -81,7 +90,9 @@ def is_governance_license(lic: str) -> bool:
 
 
 def is_unlicensed_library_gap(lic: str) -> bool:
-    """True when a library row still lacks a usable OSS/SPDX license."""
+    """True when a library row still lacks a usable OSS/SPDX license (an unresolved one is unknown, not a gap)."""
+    if is_unknown_license(lic):
+        return False
     if not _is_concrete(lic):
         return True
     low = lic.strip().lower()
@@ -89,6 +100,34 @@ def is_unlicensed_library_gap(lic: str) -> bool:
         LICENSE_NOT_DECLARED.lower(),
         LICENSE_NOT_APPLICABLE.lower(),
     )
+
+
+#: why a row counts as unlicensed (QA round 3, N4): the words the results card and the PDF print beside the count
+UNLICENSED_NOT_DECLARED = "no licence declared"
+UNLICENSED_UNKNOWN = "model licence unknown"
+
+
+def unlicensed_reason(lic: str, *, model: bool, service: bool) -> str | None:
+    """Why an AI BOM row counts as unlicensed, else None: the ONE rule of the results card, the team dashboard and the
+    PDF (Rule P; QA round 3, N4: four weight files read "LicenseRef-not-declared" and the card said "Unlicensed 0").
+
+    * a model or a weight file with no licence declared, or whose licence nobody could determine (``NOASSERTION``);
+    * a library (or any other non-serving row) still lacking a usable licence (``is_unlicensed_library_gap``; an
+      unresolved library licence stays "licence unknown", counted apart: review 6037909737 of #498, M7);
+    * a serving surface (a hosted provider, a model server) is never unlicensed: it runs under its provider's terms."""
+    if model:
+        if is_unknown_license(lic):
+            return UNLICENSED_UNKNOWN
+        if not _is_concrete(lic) or lic.strip().lower() == LICENSE_NOT_DECLARED.lower():
+            return UNLICENSED_NOT_DECLARED
+        return None
+    if service:
+        return None
+    if str(lic or "").strip().lower() == LICENSE_NOT_APPLICABLE.lower():
+        # a credential (the secret scanner's row) has no licence to declare: never unlicensed (QA stg3 Q3-08: once
+        # typed "secret_credential" instead of a provider, it read as an unlicensed library)
+        return None
+    return UNLICENSED_NOT_DECLARED if is_unlicensed_library_gap(lic) else None
 
 
 def infer_aibom_license(
@@ -174,3 +213,26 @@ def resolve_aibom_license(asset: dict[str, Any]) -> str:
         kind_or_type=str(kind_or_type),
         provider=str(provider),
     )
+
+
+#: a licence id in a reader's words (QA stg3 Q3-08: the PDF printed "LicenseRef-not-declared" and "NOASSERTION")
+_LICENCE_WORDS = {
+    "licenseref-not-declared": "No licence declared",
+    "noassertion": "Not asserted",
+    "licenseref-not-applicable": "Not applicable",
+    "licenseref-proprietary": "Proprietary (provider terms)",
+}
+
+
+def licence_words(lic: Any) -> str:
+    """``LicenseRef-not-declared`` -> "No licence declared", ``NOASSERTION`` -> "Not asserted", another
+    ``LicenseRef-llama-community`` -> "llama community (custom licence)"; an SPDX id stays as it is."""
+    text = str(lic or "").strip()
+    if not text:
+        return "—"
+    known = _LICENCE_WORDS.get(text.lower())
+    if known:
+        return known
+    if text.lower().startswith("licenseref-"):
+        return text[len("LicenseRef-"):].replace("-", " ") + " (custom licence)"
+    return text

@@ -5,6 +5,7 @@ Human-readable enterprise report with tabular summary and detailed findings.
 
 from __future__ import annotations
 
+from backend.utilities.pdf.percent import pct_text
 import json
 import os
 from datetime import datetime
@@ -12,18 +13,32 @@ from typing import Any, Dict, List, Optional, Union
 
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.units import inch
-from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, TableStyle
+from reportlab.platypus import Flowable, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 
-from backend.utilities.dashboard.risk_scale import average_risk_of
-from backend.utilities.dashboard.sbom_rows import is_inventory_row, is_unverified_version
+from backend.utilities.dashboard.risk_scale import (
+    POSTURE_KEY,
+    STATUS_KEY,
+    UNVERIFIED_KEY,
+    posture_field,
+    unverified_note,
+)
+from backend.utilities.dashboard.sbom_rows import (
+    is_incomplete,
+    is_inventory_row,
+    is_unverified_version,
+    unverified_counts,
+)
 from backend.utilities.pdf.report_context import ReportContext, details_note, join_parts
 from backend.utilities.pdf.report_branding import (
+    SBOM_UNVERIFIED_METHOD,
     report_generated,
     append_report_masthead,
     COLOR_WHITE,
     append_bom_compliance_sections,
     append_executive_summary,
+    compute_posture_risk_score,
     append_findings_catalog,
+    bound_row_heights,
     build_finding_section,
     count_label,
     escape_html,
@@ -39,6 +54,7 @@ from backend.utilities.pdf.report_branding import (
     severity_color,
     split_scan_payload,
     styled_data_table,
+    unverified_headline,
 )
 
 _INVENTORY_FIX_PLACEHOLDERS = {
@@ -107,6 +123,12 @@ def _short_finding_title(item: Dict[str, Any]) -> str:
         return title
     dep = _package_label(item)
     pkg = dep.split("==")[0].split("@")[0] if dep else ""
+    first = next(iter(item.get("cves") or {}), "")
+    vid = str(item.get("vuln_id") or "").strip() or (first.strip() if isinstance(first, str) else "")
+    if pkg and vid and not item.get("inventory_only"):
+        # a package name with a slash (a GitHub Action, an npm scope) is no path: the advisory, then the package
+        # (staging QA round 3, m-Q2-14: "Inventory: pypa/gh-action-pypi-publish" titled a Critical advisory)
+        return f"{vid} in {pkg.split(' (')[0].strip()}"
     if pkg:
         return f"Inventory: {pkg}"
     cleaned = relative_scan_path(title)
@@ -156,7 +178,6 @@ def version_label(version: str, guessed_from: Any = None) -> str:
 # The height a package panel may fill: a panel is one flowable, so it must fit on a page whole (frame 672 pt, less
 # the panel's title bar and the table header).
 _PANEL_BUDGET_PT = 560.0
-_CELL_PADDING_PT = 12.0
 
 
 def _package_chunks(cells: List[List[Any]], widths: List[float]) -> List[tuple]:
@@ -166,7 +187,9 @@ def _package_chunks(cells: List[List[Any]], widths: List[float]) -> List[tuple]:
     out: List[tuple] = []
     start, height = 0, 0.0
     for i, row in enumerate(cells):
-        h = max(cell.wrap(w - _CELL_PADDING_PT, 10_000)[1] for cell, w in zip(row, widths)) + _CELL_PADDING_PT
+        # styled_data_table pads cells 8 pt left/right and 7 pt top/bottom: measured with those, not less
+        h = max(cell.wrap(w - 16.0, 10_000)[1] if isinstance(cell, Flowable) else 0.0
+                for cell, w in zip(row, widths)) + 14.0
         if i > start and (i - start >= _PACKAGE_ROWS_PER_PANEL or height + h > _PANEL_BUDGET_PT):
             out.append((start, cells[start:i]))
             start, height = i, 0.0
@@ -180,23 +203,36 @@ def _append_package_panels(
     story: List[Any], *, title: str, intro: str, headers: List[str], lines: List[List[str]], styles: Dict[str, Any]
 ) -> None:
     """One compact table, a line per package, split into panels that fit a page (as the findings catalog)."""
-    story.append(Paragraph(escape_html(title), styles["title"]))
-    story.append(Paragraph(escape_html(intro), styles["muted"]))
-    story.append(Spacer(1, 0.1 * inch))
+    # the section heading and its intro travel with the first panel, and every panel (title bar and rows) is kept
+    # whole, so neither "Packages with no known vulnerability" nor a "(cont.)" title bar is left alone at a page
+    # foot (staging QA round 3, N-Q2-8)
+    lead: List[Any] = [Paragraph(escape_html(title), styles["title"]), Paragraph(escape_html(intro), styles["muted"]),
+                       Spacer(1, 0.1 * inch)]
     widths = [2.9 * inch, 1.3 * inch, 0.9 * inch, 1.9 * inch]
     all_cells = [
         [Paragraph(escape_html(c or "—"), styles["mono_cell" if i < 2 else "table_cell"]) for i, c in enumerate(row)]
         for row in lines
     ]
-    for offset, cells in _package_chunks(all_cells, widths):
-        chunk = cells
-        end = offset + len(chunk)
-        meta = f"{len(lines)} packages" if offset == 0 else f"{offset + 1}–{end} of {len(lines)}"
+    # a package line taller than MAX_ROW_HEIGHT (a very long name or licence list) is split into continuation rows
+    # first, so a panel never holds one row taller than a page (LayoutError, review 6131653658 m2); ``numbers`` keeps
+    # the package each row belongs to, for the panel's "a–b of N"
+    rows: List[List[Any]] = []
+    numbers: List[int] = []
+    for number, cells in enumerate(all_cells, start=1):
+        parts = bound_row_heights([cells], widths, h_pad=8, v_pad=7, continued_suffix="(cont.)")
+        rows.extend(parts)
+        numbers.extend([number] * len(parts))
+    for offset, cells in _package_chunks(rows, widths):
+        first, last = numbers[offset], numbers[offset + len(cells) - 1]
+        meta = f"{len(lines)} packages" if offset == 0 else f"{first}–{last} of {len(lines)}"
         heading = title if offset == 0 else f"{title} (cont.)"
         table = styled_data_table(headers, cells, styles=styles, col_widths=widths)
         table.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0, COLOR_WHITE)]))  # the panel draws the box
-        story.append(panel_wrap(heading, meta, table, styles=styles))
+        story.append(KeepTogether([*lead, panel_wrap(heading, meta, table, styles=styles)]))
+        lead = []
         story.append(Spacer(1, 0.08 * inch))
+    if lead:
+        story.extend(lead)
 
 
 def _bom_licences(bom: Optional[Dict[str, Any]]) -> Dict[tuple, str]:
@@ -309,23 +345,30 @@ def _meta_prop(bom: Dict[str, Any], name: str) -> str:
 
 
 def _framework_results(raw: Dict[str, Any], bom: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Framework results computed from the downloaded SBOM's fields (aibom.sbom.compliance), with the scan's
-    attestations; the stored result when the engine is not importable."""
+    """The scan's one compliance result (``sbom_compliance_model.current``): stored when it follows today's rules,
+    else computed from the downloaded SBOM's fields with the scan's attestations (Rule P, review 6185634361 M3)."""
+    from backend.utilities.compliance import sbom_compliance_model
+
     stored = raw.get("sbom_compliance") if isinstance(raw.get("sbom_compliance"), dict) else {}
     if bom is None:
         return stored
-    try:
-        from backend.utilities.cbom_sources.run_parity import engine
-        from backend.utilities.compliance.certin_attest import evidence_map_from_attestations
+    return sbom_compliance_model.current(raw, bom) or stored
 
-        engine()  # puts the aibom engine on the path (image: /opt/aibom/src; checkout: aibom/src)
-        from aibom.sbom.compliance import run_sbom_compliance
 
-        rows = raw.get("results") if isinstance(raw.get("results"), list) else []
-        evidence = evidence_map_from_attestations(raw.get("attestations") or {})
-        return run_sbom_compliance(rows, evidence=evidence, sbom_json=bom)
-    except Exception:
-        return stored
+def _with_current_compliance(payload: Any) -> Any:
+    """The payload with its one compliance result, so the framework table and the "Regulatory and standards
+    mapping" table below it read the same verdicts (Rule P, review 6185634361 M3)."""
+    from backend.utilities.compliance import sbom_compliance_model
+
+    if not isinstance(payload, dict) or not isinstance(payload.get("sbom_json"), dict):
+        return payload
+    bom = _downloaded_bom(payload)
+    result = _framework_results(payload, bom)
+    if not result:
+        return payload
+    return {**payload, "sbom_compliance": result,
+            sbom_compliance_model.MODEL_KEY: sbom_compliance_model.engine_model(),
+            sbom_compliance_model.DIGEST_KEY: sbom_compliance_model.served_digest(bom)}
 
 
 def _append_sbom_elements_section(story: List[Any], raw: Dict[str, Any], styles: Dict[str, Any]) -> None:
@@ -346,7 +389,11 @@ def _append_sbom_elements_section(story: List[Any], raw: Dict[str, Any], styles:
         "publishes one; a version guessed from a range gets none."), styles["muted"]))
     facts = [f"SBOM file: serial {bom.get('serialNumber') or '—'}, SHA-256 (canonical JSON) {bom_sha256(bom)}"]
     graph = _meta_prop(bom, "dss:dependency_graph")
-    if graph and graph != "declared":
+    if graph == "flat":  # QA3 N20: every component hangs off the subject; the transitive graph was not resolved
+        facts.append("Dependency graph: flat — every component is listed as a direct dependency of the subject and "
+                     "none has relationships of its own (no lock file resolved them), so the dependency relationship "
+                     "is partial (CycloneDX compositions: unknown).")
+    elif graph and graph != "declared":
         facts.append(f"Dependency graph: {graph} — only edges the inventory tools declared are listed; the "
                      "relationships of the other components are unknown (CycloneDX compositions: incomplete).")
     db_built = _meta_prop(bom, "dss:grype_db_built")
@@ -367,21 +414,32 @@ def _append_sbom_elements_section(story: List[Any], raw: Dict[str, Any], styles:
     for fact in facts:
         story.append(Paragraph(escape_html(fact), styles["muted"]))
     story.append(Spacer(1, 0.1 * inch))
-    lines = [[r["element"], r["ntia"], r["cert_in"], f"{r['present']}/{r['total']}", _STATUS_LABEL[r["status"]]]
+    from backend.utilities.compliance.sbom_minimum_elements import NTIA_RECOMMENDED_LABEL
+
+    # NTIA-8 / NTIA-9 are recommended fields, not minimum elements, as the framework verdicts below say; the
+    # CERT-In field keeps its status (QA round 4 q2)
+    lines = [[r["element"], r["ntia"], r["cert_in"], f"{r['present']}/{r['total']}",
+              f"NTIA: {NTIA_RECOMMENDED_LABEL}; CERT-In: {_STATUS_LABEL[r['status']]}"
+              if r.get("ntia_recommended") else _STATUS_LABEL[r["status"]]]
              for r in report["rows"]]
     cells = [[Paragraph(escape_html(c), styles["table_cell"]) for c in row] for row in lines]
     story.append(styled_data_table(["Element", "NTIA", "CERT-In field", "Present", "Status"], cells, styles=styles,
-                                   col_widths=[2.6 * inch, 0.7 * inch, 1.9 * inch, 0.8 * inch, 0.9 * inch]))
+                                   col_widths=[2.25 * inch, 0.65 * inch, 1.9 * inch, 0.75 * inch, 1.35 * inch]))
     results = _framework_results(raw, bom)
+    # the frameworks that bind the team, as the SBOM page shows them (bom_applicability; every one without a profile)
+    from backend.utilities.compliance.bom_applicability import pdf_view
+
+    view = pdf_view("sbom_sca", raw, results)
+    binding = set(view["binding"]) if view else None
     fw_lines = []
     for key, label in _FRAMEWORK_LABELS:
         block = results.get(key) if isinstance(results, dict) else None
-        if not isinstance(block, dict):
+        if not isinstance(block, dict) or (binding is not None and key not in binding):
             continue
         cov = block.get("coverage")
         fw_lines.append([label, str(int(block.get("pass", 0)) + int(block.get("pass_with_evidence", 0) or 0)),
                          str(block.get("fail", 0)), str(block.get("not_bom_evidenceable", 0)),
-                         "n/a" if cov is None else f"{round(float(cov) * 100)}%"])
+                         pct_text(cov)])
     if fw_lines:
         story.append(Spacer(1, 0.18 * inch))
         story.append(Paragraph("SBOM compliance checks", styles["heading"]))
@@ -389,6 +447,10 @@ def _append_sbom_elements_section(story: List[Any], raw: Dict[str, Any], styles:
             "Each requirement is checked against the fields above (advisory mapping, not a certification). "
             "Not evidenceable: the SBOM cannot show it (process evidence, or a field the sources do not publish)."),
             styles["muted"]))
+        if view and view.get("not_applicable"):
+            story.append(Paragraph(escape_html(
+                f"Frameworks shown for this team's regulatory profile ({view['basis']}). Not applicable to it: "
+                + ", ".join(n["label"] for n in view["not_applicable"]) + "."), styles["muted"]))
         story.append(Spacer(1, 0.08 * inch))
         fw_cells = [[Paragraph(escape_html(c), styles["table_cell"]) for c in row] for row in fw_lines]
         story.append(styled_data_table(["Framework", "Pass", "Fail", "Not evidenceable", "Coverage"], fw_cells,
@@ -480,6 +542,43 @@ def _normalize_sbom_results(scan_results: Union[dict, list]) -> List[Dict[str, A
     return out
 
 
+def _package_files(bom: Optional[Dict[str, Any]]) -> Dict[str, List[str]]:
+    """purl (without qualifiers) and ``name@version`` (lower case) -> the files the served SBOM says the package was
+    found in (``evidence.occurrences``)."""
+    out: Dict[str, List[str]] = {}
+    for comp in (bom or {}).get("components") or []:
+        if not isinstance(comp, dict):
+            continue
+        files = [str(o.get("location")).strip() for o in ((comp.get("evidence") or {}).get("occurrences") or [])
+                 if isinstance(o, dict) and str(o.get("location") or "").strip()]
+        if not files:
+            continue
+        keys = [str(comp.get("purl") or "").split("#", 1)[0].split("?", 1)[0].lower()]
+        if comp.get("name"):
+            keys.append(f"{str(comp['name']).strip().lower()}@{str(comp.get('version') or '').strip().lower()}")
+        for key in keys:
+            if key and key not in out:
+                out[key] = files
+    return out
+
+
+def _where_found(row: Dict[str, Any], package_files: Dict[str, List[str]]) -> str:
+    """A finding's location: its own file when it has one, else the files the SBOM names for its package (staging QA
+    round 4 q2 m4-12: the column printed the package's name, which the title already says), else "—"."""
+    loc = row.get("location")
+    if (isinstance(loc, str) and loc.strip()) or isinstance(loc, dict):
+        return finding_location(row)
+    purl = str(row.get("purl") or "").split("#", 1)[0].split("?", 1)[0].lower()
+    dep = str(row.get("dependency") or "")
+    name, _, version = dep.partition("==")
+    files = package_files.get(purl) if purl else None
+    files = files or package_files.get(f"{name.strip().lower()}@{version.strip().lower()}")
+    if files:
+        shown = ", ".join(relative_scan_path(f) or f for f in files[:2])
+        return shown + (f" (+{len(files) - 2} more)" if len(files) > 2 else "")
+    return "—"
+
+
 def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = None, *, ctx: Optional[ReportContext] = None) -> str:
     if output_path is None:
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -513,8 +612,14 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         ):
             fixable_count += 1
 
-    # the app's one 0-10 scale (#35): the same number as the dashboards' Avg risk score card
-    avg_risk = average_risk_of(v.get("impact") for v in counted)
+    # the one 0-100 risk score (risk_scale.posture): the number, grade and words of the headline, the list row and the
+    # dashboard tile (it replaces the 0-10 average this row printed)
+    # the rows this report reads, with the stored SBOM when the payload carries it: the same score, status and
+    # unverified note as the list row and the results card (risk_scale.posture_field)
+    data = {**(raw if isinstance(raw, dict) else {}), "results": rows}
+    risk_field = posture_field(by_severity, incomplete=is_incomplete(data), unverified=unverified_counts(data))
+    risk, risk_status = risk_field[POSTURE_KEY], risk_field[STATUS_KEY]
+    risk_note = unverified_note(risk_field.get(UNVERIFIED_KEY))
     styles = get_report_styles()
     scan_time = format_scan_duration(duration)
 
@@ -534,7 +639,11 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         ("Unverified version (not counted)", str(unverified)),
         ("Packages affected", str(len(unique_packages))),
         ("Likely fixable via upgrade/update", str(fixable_count)),
-        ("Average risk score (0–10)", f"{avg_risk:.1f}" if avg_risk is not None else "N/A"),
+        ("Risk score", "Incomplete scan (no package inventoried)" if risk is None
+         # only guessed-version matches: their worst case, "Unverified · worst case F", never "Critical risk" (QA3 N5)
+         else (f"{risk['score']} / 100 · {unverified_headline(risk['grade'])} (of guessed-version matches)"
+               if risk_status == "unverified" else f"{risk['score']} / 100 · grade {risk['grade']} · {risk['label']}")
+              + (f" · {risk_note}" if risk_note else "")),
         ("Report generated", report_generated(long=True)),
     ]
     summary: List[Any] = []
@@ -549,6 +658,9 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         styles=styles,
         project_name="SBOM / SCA Dependencies",
         scan_time=scan_time,
+        # one headline formula for every BOM PDF: the engine's posture score with its worst-severity cap (the AI BOM
+        # and the CBOM use it too; staging QA Q2-01), not the uncapped compute_risk_score
+        risk_score_fn=compute_posture_risk_score,
         meta_chips=[
             # the strip holds 4 chips: a scan with matches on range-guessed versions says so first (review M2)
             ("Unverified version", f"{unverified} not counted") if unverified else ("Scan type", "SBOM / SCA"),
@@ -558,8 +670,18 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         ],
         ctx=ctx,
         unverified=unverified,  # review 6032108510 m2: the headline agrees with the catalogue
+        # no package inventoried: "incomplete", never grade A; only guessed-version matches: their worst case,
+        # marked unverified (risk_scale statuses)
+        risk_override=(("—", "—", "Incomplete scan") if risk is None else
+                       (risk["score"], risk["grade"], unverified_headline(risk["grade"]))
+                       if risk_status == "unverified" else None),
+        # amber, not the red of a confirmed Critical, and the method says what "unverified" means (QA3 N5)
+        risk_unverified=risk_status == "unverified",
+        method_note=SBOM_UNVERIFIED_METHOD if unverified else None,
       )
 
+    # where each package was found: the files the served SBOM names for it (m4-12), never its own name
+    package_files = _package_files(_downloaded_bom(raw) if isinstance(raw, dict) else None)
     catalog_part: List[Any] = []
     catalog: List[List[Any]] = []
     shown_unverified = 0
@@ -571,7 +693,7 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
                 title += " - unverified version"
             title += " (not counted)"
         impact = (v.get("impact") or "Unknown").strip()
-        location = finding_location(v)
+        location = _where_found(v, package_files)
         catalog.append(
             [
                 str(idx),
@@ -603,7 +725,7 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
         for idx, v in shown:
             title = v.get("title") or "Untitled"
             impact = (v.get("impact") or "Unknown").strip()
-            loc = finding_location(v)
+            loc = _where_found(v, package_files)
             dependency = v.get("dependency") or ""
             purl = str(v.get("purl") or "").strip()
             license_val = _license_label(v.get("license"))
@@ -612,9 +734,13 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
             detail_rows = [("Severity", impact), ("Where it was found", loc)]
             if dependency:
                 detail_rows.append(("Affected package", dependency))
-            if v.get("version_guessed_from"):
+            guessed = str(v.get("version_guessed_from") or "")
+            if guessed.startswith("ref "):
+                detail_rows.append(("Version", f"unverified: {guessed[4:]}; pin it to a commit SHA or a fixed "
+                                    "version and rescan. Not counted in the totals"))
+            elif guessed:
                 detail_rows.append(("Version", "unverified: guessed from the manifest range "
-                                    f"{v.get('version_guessed_from')} (its lower bound); not counted in the totals"))
+                                    f"{guessed} (its lower bound); not counted in the totals"))
             if purl:
                 detail_rows.append(("PURL", purl))
             if license_val:
@@ -651,6 +777,7 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
 
     if ctx.has("compliance"):
         appendix_payload = raw if raw else (scan_results if isinstance(scan_results, dict) else {})
+        appendix_payload = _with_current_compliance(appendix_payload)
         _append_sbom_elements_section(story, appendix_payload, styles)
         append_bom_compliance_sections(story, appendix_payload, styles)
 

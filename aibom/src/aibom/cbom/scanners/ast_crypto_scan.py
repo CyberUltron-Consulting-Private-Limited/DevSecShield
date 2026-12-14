@@ -124,6 +124,7 @@ _KEYGEN: dict[str, tuple[str, str, str | None, bool]] = {
     "ec.derive_private_key": ("ecdsa", "signature", None, True),
     "dh.generate_parameters": ("dh", "key-agree", "key_size", False),
     "X25519PrivateKey.generate": ("x25519", "key-agree", None, False),
+    "X448PrivateKey.generate": ("x448", "key-agree", None, False),
     "Ed25519PrivateKey.generate": ("ed25519", "signature", None, False),
     "Ed448PrivateKey.generate": ("ed448", "signature", None, False),
 }
@@ -738,7 +739,10 @@ def _kdf_parameters(
             continue
         if isinstance(value, int) and not isinstance(value, bool):
             params[_PROP_OF[name]] = str(value)
-    if prf:
+    # only a KDF built on a PRF has one (PBKDF2, HKDF); scrypt and Argon2 take no hash
+    # argument, so a stray
+    # ``algorithm=`` keyword on them names no PRF (staging QA Q2-11)
+    if prf and base_key not in ("scrypt", "argon2", "bcrypt"):
         params["crypto:kdfPrf"] = prf
     if base_key == "argon2" and "crypto:argon2Variant" not in params:
         params["crypto:argon2Variant"] = "Argon2id (library default)"

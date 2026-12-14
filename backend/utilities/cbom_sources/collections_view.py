@@ -72,9 +72,20 @@ class Collection:
     metadata: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
     # how the collection was made (``collection_info``: method, window, credential reference by name only); D1 prints it
     info: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
+    # where its job read from (``resource_identity.job_scope``): a private address or a single-label name it reports
+    # is one resource only within this network (the scan node's segment) or machine (the node), review 6039899144 M2
+    network_scope: str = field(default="", compare=False, repr=False)
+    machine_scope: str = field(default="", compare=False, repr=False)
+    # a newer attempt of this source that read nothing (``latest_collections``): its job id and when it finished; the
+    # documents say "newest collection read nothing on <date>; last read <date>" (review 6039899144 M4)
+    newer_attempt_job_id: int | None = field(default=None, compare=False, repr=False)
+    newer_attempt_at: _dt.datetime | None = field(default=None, compare=False, repr=False)
     # the source's collect-job history (``collection_history``): successful collections, the first one, and the latest
     # attempt whatever its status (D1's "Scans", "First scanned" and "Last attempt"; staging QA2 Q1-02)
     history: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
+    # whether the source is enabled now (staging QA stg3 Q4-04: a disabled source's old collection never shows an
+    # endpoint twice next to an enabled source's newer read of it)
+    source_enabled: bool = field(default=True, compare=False, repr=False)
 
     @property
     def label(self) -> str:
@@ -109,10 +120,55 @@ class SourcesRow:
     # impact depends on the facts (a domain's functional level, a key's size) keeps it in the posture facts, so a
     # deliverable's findings table never falls back to the KB default for it (#493 review 6032906354 M1)
     code_impacts: dict[str, str] = field(default_factory=dict, compare=False, repr=False)
+    # the other (still existing) sources that read the same resource, when this row is the observation kept
+    # (``resolve``: one asset counted once; staging QA Q3-01)
+    also_seen: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    also_seen_keys: tuple[str, ...] = field(default=(), compare=False, repr=False)  # their collection keys
     # the stored algorithm and key size (``CbomCollectedAsset``): D13's population reads the asset's function from
     # them (``waves.population_from_rows``), as the roadmap does from the stored row (review 6038529822 M2)
     algorithm: str | None = field(default=None, compare=False, repr=False)
     key_size: int | None = field(default=None, compare=False, repr=False)
+
+
+# staging QA round 3 minor: the collector's codes as the run page labels them (frontend RunResults.tsx TARGET_LABEL); a
+# document prints the words, never the bare code ("host_key_changed")
+REASON_LABELS = {
+    "unreachable": "Unreachable", "refused": "Connection refused", "timeout": "Timed out", "no_route": "No route",
+    "auth_failed": "Login failed", "mfa_required": "MFA required", "host_key_changed": "Host key changed",
+    "host_key_mismatch": "Host certificate refused", "identity_unverified": "Server not verified",
+    "kex_unsupported": "Key exchange not supported", "sudoers_missing": "Sudoers missing",
+    "rbac_denied": "Kubernetes RBAC denied", "sudo_denied": "Sudo refused", "winrm_denied": "WinRM shell refused",
+    "tls_unavailable": "No TLS", "not_supported": "Not supported", "login_failed": "Login failed",
+    "skipped_never_scan": "Skipped: never-scan list", "skipped_window": "Skipped: scan window closed",
+    "skipped_stop": "Skipped: scanning stopped", "skipped_deadline": "Skipped: time limit",
+    "skipped_cancelled": "Skipped: cancelled", "skipped_credential_refused": "Skipped: credential refused",
+    "not_started": "Not started",
+}
+_REASON_CODE = re.compile(r"\b(" + "|".join(sorted(REASON_LABELS, key=len, reverse=True)) + r")\b")
+
+
+def reason_text(text: Any) -> str:
+    """``text`` with every collector code in it in words ("run #51: host_key_changed" -> "run #51: Host key changed").
+    Free text around the codes is kept."""
+    return _REASON_CODE.sub(lambda m: REASON_LABELS[m.group(1)], str(text or ""))
+
+
+# a collect job that finished without a collection (``jobs.TERMINAL`` minus success)
+FAILED_ATTEMPT = frozenset({"failure", "cancelled", "expired"})
+
+
+def latest_attempt_failed(collection: Any) -> bool:
+    """THE rule for a collection the views still count while its source's newest attempt read nothing (staging QA
+    round 3 R3-01): a newer job that finished "success" with nothing read (``newer_attempt_job_id``), or a newer job
+    that failed, was cancelled or expired (``history``'s latest attempt). The views count such a source from this,
+    its last completed collection (D1 prints "Last attempt"); the estate store marks those assets ``not_read``
+    ("collection failure"), so the register counts them under "not read" (``estate.record_run``)."""
+    if getattr(collection, "newer_attempt_job_id", None) is not None:
+        return True
+    history = getattr(collection, "history", None) or {}
+    job = history.get("last_attempt_job_id")
+    return (job is not None and int(job) != int(getattr(collection, "job_id", 0) or 0)
+            and str(history.get("last_attempt_status") or "") in FAILED_ATTEMPT)
 
 
 def is_deleted_source(collection: Any) -> bool:
@@ -203,11 +259,14 @@ def node_row(asset: Any, collection: Collection, view: Mapping[str, Any]) -> dic
     impact and its codes; an asset classify left without an impact is INFORMATIONAL inventory, even when it carries a
     code such as QUANTUM_VULNERABLE (an RSA host key). Its codes stay on the row as ``collector_codes`` and its
     quantum verdict in ``quantum_safe`` (readiness), but not in ``finding_codes`` / ``weak`` / ``quantum_vulnerable``,
-    which ``cbom_rows.is_finding`` would read as a (Low) finding."""
+    which ``cbom_rows.is_finding`` would read as a (Low) finding. Staging QA round 3 R3-03: a quantum-vulnerable
+    public-key asset with no impact of its own comes in as a Medium finding whatever its quantum risk grade
+    (``run_quantum``, ``load_sources_result``; the code scan engine's rule), so the team views count it as its run
+    does and as a code scan counts a quantum-vulnerable RSA row."""
     facts = asset.facts if isinstance(asset.facts, dict) else {}
     codes = [c for c in (view.get("finding_codes") or []) if isinstance(c, str) and c]
     impact = view.get("impact") if view.get("impact") in ("Critical", "High", "Medium", "Low") else None
-    from backend.utilities.cbom_sources.posture import stored_verdict
+    from backend.utilities.cbom_sources.posture import classify_pqc, stored_verdict
 
     # the verdict every count reads: a symmetric cipher, MAC or hash is never quantum-vulnerable (review 6038529822
     # M5, the class function's own rule), so readiness, the dashboard and the documents follow the grade
@@ -224,6 +283,10 @@ def node_row(asset: Any, collection: Collection, view: Mapping[str, Any]) -> dic
         "crypto_strength": "weak" if weak else ("strong" if qv is not None else "not-applicable"),
         "weak": weak,
         "quantum_safe": None if qv is None else (not qv),
+        # pre-staging QA 3 N8: the run posture's hybrid class (a post-quantum hybrid key exchange), so the documents'
+        # "of which hybrid" counts what the run page counts (D13 said 0 where run #2 said 2)
+        "hybrid": True if qv is False and classify_pqc(asset, list(view.get("finding_codes") or []))[0] == "hybrid"
+        else None,
         "impact": impact,
         "finding_codes": codes if impact else [],
         "collector_codes": codes,
@@ -240,8 +303,25 @@ def node_row(asset: Any, collection: Collection, view: Mapping[str, Any]) -> dic
 
 
 # ----------------------------------------------------------------------------- loading (the one DB read)
-def latest_jobs(session: Any, team_id: int, *, limit: int = 2_000) -> list[Any]:
-    """The newest successful collect job of each source (newest first)."""
+def read_nothing(job: Any) -> bool:
+    """A collect job that finished "success" but read nothing: ``jobs`` gives it the ``failed`` outcome exactly when
+    it stored no row other than coverage rows (every target skipped, refused or unreachable), and refunds it.  The
+    refund rule (``jobs.complete``) and OSCAL (``integrations.oscal``: "nothing read") already treat it as no
+    collection; so do the documents (review 6039899144 M4)."""
+    return getattr(job, "status", None) == "success" and getattr(job, "outcome", None) == "failed"
+
+
+def latest_collections(session: Any, team_id: int, *, limit: int = 2_000) -> list[tuple[Any, Any]]:
+    """``(job, newer)`` per source, newest first: ``job`` is the source's newest successful collect job that read
+    something, ``newer`` the newest attempt after it that read nothing (``read_nothing``), else None.
+
+    A newer attempt that read nothing never replaces the source's last real collection: before review 6039899144 M4
+    one failed run with zero assets dropped every certificate of the source from D8 and the certificate hygiene list
+    (15 -> 0).  A source whose every job read nothing keeps its newest one (``newer`` None), so D1 / D2 still name it
+    with what it read: nothing."""
+    from types import SimpleNamespace
+
+    from sqlalchemy import or_
     from sqlmodel import select
 
     from backend.new_models import CbomCollectionJob, CbomCollectionSource
@@ -249,15 +329,58 @@ def latest_jobs(session: Any, team_id: int, *, limit: int = 2_000) -> list[Any]:
 
     sources = {s.id: s for s in session.exec(select(CbomCollectionSource).where(
         CbomCollectionSource.team_id == team_id)).all()}
-    latest: dict[str, Any] = {}
+    usable: dict[str, Any] = {}
+    empty: dict[str, Any] = {}  # the newest attempt that read nothing, per source, until a usable one is found
+    order: list[str] = []
+    seen = 0
     for job in session.exec(select(CbomCollectionJob).where(
             CbomCollectionJob.team_id == team_id, CbomCollectionJob.kind == "collect",
             CbomCollectionJob.status == "success", CbomCollectionJob.run_id.is_not(None))  # type: ignore[union-attr]
             .order_by(CbomCollectionJob.finished_at.desc().nulls_last(),  # type: ignore[union-attr]
                       CbomCollectionJob.id.desc())  # type: ignore[union-attr]
             .limit(limit)).all():
-        latest.setdefault(ID.job_source_ref(job, sources.get(job.source_id or 0)), job)
-    return list(latest.values())
+        seen += 1
+        ref = ID.job_source_ref(job, sources.get(job.source_id or 0))
+        if ref in usable:
+            continue
+        if ref not in order:
+            order.append(ref)
+        if read_nothing(job):
+            empty.setdefault(ref, job)
+            continue
+        usable[ref] = job
+    # review 6058574998 F7: the window is shared by every job, so a source whose recent attempts all read nothing (an
+    # hourly schedule failing for weeks) or that ran long ago can have its last real read outside it.  Each existing
+    # source without a real read in the window is asked for its own newest one (one indexed query per such source,
+    # usually none); a deleted source is history and keeps what the window holds.
+    found = 0
+    for source in sources.values():
+        ref = ID.job_source_ref(SimpleNamespace(params={}, source_id=source.id, id=0), source)
+        if ref in usable or (ref not in empty and seen < limit):
+            continue  # a real read in the window, or none anywhere (the window held every job and none of this one)
+        job = session.exec(select(CbomCollectionJob).where(
+            CbomCollectionJob.team_id == team_id, CbomCollectionJob.source_id == source.id,
+            CbomCollectionJob.kind == "collect", CbomCollectionJob.status == "success",
+            CbomCollectionJob.run_id.is_not(None),  # type: ignore[union-attr]
+            or_(CbomCollectionJob.outcome.is_(None), CbomCollectionJob.outcome != "failed"))  # type: ignore[union-attr]
+            .order_by(CbomCollectionJob.finished_at.desc().nulls_last(),  # type: ignore[union-attr]
+                      CbomCollectionJob.id.desc()).limit(1)).first()  # type: ignore[union-attr]
+        if job is None or ID.job_source_ref(job, source) != ref:
+            continue
+        found += 1
+        usable[ref] = job
+        if ref not in order:
+            order.append(ref)
+    out = [(usable[ref], empty.get(ref)) if ref in usable else (empty[ref], None) for ref in order]
+    if found:  # newest first, as the window gives them
+        out.sort(key=lambda pair: (_aware(pair[0].finished_at or pair[0].created_at), pair[0].id or 0), reverse=True)
+    return out
+
+
+def latest_jobs(session: Any, team_id: int, *, limit: int = 2_000) -> list[Any]:
+    """The latest collection of each source (``latest_collections``: the newest successful collect job that read
+    something, else its newest one), newest first."""
+    return [job for job, _newer in latest_collections(session, team_id, limit=limit)]
 
 
 # "Nothing collected: <target>: <code> (<detail>)" (scan node ``zscollect``): the code is the attempt's reason
@@ -360,6 +483,9 @@ class SourcesResult:
 
     collections: list[Collection] = field(default_factory=list)
     rows: list[SourcesRow] = field(default_factory=list)
+    # pre-staging QA 3 Q1-02: the configured sources with no completed collection (every attempt failed, or none
+    # ran yet), each with its latest attempt (``unread_sources``): D1 and D2 list them, D12 names them
+    unread: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def endpoints_probed(self) -> int:
@@ -428,7 +554,10 @@ def credential_reference(session: Any, source: Any) -> str:
 def load_sources_result(session: Any, team_id: int, now: _dt.datetime | None = None) -> SourcesResult:
     from sqlmodel import select
 
-    from backend.new_models import CbomCollectedAsset, CbomCollectionSource, CbomRemediationAssignment
+    from backend.new_models import (
+        CbomCollectedAsset,
+        CbomCollectionSource,
+    )
     from backend.utilities.cbom_sources import clause_evidence as CE
     from backend.utilities.cbom_sources import crypto_kb
     from backend.utilities.cbom_sources import identity as ID
@@ -437,10 +566,21 @@ def load_sources_result(session: Any, team_id: int, now: _dt.datetime | None = N
     today = _aware(now or _dt.datetime.now(UTC)).replace(tzinfo=None)  # classify works in naive UTC
     sources = {s.id: s for s in session.exec(select(CbomCollectionSource).where(
         CbomCollectionSource.team_id == team_id)).all()}
+    from backend.new_models import CbomScanNode
+    from backend.utilities.cbom_sources.resource_identity import job_scope
+
+    nodes = {n.id: n for n in session.exec(select(CbomScanNode).where(CbomScanNode.team_id == team_id)).all()}
     out = SourcesResult()
     history = collection_history(session, team_id, sources)
-    for job in latest_jobs(session, team_id):
+    from backend.utilities.cbom_sources.run_quantum import quantum_findings_many
+
+    latest = latest_collections(session, team_id)
+    # run id -> its quantum findings (staging QA round 3 R3-03), every run read at once
+    quantum = quantum_findings_many(session, team_id, [int(j.run_id) for j, _n in latest if j.run_id is not None],
+                                    now=today)
+    for job, newer in latest:
         source = sources.get(job.source_id or 0)
+        network, machine = job_scope(job, nodes.get(job.node_id or 0), ID.job_source_ref(job, source))
         assets = [a for a in session.exec(select(CbomCollectedAsset).where(
             CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.job_id == job.id,
             CbomCollectedAsset.attempt == job.attempts).order_by(CbomCollectedAsset.id)).all()
@@ -451,12 +591,21 @@ def load_sources_result(session: Any, team_id: int, now: _dt.datetime | None = N
             observed_at=_aware(job.finished_at or job.created_at), asset_count=len(assets),
             endpoints_probed=sum(1 for a in assets if a.asset_type in NETWORK_TYPES),
             metadata=_source_metadata(source, job), info=collection_info(session, source, job),
-            history=history.get(ID.job_source_ref(job, source), {}))
+            network_scope=network, machine_scope=machine,
+            newer_attempt_job_id=int(newer.id) if newer is not None else None,
+            newer_attempt_at=_aware(newer.finished_at or newer.created_at) if newer is not None else None,
+            history=history.get(ID.job_source_ref(job, source), {}),
+            source_enabled=bool(source.enabled) if source is not None else True)
         out.collections.append(collection)
         for asset in assets:
             # its identity in its own source; link_certificates gives certificates their cross-source asset key
             own = ID.node_identity(asset)
             view = shown(asset, today)
+            if not view.get("impact"):
+                # a quantum-vulnerable public-key asset with no impact of its own is a Medium finding, as its run
+                # counts it (``run_quantum``): the team views count what the run counts
+                if (found := quantum.get(int(job.run_id or 0), {}).get(int(asset.id or 0))):
+                    view = {**view, "impact": found}
             rule_codes = [c for c in view["finding_codes"] or [] if crypto_kb.has_clause_rules("node", c)]
             out.rows.append(SourcesRow(row=node_row(asset, collection, view), collection=collection,
                                        identity=f"node|{collection.source_ref}|{own}", node_type=asset.asset_type,
@@ -465,19 +614,64 @@ def load_sources_result(session: Any, team_id: int, now: _dt.datetime | None = N
                                        clause_evidence=CE.evidence_by_code(asset, rule_codes) if rule_codes else {},
                                        standards_parts=_parts(asset), code_impacts=code_impacts(view),
                                        algorithm=asset.algorithm, key_size=asset.key_size))
-    # the remediation status a finding has on the Sources pages (waves): open / in_progress / done / accepted_risk
-    keys = list(dict.fromkeys(item.asset_key for item in out.rows))
-    status: dict[str, str] = {}
+    link_certificates(out.rows)
+    link_resources(out.rows)
+    remediation_statuses(session, team_id, out.rows)
+    out.collections.sort(key=lambda c: (c.source_name.casefold(), c.source_ref))
+    out.unread = unread_sources(sources.values(), {c.source_ref for c in out.collections}, history)
+    return out
+
+
+def unread_sources(sources: Iterable[Any], collected: set[str], history: Mapping[str, Mapping[str, Any]]
+                   ) -> list[dict[str, Any]]:
+    """The team's configured sources without a collection in the view (staging pre-QA 3 Q1-02: D1 and D2 listed
+    only the sources that had a completed collection, so a source whose every attempt failed was invisible): name,
+    kind, ref and its latest attempt (``collection_history``: run, status, reason, time), or no attempt at all."""
+    out = []
+    for source in sources:
+        ref = source.source_uid or f"source-{source.id}"
+        if ref in collected:
+            continue
+        h = history.get(ref) or {}
+        out.append({"source_id": int(source.id), "source_ref": ref, "name": source.name, "kind": source.kind,
+                    "last_attempt_run_id": h.get("last_attempt_run_id"),
+                    "last_attempt_status": h.get("last_attempt_status"),
+                    "last_attempt_reason": h.get("last_attempt_reason"),
+                    "last_attempt_at": h.get("last_attempt_at")})
+    return sorted(out, key=lambda u: (str(u["name"]).casefold(), u["source_ref"]))
+
+
+def remediation_statuses(session: Any, team_id: int, rows: list[SourcesRow]) -> None:
+    """Each row's ``remediation_status`` (open / in_progress / done / accepted_risk): the assignment of its RESOURCE,
+    ``remediation_group.resolve`` over the group key and every copy's key of the rows that share its identity, the
+    rule waves and the run list use too (review 6060688856 M4).  Every copy gets the same status, so the row
+    "latest observation wins" keeps carries it whichever source that is."""
+    from sqlmodel import select
+
+    from backend.new_models import CbomRemediationAssignment
+    from backend.utilities.cbom_sources import remediation_group as RG
+
+    groups: dict[str, list[SourcesRow]] = {}
+    group_keys: dict[str, set[str]] = {}
+    for item in rows:
+        groups.setdefault(item.identity, []).append(item)
+        gk = RG.row_group_key(item.node_type, item.target, item.row.get("location"), item.facts,
+                              team_id=team_id, network=item.collection.network_scope,
+                              machine=item.collection.machine_scope, cluster=item.collection.source_ref)
+        if gk:
+            group_keys.setdefault(item.identity, set()).add(gk)
+    keys = list(dict.fromkeys([*(item.asset_key for item in rows), *(k for ks in group_keys.values() for k in ks)]))
+    found: dict[str, Any] = {}
     for start in range(0, len(keys), 500):
         for a in session.exec(select(CbomRemediationAssignment).where(
                 CbomRemediationAssignment.team_id == team_id,
                 CbomRemediationAssignment.asset_key.in_(keys[start:start + 500]))).all():  # type: ignore[attr-defined]
-            status[a.asset_key] = a.status or "open"
-    for item in out.rows:
-        item.row["remediation_status"] = status.get(item.asset_key, "open")
-    link_certificates(out.rows)
-    out.collections.sort(key=lambda c: (c.source_name.casefold(), c.source_ref))
-    return out
+            found[a.asset_key] = a
+    for ident, members in groups.items():
+        own = members[0].asset_key
+        resolved = RG.resolve(found, sorted(group_keys.get(ident, ())), [m.asset_key for m in members], own)
+        for item in members:
+            item.row["remediation_status"] = resolved.status or "open"
 
 
 def _source_metadata(source: Any, job: Any) -> dict[str, Any]:
@@ -527,6 +721,51 @@ def link_certificates(rows: list[SourcesRow]) -> int:
             item.identity = key
             changed += 1
     return changed
+
+
+def link_resources(rows: list[SourcesRow]) -> int:
+    """Give every row that names a resource two sources can both read (``resource_identity``: a cloud resource id,
+    ``host:port``, or target + location) that cross-source identity, so "latest observation wins" counts it once
+    (staging QA Q3-01: two IAM roles reading one AWS account printed every key, bucket and listener twice).  A key two
+    rows of one collection share is ambiguous: those rows keep their own identity.  Idempotent; returns the rows whose
+    identity changed."""
+    from backend.utilities.cbom_sources.resource_identity import (
+        PREFIX,
+        resource_identity,
+    )
+
+    keys: dict[int, str] = {}
+    seen: dict[tuple[str, str], int] = {}
+    for index, item in enumerate(rows):
+        if item.identity.startswith(PREFIX):
+            continue
+        if not item.identity.startswith("node|"):
+            continue  # a certificate's cross-source key (link_certificates) or a hand-made identity
+        key = resource_identity(item.node_type, item.target, item.row.get("location"), item.facts,
+                                network=item.collection.network_scope, machine=item.collection.machine_scope,
+                                cluster=item.collection.source_ref)
+        if key is None:
+            continue
+        own = (item.collection.key, key)
+        seen[own] = seen.get(own, 0) + 1
+        keys[index] = key
+    changed = 0
+    for index, key in keys.items():
+        item = rows[index]
+        if seen[(item.collection.key, key)] > 1:
+            continue
+        item.identity = key
+        changed += 1
+    return changed
+
+
+def _rank(item: SourcesRow) -> tuple:
+    """The observation kept for an identity (``resource_identity.rank``, the same rule): a source that still exists
+    before a deleted one, then an observation with a quantum verdict, then the newer collection, then the higher job
+    id.  Latest observation wins, so a stale source never hides a fresh read (review 6060688856 M1); the plan and the
+    ticket are the resource's, whichever row is kept (``remediation_group``)."""
+    return (not is_deleted_source(item.collection), item.row.get("quantum_safe") is not None,
+            item.collection.observed_at, item.collection.job_id)
 
 
 # ----------------------------------------------------------------------------- latest observation wins
@@ -622,12 +861,26 @@ def resolve(code_observations: Iterable[tuple[int, _dt.datetime, str]], rows: It
         at = _aware(created)
         if canon not in newest_code or at > newest_code[canon]:
             newest_code[canon] = at
+    link_resources(rows)  # idempotent: rows built without load_sources_result get their resource identities too
     best: dict[str, SourcesRow] = {}
+    members: dict[str, list[SourcesRow]] = {}  # only identities read more than once (50k rows: no list per row)
     for item in rows:
         held = best.get(item.identity)
-        if held is None or (item.collection.observed_at, item.collection.job_id) > (
-                held.collection.observed_at, held.collection.job_id):
+        if held is None:
             best[item.identity] = item
+            continue
+        members.setdefault(item.identity, [held]).append(item)
+        if _rank(item) > _rank(held):
+            best[item.identity] = item
+    for ident, group in members.items():  # the other sources that read it (deleted sources are never named)
+        item = best[ident]
+        if len(group) > 1:
+            others = [m for m in sorted(group, key=_rank, reverse=True)
+                      if m is not item and not is_deleted_source(m.collection)
+                      and m.collection.key != item.collection.key]
+            item.also_seen = tuple(dict.fromkeys(m.collection.label for m in others
+                                                 if m.collection.label != item.collection.label))
+            item.also_seen_keys = tuple(dict.fromkeys(m.collection.key for m in others))
     kept: list[SourcesRow] = []
     winners_at: dict[str, _dt.datetime] = {}
     for ident, item in best.items():
@@ -646,7 +899,8 @@ def resolve(code_observations: Iterable[tuple[int, _dt.datetime, str]], rows: It
 def dedup_counts(rows: Iterable[SourcesRow], resolution: Resolution) -> dict[str, int]:
     """How "latest observation wins" (``resolve``) counted the rows of current collections, each bucket counted
     (SOW audit A-09, review 6038529822 B1): ``same_source_places`` (a certificate one source read at another place),
-    ``cross_source`` (a certificate another source also read; the other source's observation is counted),
+    ``cross_source`` (an asset another source also read: a certificate, or a resource ``resource_identity`` keys; the
+    kept observation is counted),
     ``to_code`` (a certificate a code scan saw at the same time or later; the code row is counted), and
     ``estate_repeats`` (current Sources occurrences of one estate asset beyond the first: one endpoint two probes
     read, ``asset_keys.distinct_assets``, the estate store's own key)."""
@@ -668,14 +922,77 @@ def dedup_counts(rows: Iterable[SourcesRow], resolution: Resolution) -> dict[str
             out["cross_source"] += 1
     # only rows that can link to another source's (certificates, endpoints, cloud resources) can repeat an estate
     # asset; every other row is its own asset by construction (``estate._linkless``), so it is not correlated
-    linkable = [r for r in kept if r.node_type in AK.CERT_TYPES or r.node_type in AK.ENDPOINT_TYPES
+    def linkable(r: SourcesRow) -> bool:
+        return (r.node_type in AK.CERT_TYPES or r.node_type in AK.ENDPOINT_TYPES
                 or r.row.get("algorithm_type") == "certificate"
-                or AK._maybe_cloud((r.facts or {}).get("identity")) or AK._maybe_cloud(r.row.get("location"))]
-    out["estate_repeats"] = len(linkable) - AK.distinct_assets(linkable) if linkable else 0
+                or AK._maybe_cloud((r.facts or {}).get("identity")) or AK._maybe_cloud(r.row.get("location")))
+
+    # pre-staging QA 3 A-09: the estate keys EVERY current row (not only the observation the view kept), so the view's
+    # fold and the estate's can differ both ways. ``estate_repeats``: kept rows the estate counts as one asset with
+    # another kept row (two settings of one RDS instance). ``estate_splits``: assets the estate keeps apart where the
+    # view counted one observation, plus the estate assets of rows the view dropped for a code-scan row. Each counted
+    # from the estate's own keys.
+    # staging QA round 4 R3-01: EVERY current row, of any type. A row that cannot correlate (``estate._linkless``: a
+    # host key, a setting, a library, a key with no cloud id) is its own estate asset per source (its per-source
+    # observation key, ``asset_key``), while the view may still fold it with another source's read of the same
+    # target and location (``resource_identity``): that fold is a split too (staging team 2: lab-linux-tier1's host
+    # keys and settings, the IdP signing keys two sources read: "Unexplained difference +6").
+    current = [r for r in rows if not is_deleted_source(r.collection)]
+    linked = [r for r in current if linkable(r)]
+    linked_keys = iter(AK.correlate(linked) if linked else [])
+    keyed: list[tuple[SourcesRow, Any]] = []
+    for r in current:
+        k = next(linked_keys) if linkable(r) else None
+        keyed.append((r, k if isinstance(k, str) else ("nc", r.collection.source_ref, r.asset_key)))
+    groups: dict[str, set[Any]] = {}
+    for r, ek in keyed:
+        groups.setdefault(r.identity, set()).add(ek)
+    held = [groups.get(r.identity, set()) for r in kept]
+    union: set[Any] = set().union(*held) if held else set()
+    every: set[Any] = set().union(*groups.values()) if groups else set()
+    out["estate_repeats"] = sum(len(g) for g in held) - len(union)
+    out["estate_splits"] = sum(max(len(g) - 1, 0) for g in held) + len(every - union)
+    # staging QA round 3 R3-01: the estate assets of current rows that ONLY collections whose source's latest attempt
+    # failed hold. The view counts them (the source's last completed collection); the register holds them as "not
+    # read" (the failed attempt read nothing), so the register's not-read term must not add them a second time. An
+    # estate asset counts when every current row the estate keys to it is such a collection's.
+    stale_keys: dict[Any, bool] = {}
+    for r, ek in keyed:
+        stale_keys[ek] = stale_keys.get(ek, True) and latest_attempt_failed(r.collection)
+    out["held_not_read"] = sum(1 for v in stale_keys.values() if v)
     return out
 
 
-__all__ = ["Collection", "dedup_counts", "link_certificates", "NETWORK_TYPES", "REMEDIATION_BUCKET", "ORIGIN_CODE",
-           "ORIGIN_SOURCES", "Resolution", "SourcesResult", "SourcesRow", "attempt_reason", "cert_identity",
-           "code_cert_identities", "code_row_identity", "collection_history", "current_only", "is_deleted_source",
-           "latest_jobs", "load_sources_result", "node_row", "origin_label", "resolve"]
+__all__ = [
+    "NETWORK_TYPES",
+    "ORIGIN_CODE",
+    "ORIGIN_SOURCES",
+    "REMEDIATION_BUCKET",
+    "FAILED_ATTEMPT",
+    "REASON_LABELS",
+    "Collection",
+    "Resolution",
+    "SourcesResult",
+    "SourcesRow",
+    "attempt_reason",
+    "unread_sources",
+    "cert_identity",
+    "code_cert_identities",
+    "code_row_identity",
+    "collection_history",
+    "current_only",
+    "dedup_counts",
+    "is_deleted_source",
+    "latest_attempt_failed",
+    "reason_text",
+    "latest_collections",
+    "latest_jobs",
+    "link_certificates",
+    "link_resources",
+    "load_sources_result",
+    "node_row",
+    "origin_label",
+    "read_nothing",
+    "remediation_statuses",
+    "resolve",
+]

@@ -57,7 +57,7 @@ import { Progress } from "@/components/ui/progress";
 import { useRouter, useSearchParams, useParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { updateScan, createTicket, toggleFindingState, postCertInAttestation, postCertInSign, getCertInEvidencePack, type SbomScanDashboardData, type SbomFinding, type SbomScanMetadata, type ScanTicketingIntegrationSettings } from "@/utils/backend_api";
-import { downloadOutcome, downloadServedBom, downloadServedVex } from "@/utils/api/bomDownload";
+import { downloadDetachedBomSignature, downloadOutcome, downloadServedBom, downloadServedVex, signatureNote } from "@/utils/api/bomDownload";
 import { showErrorToast } from "@/utils/error-handler";
 import { filterFindingsByRelatedRefs } from "@/utils/relatedFindingMatch";
 import { overlayBomCompliance } from "@/utils/overlayBomCompliance";
@@ -89,11 +89,14 @@ import TicketingIntegrationsSettings from "@/components/ticketing-integrations-s
 import FindingSelectionMenu from "@/components/finding-selection-menu";
 import { ComplianceCoverage, type Compliance } from "@/components/ai-bom/AiBomVisualizations";
 import { FRAMEWORK_GROUPS_SBOM_WITH_INDIA } from "@/components/compliance/frameworkLabels";
+import { teamCompliance, type ComplianceApplicability } from "@/components/compliance/teamApplicability";
 import { RbiCsfRollup, type RbiCsfRollupData } from "@/components/rbi/RbiCsfRollup";
 import { CertInLanePosture } from "@/components/certin/CertInLanePosture";
 import { InfoTip } from "@/components/ui/info-tip";
+import { riskCellHint, riskCellText, riskTone, toneScore } from "@/utils/riskPosture";
 import { type CertInRollupData } from "@/components/certin/certinShared";
 import { RESULTS_HEADER } from "@/components/resultsHeaderLayout";
+import { percentHalfUp } from "@/utils/percent";
 
 // SBOM agent output format (from worker_sbom_agent_results_testing.json): array of flat vulnerability objects
 type OwaspOrCompliance = Record<string, string> | null | undefined;
@@ -214,6 +217,32 @@ const trendsChartConfig = {
   low: { label: "Low", color: "hsl(142 71% 45%)" },
 } satisfies ChartConfig;
 
+/** The SBOM compliance matrix: the frameworks that bind the team (server compliance_applicability) and chips named
+ * after them ("India / CERT-In" for a bank SEBI does not regulate); every framework and the pinned chips without a view. */
+export function SbomComplianceCoverage({ compliance, view, onAttest }: {
+  compliance: Compliance;
+  view?: ComplianceApplicability | null;
+  onAttest?: Parameters<typeof ComplianceCoverage>[0]["onAttest"];
+}) {
+  const team = teamCompliance(compliance, FRAMEWORK_GROUPS_SBOM_WITH_INDIA, view);
+  return (
+    <>
+      <ComplianceCoverage compliance={team.compliance} groups={team.groups} defaultGroup="all" onAttest={onAttest} />
+      {team.note && <p className="col-span-full -mt-4 text-xs text-zinc-500" data-testid="sbom-applicability-note">{team.note}</p>}
+    </>
+  );
+}
+
+/** What produced the findings: Syft / cdxgen inventory and Grype matches, deterministic; "agent" only when the optional
+ * LLM pass ran on them (``dss:llm_enrichment`` = applied; staging QA round 3, m-Q2-17). */
+export function analysisSubtitle(bom: unknown): string {
+  const props = ((bom as { metadata?: { properties?: { name?: string; value?: string }[] } } | null)?.metadata?.properties) ?? [];
+  const llm = props.find((p) => p?.name === "dss:llm_enrichment")?.value;
+  return llm === "applied"
+    ? "Dependency vulnerabilities from Grype, with an AI agent's mappings"
+    : "Deterministic analysis of dependency vulnerabilities (inventory tools and Grype; no AI agent)";
+}
+
 function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }) {
   const card = dashboard.card_data ?? {};
   const remediation = dashboard.remediation_actions_required ?? {};
@@ -247,10 +276,10 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
   const licensesTotal = LICENSE_CATEGORIES.reduce((a, k) => a + (Number(licenses[k]) || 0), 0) || 1;
 
   const totalFindings = remediation.total_findings ?? 0;
-  const fixedPct = totalFindings > 0 ? Math.round(((remediation.total_fixed ?? 0) / totalFindings) * 100) : 0;
-  const inProgressPct = totalFindings > 0 ? Math.round(((remediation.total_in_progress ?? 0) / totalFindings) * 100) : 0;
-  const notStartedPct = totalFindings > 0 ? Math.round(((remediation.total_not_started ?? 0) / totalFindings) * 100) : 0;
-  const ignoredPct = totalFindings > 0 ? Math.round(((remediation.total_ignored ?? 0) / totalFindings) * 100) : 0;
+  const fixedPct = totalFindings > 0 ? percentHalfUp((remediation.total_fixed ?? 0) / totalFindings) : 0;
+  const inProgressPct = totalFindings > 0 ? percentHalfUp((remediation.total_in_progress ?? 0) / totalFindings) : 0;
+  const notStartedPct = totalFindings > 0 ? percentHalfUp((remediation.total_not_started ?? 0) / totalFindings) : 0;
+  const ignoredPct = totalFindings > 0 ? percentHalfUp((remediation.total_ignored ?? 0) / totalFindings) : 0;
 
   return (
     <div className="space-y-6">
@@ -313,12 +342,17 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardContent className="pt-4 pb-4 flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400">
-              <Target className="h-5 w-5" />
+            {/* the icon takes the score's band, grey while the score is only the worst case of unverified versions
+                (staging QA round 3, m-Q2-17: an F and an "Unverified" showed the same blue) */}
+            <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${riskTone(toneScore(card)).box}`}
+                 data-testid="sbom-res-risk-icon">
+              <Target className={`h-5 w-5 ${riskTone(toneScore(card)).icon}`} />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Avg risk score <InfoTip id="sbom.res.kpi.avg_risk" /></p>
-              <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums" title={card.average_risk_score == null ? "No known vulnerabilities" : undefined}>{card.average_risk_score == null ? "—" : Number(card.average_risk_score).toFixed(1)}</p>
+              {/* the scan's one risk score (0-100, grade, words), as its list row and its PDF */}
+              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Risk score <InfoTip id="sbom.res.kpi.avg_risk" /></p>
+              <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums" data-testid="sbom-res-risk-score">{riskCellText(card)}</p>
+              {riskCellHint(card) && <p className="text-[11px] text-zinc-500">{riskCellHint(card)}</p>}
             </div>
           </CardContent>
         </Card>
@@ -787,6 +821,19 @@ function SbomResultsView({
     }
   };
 
+  // the detached ES256 signature over the served CycloneDX JSON, what zs_bom_verify.py and POST /signature/verify
+  // check (staging QA round 3, m-Q2-11); the HMAC record stays available as the secondary item
+  const handleDownloadDetachedSignature = async () => {
+    const tid = parseInt(teamId ?? "0", 10);
+    if (!conversationId || Number.isNaN(tid)) return;
+    try {
+      const saved = await downloadDetachedBomSignature(tid, "sbom_sca", conversationId);
+      toast.success(`Signature downloaded (${saved.filename}, ${signatureNote(saved)})`);
+    } catch (err) {
+      showErrorToast(err, "Failed to download the ES256 signature");
+    }
+  };
+
   const handleDownloadSignature = async () => {
     const tid = parseInt(teamId ?? "0", 10);
     if (!conversationId || Number.isNaN(tid)) return;
@@ -958,8 +1005,8 @@ function SbomResultsView({
           )}
           <div className={RESULTS_HEADER.title}>
             <h1 className="text-3xl font-bold text-zinc-900 dark:text-white">SCA + SBOM Scan Results</h1>
-            <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
-              Agent analysis of dependency vulnerabilities
+            <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1" data-testid="sbom-res-subtitle">
+              {analysisSubtitle((scanMetadata as SbomScanMetadata | null)?.sbom_json)}
             </p>
           </div>
         </div>
@@ -986,10 +1033,24 @@ function SbomResultsView({
             <Button
               variant="outline"
               className="cursor-pointer"
-              onClick={() => void handleDownloadSignature()}
+              onClick={() => void handleDownloadDetachedSignature()}
+              title="The detached ES256 signature (DER) of the JSON BOM download: zs_bom_verify.py detached FILE FILE.sig"
+              data-testid="sbom-download-signature"
             >
               <Download className="h-4 w-4 mr-2" />
               Signature
+            </Button>
+            {/* a download like its neighbours, outlined with its icon (staging QA round 4 q2 m4-6: a bare ghost link
+                read as text, not a button); still secondary to the ES256 signature */}
+            <Button
+              variant="outline"
+              className="cursor-pointer text-zinc-600 dark:text-zinc-400"
+              onClick={() => void handleDownloadSignature()}
+              title="Secondary: the HMAC-SHA256 record the server keeps for the BOM (JSON)"
+              data-testid="sbom-download-hmac"
+            >
+              <Download className="h-4 w-4 mr-2" />
+              HMAC record
             </Button>
             <Button
               variant="outline"
@@ -1122,10 +1183,9 @@ function SbomResultsView({
         typeof scanMetadata === "object" &&
         "sbom_compliance" in scanMetadata &&
         scanMetadata.sbom_compliance != null && (
-          <ComplianceCoverage
+          <SbomComplianceCoverage
             compliance={scanMetadata.sbom_compliance as Compliance}
-            groups={FRAMEWORK_GROUPS_SBOM_WITH_INDIA}
-            defaultGroup="all"
+            view={(scanMetadata as { compliance_applicability?: ComplianceApplicability | null }).compliance_applicability}
             onAttest={handleCertInAttest}
           />
         )}
@@ -1331,7 +1391,11 @@ function SbomResultsView({
                             <Badge
                               variant="outline"
                               className="ml-2 border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
-                              title={`Matched on the lower bound of the manifest range ${f.version_guessed_from}; not counted in the totals. Pin the dependency and rescan.`}
+                              title={
+                                f.version_guessed_from.startsWith("ref ")
+                                  ? `Uses ${f.version_guessed_from.slice(4)}; not counted in the totals. Pin it to a commit SHA or a fixed version and rescan.`
+                                  : `Matched on the lower bound of the manifest range ${f.version_guessed_from}; not counted in the totals. Pin the dependency and rescan.`
+                              }
                               data-testid="sbom-finding-unverified"
                             >
                               Unverified version

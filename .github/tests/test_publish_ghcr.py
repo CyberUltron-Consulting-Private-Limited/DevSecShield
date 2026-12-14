@@ -553,8 +553,8 @@ class Images(unittest.TestCase):
         self.assertIn(f"COMPONENTS: {' '.join(COMPONENTS)}", JOBS["exists"])
 
     def test_both_architectures_on_native_runners(self):
-        # amd64 on the self-hosted runners (x86_64); arm64 on GitHub's arm runners
-        self.assertIn("- {arch: amd64, runner: dss-vm}", JOBS["build"])
+        # amd64 on GitHub's x86_64 runners; arm64 on GitHub's arm runners (no QEMU)
+        self.assertIn("- {arch: amd64, runner: ubuntu-latest}", JOBS["build"])
         self.assertIn("- {arch: arm64, runner: ubuntu-24.04-arm}", JOBS["build"])
         self.assertIn("runs-on: ${{ matrix.platform.runner }}", JOBS["build"])
         self.assertNotIn("setup-qemu", WF)
@@ -1263,7 +1263,7 @@ class ChartJob(unittest.TestCase):
         self.assertIn("          fetch-depth: 0\n          filter: blob:none\n", JOBS["release"])
 
     def test_sparse_checkouts_into_the_shared_workspace_name_directories_in_cone_mode(self):
-        """The self-hosted runners reuse one workspace for every job. A cone-mode sparse checkout of a FILE fails there
+        """A reused workspace (the retired self-hosted runners) broke this. A cone-mode sparse checkout of a FILE fails there
         once the index holds it ("'scan_node/release.json' is not a directory": the release job, every staging push
         2026-11-18..22), and turning cone mode off leaves core.sparseCheckout=true behind, so the next full checkout
         on that runner gets a handful of files. Checkouts into the shared root therefore stay in cone mode and name

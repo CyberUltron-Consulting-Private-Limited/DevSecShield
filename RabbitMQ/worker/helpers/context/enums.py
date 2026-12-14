@@ -296,13 +296,23 @@ class CryptoStrength(str, Enum):
 
 class AIComponentType(str, Enum):
     LOCAL_MODEL_FILE = "local_model_file"
+    # a model its author documented with a model card in the repository (QA staging round 4, q3 N4)
+    LOCAL_MODEL = "local_model"
     EXTERNAL_PROVIDER = "external_provider"
+    # a self-hosted model server on the machine (Ollama on localhost), inside the trust boundary
+    LOCAL_MODEL_SERVER = "local_model_server"
+    # a model server run elsewhere (a remote / self-hosted Ollama, or its endpoint unknown) (#498 round 4)
+    SELF_HOSTED_MODEL_SERVER = "self_hosted_model_server"
+    # a model a self-hosted server runs (an Ollama tag): no weight file in the repository, no hosted product
+    SELF_HOSTED_MODEL = "self_hosted_model"
     HUGGINGFACE_MODEL = "huggingface_model"
     ML_FRAMEWORK = "ml_framework"
     AI_FRAMEWORK = "ai_framework"
     DATASET = "dataset"
     PROMPT_ASSET = "prompt_asset"
     EMBEDDING_MODEL = "embedding_model"
+    # a hardcoded API key / token found by the secret scanner (QA stg3 Q3-08)
+    SECRET_CREDENTIAL = "secret_credential"
 
 class AIRiskCategory(str, Enum):
     UNTRUSTED_MODEL_DESERIALIZATION = "untrusted_model_deserialization"

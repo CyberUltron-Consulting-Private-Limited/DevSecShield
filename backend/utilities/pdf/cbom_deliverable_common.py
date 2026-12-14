@@ -95,7 +95,13 @@ from backend.utilities.pdf.report_branding import (
     make_footer_callback,
     masthead_cover_rows,
 )
-from backend.utilities.pdf.report_fonts import needs_unicode_font, unicode_paragraph
+from backend.utilities.pdf.report_fonts import (
+    _JOINERS,
+    _syllables,
+    keeps_in_text,
+    needs_unicode_font,
+    unicode_paragraph,
+)
 
 TEMPLATE_VERSION = "1.0"
 
@@ -153,27 +159,50 @@ def _is_winansi(ch: str) -> bool:
     return 0x20 <= code <= 0x7E or 0xA0 <= code <= 0xFF or ch in _WINANSI_EXTRA
 
 
-def _fold_winansi(text: str) -> str:
+def _fold_winansi(text: str, *, keep_scripts: bool = True) -> str:
+    """``text`` with what Helvetica cannot draw folded to ASCII (``>=``, ``->``) or ``?``. With ``keep_scripts`` a
+    character the report's Noto faces draw (Hindi, Tamil, Bengali... Chinese, Japanese, Latin Extended; review
+    6136318080 M2) is kept: every Paragraph draws it in its script's face (``report_fonts.localize_paragraph``). Text
+    drawn straight on the canvas in Helvetica passes ``keep_scripts=False``.
+
+    A zero-width joiner or non-joiner (U+200D/U+200C, category Cf) right after a kept character is kept too: the shaper
+    needs it (Bengali র‍্য, Devanagari half forms, Malayalam chillus), and as ``?`` it left the next mark on a dotted
+    circle (review 6154912951 m1). Anywhere else (Latin text, an emoji sequence) it folds to ``?`` as before."""
     out: list[str] = []
     for ch in text:
         if _is_winansi(ch):
             out.append(ch)
             continue
+        if ch in _JOINERS:
+            previous = out[-1] if out else ""
+            kept = keep_scripts and previous and not _is_winansi(previous) and previous not in _JOINERS
+            out.append(ch if kept and keeps_in_text(previous) else "?")
+            continue
         mapped = _SYMBOL_MAP.get(ch)
         if mapped is not None:
             out.append(mapped)
             continue
-        for part in unicodedata.normalize("NFKC", ch):
-            out.append(part if _is_winansi(part) else _SYMBOL_MAP.get(part, "?"))
+        folded = unicodedata.normalize("NFKC", ch)
+        if keep_scripts and not all(_is_winansi(part) for part in folded) and keeps_in_text(ch):
+            out.append(ch)  # (a compatibility form NFKC makes Windows-1252, full-width "Ａ", still folds)
+            continue
+        for part in folded:
+            if _is_winansi(part):
+                out.append(part)
+            elif keep_scripts and keeps_in_text(part):
+                out.append(part)
+            else:
+                out.append(_SYMBOL_MAP.get(part, "?"))
     return "".join(out)
 
 
-def pdf_plain(value: object, *, limit: int = 300) -> str:
+def pdf_plain(value: object, *, limit: int = 300, keep_scripts: bool = True) -> str:
     """Sanitised, clamped, NOT escaped text (for helpers that escape, and PDF metadata).
 
     ``None`` becomes ``""``.  C0/C1 controls and NUL are removed; tabs and line breaks become a
     space; the text is NFC-composed and every character Helvetica cannot draw is folded to
-    ASCII (``>=``, ``->``, ``Yes``) or ``?`` (one per code point).  Longer than ``limit``
+    ASCII (``>=``, ``->``, ``Yes``) or ``?`` (one per code point), except, with ``keep_scripts``,
+    the letters and marks of the scripts the report's Noto faces draw (``_fold_winansi``).  Longer than ``limit``
     characters it is cut and ends with an ellipsis, so the result never exceeds ``limit``.
     """
     if limit <= 0:
@@ -183,10 +212,27 @@ def pdf_plain(value: object, *, limit: int = 300) -> str:
     bound = limit * _WORK_FACTOR + 32
     if len(text) > bound:
         text = text[:bound]
-    text = _fold_winansi(unicodedata.normalize("NFC", text))
+    text = _fold_winansi(unicodedata.normalize("NFC", text), keep_scripts=keep_scripts)
     if len(text) > limit:
-        text = text[: limit - 1].rstrip() + "\u2026"
+        text = text[: _cut_at(text, limit - 1)].rstrip() + "\u2026"
     return text
+
+
+# a cut moves back at most this many code points to reach a syllable boundary (an Indian syllable is a few; a run of
+# stacked marks longer than this, "Zalgo" text, is cut inside it as before)
+_SYLLABLE_BACKTRACK = 12
+
+
+def _cut_at(text: str, end: int) -> int:
+    """The largest offset <= ``end`` where ``text`` may be cut between two syllables (``report_fonts._syllables``), so a
+    clamped name never ends on a virama or splits a conjunct before its ellipsis (review 6154912951 m2); ``end`` itself
+    for Windows-1252 text, and when no boundary is close enough."""
+    window = text[: end + 1]
+    if window.isascii() or end <= 0:
+        return end
+    start = max(0, end - _SYLLABLE_BACKTRACK)
+    best = max((start + c for c in _syllables(window[start:]) if c > 0), default=0)
+    return best if best > 0 and best >= end - _SYLLABLE_BACKTRACK else end
 
 
 def pdf_text(value: object, *, limit: int = 300) -> str:
@@ -487,6 +533,29 @@ def _fit_cell(value: Any, width: float, styles: Styles, limit: int, max_height: 
     return Paragraph(pdf_multiline(value, limit=low), style)
 
 
+def header_fit_widths(labels: Sequence[str], widths: Sequence[float], style: Any) -> list[float]:
+    """Column widths in which every header word fits on one line (staging QA Q3-10: "#Sou / rces", "Classificatio / n",
+    "Attestatio / n status" split mid-word).  A column narrower than its longest header word (plus the cell padding)
+    is widened; the points come from the other columns in proportion to their width, none giving up more than 15 % of
+    its width or going below its own longest header word, so the total never changes and a column laid out for its
+    content (a date, a long source name) keeps nearly all of it.  When that cannot fit every word the widths are
+    returned unchanged."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    font, size = style.fontName, style.fontSize
+    need = [max((stringWidth(word, font, size) for word in str(label).split()), default=0.0) + 2 * _DENSE_PAD + 1
+            for label in labels]
+    out = [float(w) for w in widths]
+    short = sum(max(0.0, n - w) for n, w in zip(need, out))
+    if short <= 0:
+        return out
+    give = [min(0.15 * w, max(0.0, w - n)) if w >= n else 0.0 for n, w in zip(need, out)]
+    spare = sum(give)
+    if spare < short:
+        return out
+    return [w - (g / spare) * short if w >= n else n for n, w, g in zip(need, out, give)]
+
+
 def dense_table(
     headers: Sequence[str],
     rows: Iterable[Sequence[Any]],
@@ -521,12 +590,16 @@ def dense_table(
     manual = sorted({c for c in manual_cols if isinstance(c, int) and 0 <= c < ncols})
     styles = _shared_styles()
 
-    head: list[Any] = []
+    labels: list[str] = []
     for col, header in enumerate(headers):
         label = pdf_plain(header, limit=80)
         if col in manual and authored.ASSESSOR_SUFFIX not in label:
             label = f"{label} {authored.ASSESSOR_SUFFIX}".strip()
-        head.append(Paragraph(escape_html(label), styles["dense_header"]))
+        labels.append(label)
+    if not any(_is_flowable_cell(value) for row in body_rows for value in row):
+        # ready-made flowables were laid out for the caller's widths: those tables keep them
+        col_widths = header_fit_widths(labels, col_widths, styles["dense_header"])
+    head: list[Any] = [Paragraph(escape_html(label), styles["dense_header"]) for label in labels]
     data: list[list[Any]] = [head]
     commands: list[tuple] = [
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -967,7 +1040,9 @@ def _disclaimer_box(
         Paragraph(pdf_text(authored.DISCLAIMER_HEADING), styles["box_title"])
     ]
     rows += [
-        Paragraph(pdf_text(paragraph, limit=600), styles["box_text"]) for paragraph in chosen
+        # 1 600 characters: the method sentence names the collections (capped at "and N more" by its author), so it
+        # is never cut mid-word (staging QA Q3-10: "... is not proof that...")
+        Paragraph(pdf_text(paragraph, limit=1600), styles["box_text"]) for paragraph in chosen
     ]
     return _box(rows, width, accent=BAR_UNKNOWN)
 

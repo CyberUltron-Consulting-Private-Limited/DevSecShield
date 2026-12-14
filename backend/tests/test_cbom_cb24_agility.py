@@ -57,8 +57,9 @@ def test_reviewed_counts_and_capability_codes_match_the_plan():
     assert count["node"] == {"configurable": 130, "code-fixed": 0, "vendor-fixed": 9, "hardware-fixed": 1}  # +3 CT (#112), +2 KMS material (CB-33), +3 cert validity (CB-17), +3 legacy suites (CB-34), +6 Active Directory (FIX-B3, KERBEROS_ENCTYPES_DEFAULT from review 6028165471), +1 AD_FUNCTIONAL_LEVEL_PRE2008 (#493 review 6032906354 M1)
     # review B (PR #113): code WEAK_PROTOCOL / WEAK_CIPHER_SUITE -> code-fixed (CL-3 for config files),
     # KNOWN_TLS_VULNERABILITY -> configurable capability (CL-4 for Heartbleed)
-    # +2 code-fixed: STATIC_SALT, WEAK_KDF_ITERATIONS (CB-27); +1: WEAK_RSA_EXPONENT (CB-28)
-    assert count["code"] == {"configurable": 16, "code-fixed": 20, "vendor-fixed": 0, "hardware-fixed": 0}
+    # +2 code-fixed: STATIC_SALT, WEAK_KDF_ITERATIONS (CB-27); +1: WEAK_RSA_EXPONENT (CB-28); +1: WEAK_KDF_COST (scrypt
+    # cost, staging QA Q2-11)
+    assert count["code"] == {"configurable": 16, "code-fixed": 21, "vendor-fixed": 0, "hardware-fixed": 0}
     caps = {(ns, c) for ns in table if ns in ("node", "code") for c, r in table[ns].items() if r["capability"]}
     assert caps == {("node", c) for c in ("IKE_NO_PQ", "NO_PQ_KEX", "NO_TLS12", "QUANTUM_VULNERABLE",
                                           "SSH_NO_PQ_KEX")} | {("code", "QUANTUM_VULNERABLE"),
@@ -345,3 +346,31 @@ def test_r_hw_on_an_appliance_is_inferred_until_the_firmware_is_read():
     gw = AG.evaluate("node", "ike_endpoint", ["IKE_NO_PQ"], {}, {**NODE, "source_kind": "appliance"})
     assert (gw["fix_class"], gw["confidence"], _by_code(gw)["IKE_NO_PQ"]["rule"]) == \
         ("hardware-fixed", "inferred", "R-HW")
+
+
+def test_q4_09_private_ca_leaf_is_configurable_and_aws_sso_saml_rows_agree():
+    """Staging QA stg3 Q4-09: a leaf certificate issued by the team's own private CA (no public trust path and no AIA
+    issuer, or an ACM certificate issued by the team's AWS Private CA) fell to vendor-fixed (inferred); the AWS SSO
+    SAML provider's certificate read configurable (self-signed) while its signing-key row read vendor-fixed.  The
+    deciding facts are in the memo key (#528): two certificates that differ only in them never share a class."""
+    ctx = AG.node_context()
+    codes = ["QUANTUM_VULNERABLE"]
+    lab = {"subject": "CN=shop.lab", "issuer": "O=ZeroShield Lab,CN=ZS CBOM Lab Root CA", "self_signed": False,
+           "chain_issuer": "missing", "aia_ca_issuers": False}
+    assert AG.evaluate("node", "certificate", codes, lab, ctx, "10.232.0.45:443#chain[0]")["fix_class"] == "configurable"
+    # the same leaf with an AIA issuer (a public CA's leaf whose intermediate the server did not send) stays the CA's
+    public = {**lab, "issuer": "CN=R11,O=Let's Encrypt,C=US", "aia_ca_issuers": True}
+    assert AG.evaluate("node", "certificate", codes, public, ctx, "10.232.0.46:443#chain[0]")["fix_class"] == \
+        "vendor-fixed"
+    pca = {"subject": "CN=api.internal", "issuer": "CN=Corp Issuing CA", "aws_type": "PRIVATE"}
+    acm_arn = "arn:aws:acm:ap-south-1:111122223333:certificate/abc"
+    assert AG.evaluate("node", "certificate", codes, pca, ctx, acm_arn)["fix_class"] == "configurable"
+    amazon = {**pca, "aws_type": "AMAZON_ISSUED", "issuer": "Amazon"}
+    assert AG.evaluate("node", "certificate", codes, amazon, ctx, acm_arn)["fix_class"] == "vendor-fixed"
+    saml = "arn:aws:iam::935951870001:saml-provider/AWSSSO_6afdf9f36ce84_DO_NOT_DELETE"
+    cert = {"subject": "C=US,O=Amazon,OU=IDAS,CN=amazonaws.com", "issuer": "C=US,O=Amazon,OU=IDAS,CN=amazonaws.com",
+            "self_signed": True}
+    cert_class = AG.evaluate("node", "certificate", codes, cert, ctx, saml)["fix_class"]
+    key_class = AG.evaluate("node", "signing_key", codes, {}, ctx, saml)["fix_class"]
+    assert cert_class == key_class == "vendor-fixed"
+    assert AG._deciding("certificate", lab, "x#chain[0]") != AG._deciding("certificate", public, "x#chain[0]")

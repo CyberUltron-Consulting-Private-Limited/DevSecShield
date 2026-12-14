@@ -10,10 +10,11 @@ from bson.errors import InvalidId
 from fastapi import APIRouter, Form, UploadFile
 from fastapi import BackgroundTasks, Depends, HTTPException, Header, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from backend.utilities.ratelimit import RateLimiter
 from backend.utilities.rbac.policy import Access
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import update
 from sqlmodel import Session, select
 
@@ -21,6 +22,8 @@ from backend.get_db import get_db, get_mongo_client_db
 from backend.mongo_models import ActiveContextLog, MessageLog
 from backend.new_models import Scan
 from backend.utilities.dashboard.scan_metadata import get_scan_metadata
+from backend.utilities.compliance import bom_applicability
+from backend.utilities.dashboard import risk_scale
 from backend.utilities.auth.auth_utils import get_user_from_header_or_raise_exception
 # from backend.utilities.celery.celery_connection import get_status_and_update_db
 from backend.utilities.db.functions import get_messages_from_scan, return_scan_list_for_type, update_status_of_scan_in_main_db 
@@ -45,11 +48,14 @@ from backend.utilities.db.finding_rows import StatusesUnavailable, StatusStoreDo
 from backend.utilities.team.branding import load_report_branding
 from backend.utilities.cbom_sources import export_slots as EXPORT_SLOTS
 from backend.utilities.team import (
+    check_if_user_is_admin_of_team,
     check_if_user_is_in_team,
 )
 from backend.utilities.integrations.jira import create_issue_in_project as create_issue_in_jira
 from backend.utilities.dashboard.scan import generate_scan_dashboard
 from backend.utilities.dashboard.aibom_license import resolve_aibom_license
+from backend.utilities.dashboard.bom_risk_score import aibom_finding_risk_score
+from backend.utilities.dashboard.aibom_secret import remask, restore_secret_row
 from backend.utilities.dashboard.aibom_provider import resolve_aibom_provider
 from backend.utilities.dashboard.sbom_license import (
     resolve_sbom_license_fields,
@@ -136,6 +142,10 @@ async def list_scans(
                                                             datetime.now(timezone.utc).replace(tzinfo=None))
                 except Exception as exc:  # noqa: BLE001  # the block then says the register was not loaded; the cards stand
                     console.print(f"CBOM register summary not read: {exc.__class__.__name__}", style="bold red")
+            if type == "ai_bom":  # governance readiness over the frameworks that bind the team, as its PDFs (QA3 N4)
+                from backend.utilities.cbom_sources.regulated_entity import declared_team_profile
+
+                extra = {"aibom_profile": declared_team_profile(session, team_id)}
             dashboard_data = generate_dashboard_data_for_scan_list(scans=scans,scan_type=type, sources=sources, **extra)  # ✅ done for sast , iac , sbom_sca , mcp , llm
             body = {
                 "scans_list_data": scans_list_data,
@@ -390,6 +400,12 @@ async def get_scan(
             SCAN_STATUS = scan.scan_status
             SCAN_DATA = scan.scan_data
             SCAN_INFO = scan.info
+            # the frameworks an AI BOM page shows follow the team's declared profile, as the PDF and pack do (M3/M4)
+            AIBOM_PROFILE = None
+            if type == "ai_bom":
+                from backend.utilities.cbom_sources.regulated_entity import declared_team_profile
+
+                AIBOM_PROFILE = declared_team_profile(session, team_id)
 
 
         # STEP [ 2 ] : =================== Get the scan status from the celery worker if scan is not completed yet ======================
@@ -409,6 +425,37 @@ async def get_scan(
             if scan is not None:
                 SCAN_INFO = scan.info
 
+        # Authoritative live OTP challenge status overlay from MongoDB (never returns otp_value):
+        # always query the latest challenge for (scan_id, team_id) so Attempt 2 is never masked by cached Attempt 1.
+        scan_status_lower = str(SCAN_STATUS or "").lower()
+        if type == "dast" and scan_status_lower in ("pending", "started", "failure"):
+            from backend.utilities.dast.otp_challenge import get_live_otp_challenge
+
+            live_challenge = get_live_otp_challenge(mongo_db, scan_id=scan_id, team_id=team_id)
+            if live_challenge is not None:
+                allowed_statuses = (
+                    ("waiting", "submitted", "consumed", "expired", "failed")
+                    if scan_status_lower in ("pending", "started")
+                    else ("expired", "failed")
+                )
+                if live_challenge.get("status") in allowed_statuses:
+                    base_info = dict(SCAN_INFO) if isinstance(SCAN_INFO, dict) else {}
+                    base_info["otp_challenge"] = live_challenge
+                    SCAN_INFO = base_info
+                elif isinstance(SCAN_INFO, dict) and "otp_challenge" in SCAN_INFO:
+                    base_info = dict(SCAN_INFO)
+                    base_info.pop("otp_challenge", None)
+                    SCAN_INFO = base_info
+        elif (
+            type == "dast"
+            and scan_status_lower in ("success", "cancelled")
+            and isinstance(SCAN_INFO, dict)
+            and "otp_challenge" in SCAN_INFO
+        ):
+            base_info = dict(SCAN_INFO)
+            base_info.pop("otp_challenge", None)
+            SCAN_INFO = base_info
+
         # STEP [ 3 ] : =================== Fetching messages if scan is completed ======================
         MESSAGES = get_messages_from_scan(
             scan_id=scan_id,
@@ -421,13 +468,36 @@ async def get_scan(
         if not SCAN_STATUS :
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scan status or scan data or messages not found")
         
+        # Rule P (review 6185634361 M3): an SBOM stored under older compliance rules is recomputed and saved once, so
+        # the page, its PDF and its evidence pack read one result
+        if type == "sbom_sca" and isinstance(SCAN_DATA, dict):
+            from backend.utilities.compliance import sbom_compliance_model
+
+            from backend.utilities.compliance.certin_attest import subject_name_for
+
+            sbom_compliance_model.persist_if_stale(engine, scan_id, team_id, SCAN_DATA,
+                                                   subject_name=subject_name_for(getattr(scan, "scan_metadata", None)))
+
         # STEP [ 4 ] : =================== Get the dashboard data ======================
         if SCAN_DATA : 
             dashboard_data = generate_scan_dashboard(scan_type=type, scan_results=SCAN_DATA ,scan_id=scan_id) # ✅ done for mcp , sbom_sca , llm , sast , iac
         else:
             dashboard_data = None
 
-        scan_metadata = get_scan_metadata(scan_type=type, scan=scan) # ✅ done for mcp , sbom_sca , llm , sast , iac 
+        scan_metadata = get_scan_metadata(scan_type=type, scan=scan, regulatory_profile=AIBOM_PROFILE) # ✅ done for mcp , sbom_sca , llm , sast , iac 
+        if type == "ai_bom" and isinstance(dashboard_data, dict) and isinstance(scan_metadata, dict):
+            # the Compliance Controls chart: only the frameworks that bind the team (review 6037909737 of #498, M3)
+            from backend.utilities.compliance.aibom_applicability import filter_controls
+
+            dashboard_data = {**dashboard_data, "compliance_controls": filter_controls(
+                dashboard_data.get("compliance_controls"), scan_metadata.get("ai_bom_compliance"),
+                scan_metadata.get("ai_bom_applicability"))}
+            # governance readiness over the frameworks that bind the team: the number the PDF prints (QA3 N4)
+            if isinstance(dashboard_data.get("card_data"), dict) and isinstance(SCAN_DATA, dict):
+                from backend.utilities.compliance.aibom_applicability import readiness_fields
+
+                dashboard_data["card_data"] = {**dashboard_data["card_data"], **readiness_fields(
+                    SCAN_DATA.get("ai_bom_compliance"), AIBOM_PROFILE)}
 
         findings_list = get_findings_for_scan_type(scan_type=type, scan_id=scan_id) # ✅ done for iac , sbom_sca , mcp , llm , sast 
 
@@ -446,9 +516,14 @@ async def get_scan(
                         if not isinstance(row, dict):
                             remapped.append(row)
                             continue
-                        r = dict(row)
+                        r = dict(restore_secret_row(row))  # a stored key's label and fix (review 6235087631, m2)
                         r["source"] = resolve_aibom_provider(r)
                         r["license"] = resolve_aibom_license(r)
+                        # ONE per-finding risk score: the findings list's and the top risks' (QA stg3 Q3-14: the raw
+                        # row said 4.8 next to the finding's 5.4)
+                        r["risk_score"] = aibom_finding_risk_score(r)
+                        if isinstance(r.get("description"), str):
+                            r["description"] = remask(r["description"])  # at most 4 characters of a key (Q3-07)
                         remapped.append(r)
                     scan_result = remapped
                 elif type == "sbom_sca":
@@ -470,6 +545,10 @@ async def get_scan(
                     # the rows every backend counter reads (cbom_metrics: the PDF, the scan list): the page's
                     # readiness gauge counts them by the same rule (lab UI r1 F3)
                     scan_result = [page_row(row) for row in scan_result]
+        # the CBOM / SBOM compliance matrix shows the frameworks that bind the team (bom_applicability)
+        scan_metadata = bom_applicability.with_applicability(type, scan_metadata, engine, team_id)
+        # a scan that did not succeed has no score on its results page, on every product (CBOM included)
+        dashboard_data = risk_scale.gate_dashboard(type, dashboard_data, SCAN_STATUS)
         data = {
                 "title": scan.title,
                 "scan_metadata": scan_metadata,
@@ -589,7 +668,11 @@ async def start_scan(
         try:
             start_scan_payload = StartScanPayload.model_validate_json(start_scan_payload_string)
         except ValidationError as ve:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Invalid start scan payload: {ve.errors(include_input=False, include_url=False)}")
+            from backend.utilities.validation_errors import public_errors
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=jsonable_encoder(public_errors(list(ve.errors(include_input=False, include_url=False)))),
+            )
         
 
 
@@ -957,6 +1040,19 @@ def _build_scan_report(engine, team_id: int, type: str, scan_id: int, options) -
             subject = subject_name_for(scan.scan_metadata)
             scan_data = {**scan_data, SUBJECT_NAME_KEY: subject,
                          served_bom.SCAN_IDENTITY_KEY: served_bom.pdf_identity(type, scan_id, team_id, subject)}
+        elif type == "ai_bom" and isinstance(scan_data, dict):
+            # the regulatory checks the team's profile binds (QA round 2, Q2-08), as in the evidence pack
+            from backend.utilities.cbom_sources.regulated_entity import declared_team_profile
+            from backend.utilities.compliance.aibom_applicability import PROFILE_KEY
+
+            # None when the team declared no regulated entity: every in-scope framework, "regulated entity not set"
+            scan_data = {**scan_data, PROFILE_KEY: declared_team_profile(session, team_id)}
+        elif type == "cbom" and isinstance(scan_data, dict):
+            # the D3 compliance table lists the frameworks that bind the team (staging QA Q2-03, as D14 / #485)
+            from backend.utilities.cbom_sources.regulated_entity import team_profile
+            from backend.utilities.pdf.rbi_compliance_pdf import TEAM_PROFILE_KEY
+
+            scan_data = {**scan_data, TEAM_PROFILE_KEY: team_profile(session, team_id)}
         started_at, completed_at = scan.created_at, scan.last_updated
 
     if type not in TYPE_SECTIONS:  # leakage, agent discovery...: "not supported" (400) before any status read
@@ -970,6 +1066,9 @@ def _build_scan_report(engine, team_id: int, type: str, scan_id: int, options) -
 
     with Session(engine) as session:
         branding = load_report_branding(session, team_id)
+        if type == "sbom_sca" and isinstance(scan_data, dict):
+            # the SBOM PDF lists the frameworks that bind the team, as the SBOM page does (bom_applicability)
+            scan_data = bom_applicability.with_pdf_profile("sbom_sca", scan_data, session, team_id)
     ctx = ReportContext(options=options, branding=branding, row_statuses=row_statuses)
 
     temp_pdf_file = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
@@ -1097,7 +1196,11 @@ async def reinitialize_scan(
         try:
             start_scan_payload = StartScanPayload.model_validate_json(start_scan_payload_string)
         except ValidationError as ve:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Invalid start scan payload: {ve.errors(include_input=False, include_url=False)}")
+            from backend.utilities.validation_errors import public_errors
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=jsonable_encoder(public_errors(list(ve.errors(include_input=False, include_url=False)))),
+            )
 
         # STEP [ 1 ] : =========== Check if user is in team ======================
         check_if_user_is_in_team(user.id, team_id, engine)
@@ -1146,7 +1249,11 @@ async def estimate_credits_for_scan(
         try:
             start_scan_payload = StartScanPayload.model_validate_json(start_scan_payload_string)
         except ValidationError as ve:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Invalid start scan payload: {ve.errors(include_input=False, include_url=False)}")
+            from backend.utilities.validation_errors import public_errors
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=jsonable_encoder(public_errors(list(ve.errors(include_input=False, include_url=False)))),
+            )
 
         console.print(f"Start scan payload: {safe_repr(start_scan_payload)}", style="bold yellow", markup=False)
 
@@ -1466,3 +1573,91 @@ async def generate_finding_remediation(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error generating remediation, please try again later",
         )
+
+
+class SubmitDastOtpRequest(BaseModel):
+    challenge_id: str = Field(..., min_length=1, max_length=128)
+    otp_code: str = Field(..., min_length=1, max_length=64, repr=False)
+
+
+@router.post(
+    "/{team_id}/dast/scan/{scan_id}/otp",
+    summary="Submit a live OTP code for a running interactive DAST scan",
+    dependencies=[Depends(write_limiter), access.team("scan.run")],
+)
+async def submit_dast_scan_otp(
+    team_id: int,
+    scan_id: int,
+    body: SubmitDastOtpRequest,
+    Authorization: Annotated[str | None, Header()] = None,
+):
+    from backend.utilities.dast.otp_challenge import (
+        clean_otp_submission,
+        get_live_otp_challenge,
+        submit_otp_challenge,
+    )
+
+    engine = get_db()
+    mongo_db = get_mongo_client_db()
+    user = await get_user_from_header_or_raise_exception(engine, Authorization)
+    check_if_user_is_in_team(user.id, team_id, engine)
+
+    try:
+        otp_code = clean_otp_submission(body.otp_code)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+
+    with Session(engine) as session:
+        scan = session.exec(
+            select(Scan)
+            .where(Scan.id == scan_id)
+            .where(Scan.team_id == team_id)
+            .where(Scan.scan_type == "dast")
+        ).first()
+        if scan is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DAST scan not found")
+        if scan.owner_user_id is not None and scan.owner_user_id != user.id:
+            try:
+                check_if_user_is_admin_of_team(user.id, team_id, engine)
+            except HTTPException:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Only the scan owner or a team admin can submit an OTP for this scan",
+                ) from None
+        scan_status_lower = str(scan.scan_status or "").lower()
+        if scan_status_lower not in ("started", "pending"):
+            return JSONResponse(
+                status_code=status.HTTP_409_CONFLICT,
+                content={
+                    "detail": "This scan is not currently waiting for an OTP.",
+                    "code": "otp_not_waiting",
+                },
+            )
+
+    if scan_status_lower == "pending":
+        live_challenge = get_live_otp_challenge(mongo_db, scan_id=scan_id, team_id=team_id)
+        if live_challenge is None:
+            return JSONResponse(
+                status_code=status.HTTP_409_CONFLICT,
+                content={
+                    "detail": "This scan is not currently waiting for an OTP.",
+                    "code": "otp_not_waiting",
+                },
+            )
+
+    try:
+        return submit_otp_challenge(
+            mongo_db,
+            scan_id=scan_id,
+            team_id=team_id,
+            challenge_id=body.challenge_id.strip(),
+            otp_code=otp_code,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        console.print(f"Error submitting DAST OTP for scan {scan_id}: {type(exc).__name__}", style="bold red")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Error submitting OTP, please try again later",
+        ) from None

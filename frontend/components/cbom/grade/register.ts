@@ -13,6 +13,8 @@ export interface RegisterRow {
   q_grade: string | null;
   q_label: string | null;
   q_reason: string;
+  /** the reason in the words the PDF prints (pre-staging QA 3 N13); the raw code is never shown */
+  q_reason_text?: string | null;
   label: string | null;
   asset_type: string | null;
   family: string | null;
@@ -29,6 +31,8 @@ export interface RegisterRow {
   /** engine step 3: the asset's sources' owners and the highest data classification of its systems */
   owners?: string[];
   data_classification?: string | null;
+  /** staging QA round 4 N4-02: true only on a row only deleted sources read (listed with ``scope=removed|all``) */
+  removed_from_scope?: boolean;
 }
 
 export interface RegisterPage {
@@ -41,12 +45,16 @@ export interface RegisterSummary {
   total: number;
   q_grades: Record<string, number>;
   q0_reasons: Record<string, number>;
+  /** each reason in the words the PDF prints (``qgrade.REASONS``; pre-staging QA 3 N13) */
+  reason_text?: Record<string, string>;
   q0_gaps_open: Record<string, number>;
   families: Record<string, Record<string, number>>;
   /** Q0 gap lifecycle per week (total = Q0 gaps closed); not drift's weekly_drift() events */
   closures_by_week: { week: string; total: number; by_cause: Record<string, number>; q0_gaps_opened?: number;
     q0_gaps_open_at_week_end?: number }[];
   pending_regrade: number;
+  /** the assets only deleted sources read: outside ``total`` and the list's default rows (D12 section G) */
+  removed_from_scope?: { total: number; q_grades: Record<string, number> };
   estate: { stale: boolean; stale_reason?: string | null } | null;
   model_version: string;
   server_time: string;
@@ -58,7 +66,17 @@ export interface RegisterFilters {
   family?: string;
   exposure?: string;
   source?: string;
+  /** staging QA round 4 N4-02: unset = the register's population (the rows ``summary.total`` counts and D12 prints);
+   * "removed" = only the rows only deleted sources read; "all" = both, each row flagged */
+  scope?: RegisterScope;
 }
+
+export type RegisterScope = "removed" | "all";
+export const SCOPE_OPTIONS: { value: "" | RegisterScope; label: string }[] = [
+  { value: "", label: "In scope" },
+  { value: "removed", label: "Removed from scope" },
+  { value: "all", label: "Both (removed flagged)" },
+];
 
 export interface HeatmapCell {
   family: string | null;
@@ -137,13 +155,13 @@ export async function downloadRegisterCsv(teamId: number, f: RegisterFilters, no
   const url = URL.createObjectURL(response.data as Blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = csvFileName(teamId, now);
+  a.download = csvFileName(teamId, now, f.scope);
   a.click();
   URL.revokeObjectURL(url);
 }
 
-export function csvFileName(teamId: number, now: Date): string {
-  return `quantum-risk-register-team${teamId}-${now.toISOString().slice(0, 10)}.csv`;
+export function csvFileName(teamId: number, now: Date, scope?: RegisterScope): string {
+  return `quantum-risk-register${scope ? `-${scope}` : ""}-team${teamId}-${now.toISOString().slice(0, 10)}.csv`;
 }
 
 export function useRegister(teamId: number | undefined, f: RegisterFilters) {
@@ -183,4 +201,13 @@ export function registerRows(pages: RegisterPage[] | undefined): RegisterRow[] {
 /** Closures of the last weeks as "week: n" lines, newest last (the trend line next to the distribution). */
 export function closureTrend(s: RegisterSummary | undefined): { week: string; total: number }[] {
   return (s?.closures_by_week ?? []).map((w) => ({ week: w.week, total: Number(w.total) || 0 }));
+}
+
+/** A grade reason as the register shows it: the PDF's words (``q_reason_text`` / the summary's ``reason_text``), else
+ * the code made readable. Pre-staging QA 3 N13: the UI showed "Qv exceeds internet". */
+export function reasonWords(code: string | null | undefined, text?: string | null, table?: Record<string, string>): string {
+  if (text) return text;
+  if (code && table?.[code]) return table[code];
+  const words = code ? code.replace(/_/g, " ") : "";
+  return words ? words[0].toUpperCase() + words.slice(1) : "";
 }

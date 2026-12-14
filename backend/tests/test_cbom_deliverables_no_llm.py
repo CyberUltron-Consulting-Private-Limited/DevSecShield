@@ -214,6 +214,10 @@ def _policy(path: Path) -> tuple[set[str], tuple[str, ...]]:
         backend += ("backend.utilities.cbom_sources.posture_mapper", "backend.utilities.cbom_sources.evidence")
         # D2's live collection set-up (sources by kind, ports, window, nodes, schedules): database only, no AI
         backend += ("backend.utilities.cbom_sources.methodology_facts",)
+    if path.name == "cbom_run_pdf.py":
+        # the run's status gate (``run_risk_gate``), the one rule of the run's row, card and headline (review
+        # 6112258694 of #505): a constant set and a comparison, no AI
+        backend += ("backend.utilities.cbom_sources.cbom_metrics",)
     if path.name == "cbom_methodology_text.py":
         # D2's tables generated from the product's constant registries (review #486 minor 10): grade reasons and
         # labels, fix-class texts, evidence levels, each collector's method. Constant tables, no AI, no network.
@@ -231,6 +235,8 @@ def _policy(path: Path) -> tuple[set[str], tuple[str, ...]]:
     # FIX-B2: the one unique-certificate list (D8 PDF / CSV, D7 count) and the network evidence of D7 (SSH, appliance,
     # IKE, OT, deduplicated TLS endpoints with grades): pure functions over the collection rows, no AI
     backend += ("backend.utilities.cbom_sources.cert_estate", "backend.utilities.cbom_sources.network_estate")
+    # QA Q3-10: the one table of TLS cipher-suite names (IANA and OpenSSL spellings): pure data, no AI
+    backend += ("backend.utilities.cbom_sources.tls_suites",)
     # staging QA2 M3/M4: the SOW class of a register row (from its stored grade) and the one population
     # reconciliation every CBOM document prints: pure arithmetic over the view and the register summary, no AI
     backend += ("backend.utilities.cbom_sources.sow_class", "backend.utilities.cbom_sources.reconciliation")

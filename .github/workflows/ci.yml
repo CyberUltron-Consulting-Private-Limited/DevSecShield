@@ -41,7 +41,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # The -hosted suffix (2026-11-30) keeps these runs out of the old group, where runs queued for the retired
+  # self-hosted runners held it with 0 jobs. Every job runs on GitHub-hosted runners (deploy/staging/README.md,
+  # "Runners").
+  group: ci-${{ github.event.pull_request.number || github.ref }}-hosted
   # A new push to a PR cancels the older run. On dev / staging / main a running run is not cancelled, but GitHub
   # keeps only one PENDING run per group: with several quick merges, the middle commits can end up with no result.
   # Merge-queue runs are never cancelled here (their ref is unique per queue entry). GitHub does not cancel them
@@ -51,7 +54,7 @@ concurrency:
 jobs:
   changes:
     name: changes
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'dss-vm' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -275,7 +278,7 @@ jobs:
     name: ci-selftest
     needs: changes
     if: needs.changes.outputs.pipeline == 'true'
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'dss-vm' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -342,7 +345,8 @@ jobs:
         python -m pytest tests -q -p no:cacheprovider
         -o addopts="" --durations=15 --junitxml="$GITHUB_WORKSPACE/test-reports/backend-junit.xml"
       artifact-paths: test-reports/
-      timeout-minutes: 35
+      # On GitHub's 4-vCPU runner 35m timed out mid-suite.
+      timeout-minutes: 90
 
   aibom:
     name: aibom
@@ -379,7 +383,7 @@ jobs:
     name: cbom-action
     needs: changes
     if: needs.changes.outputs.cbom-action == 'true'
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'dss-vm' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -502,7 +506,7 @@ jobs:
     name: worker-locks
     needs: changes
     if: needs.changes.outputs.worker-locks == 'true'
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'dss-vm' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -584,7 +588,7 @@ jobs:
     if: always()
     needs: [changes, ci-selftest, pr-checks, backend, aibom, cbom-action, cbom-d1, scan-node, worker, dast-worker, worker-locks,
             frontend, security, codeql, images]
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'dss-vm' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:

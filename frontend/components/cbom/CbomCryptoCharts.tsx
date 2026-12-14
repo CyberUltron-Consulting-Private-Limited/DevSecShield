@@ -20,7 +20,7 @@
  * payload is present (legacy worker scans carry none).
  */
 
-import { useId, useMemo, useState } from "react";
+import { useContext, useId, useMemo, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -76,6 +76,7 @@ import { filterFindingsByRelatedRefs } from "@/utils/relatedFindingMatch";
 import type { QuantumFields } from "@/components/cbom/quantumFilter";
 import { ComplianceMatrix, type AttestHandler, type Compliance } from "@/components/compliance/ComplianceMatrix";
 import { FRAMEWORK_GROUPS_CBOM_WITH_INDIA } from "@/components/compliance/frameworkLabels";
+import { ComplianceApplicabilityContext, teamCompliance } from "@/components/compliance/teamApplicability";
 import {
   distinctPqcFixes,
   enrichPqcMigrationFromFindings,
@@ -129,6 +130,8 @@ export interface CbomDistributions {
   algorithms: Record<string, number>;
   /** weak-crypto flags grouped by flag code (WEAK_ALGORITHM, …) */
   weakness: Record<string, number>;
+  /** the same flags by code and impact (High / Medium / Low); absent on scans stored before it */
+  weakness_impacts?: Record<string, Partial<Record<"Critical" | "High" | "Medium" | "Low", number>>>;
   /** post-quantum readiness derived from nistQuantumSecurityLevel */
   pqc: {
     quantum_vulnerable: number;
@@ -140,7 +143,7 @@ export interface CbomDistributions {
     readiness_basis?: CbomReadinessBasis | null;
     /** hybrid-KEX (classical + PQC) algorithm count (F2) */
     hybrid?: number;
-    /** NIST quantum-security-level histogram (0 = vulnerable, 1-5 = safe cat) */
+    /** NIST quantum-security-level histogram (0 = no category met: quantum-vulnerable or broken today, 1-5 = category) */
     nist_level_distribution?: Record<string, number>;
     /** one row per quantum-vulnerable algorithm — the F2 list + roadmap source */
     migration?: PqcMigrationRow[];
@@ -233,6 +236,7 @@ const WEAKNESS_LABELS: Record<string, string> = {
   HARDCODED_KEY: "Hardcoded key",
   STATIC_SALT: "Static salt",
   WEAK_KDF_ITERATIONS: "Weak KDF iterations",
+  WEAK_KDF_COST: "Weak KDF cost (scrypt)",
   WEAK_RSA_EXPONENT: "RSA exponent 3",
   WEAK_CERTIFICATE_SIGNATURE: "Weak cert signature",
   WEAK_CERTIFICATE_KEY: "Weak cert key",
@@ -241,14 +245,38 @@ const WEAKNESS_LABELS: Record<string, string> = {
   QUANTUM_VULNERABLE: "Quantum-vulnerable",
 };
 
-// Weakness codes graded Medium (a future/lower-severity exposure) — everything
-// else in the weak-crypto set is High. Mirrors the C8 scorer's severity bands
-// (QUANTUM_VULNERABLE / SELF_SIGNED_LEAF = warning/Medium; the rest = error/High).
+// Bars are coloured by the impact of the flags behind them (the engine's ``weakness_impacts``: High red, Medium
+// orange, Low yellow). A scan stored before that has the code counts only: the code's usual impact (the C8 scorer's
+// bands) is used, a Medium code orange (staging QA N2: every bar was red).
 const WEAKNESS_MEDIUM = new Set<string>([
   "QUANTUM_VULNERABLE",
   "SELF_SIGNED_LEAF",
+  "STATIC_SALT",
+  "WEAK_KDF_ITERATIONS",
+  "WEAK_KDF_COST",
+  "CUSTOM_CRYPTO",
+  "PLAINTEXT_LISTENER",
+  "DOWNGRADE_PROTECTION_MISSING",
+  "AT_REST_ENCRYPTION_WEAK",
 ]);
-const weaknessTone = (k: string) => (WEAKNESS_MEDIUM.has(k) ? C.quantumVuln : C.weak);
+export const IMPACT_TONE = { High: C.weak, Medium: C.quantumVuln, Low: "#eab308" } as const; // yellow-500 for Low
+
+export interface WeaknessBar { name: string; code: string; count: number; High: number; Medium: number; Low: number }
+
+/** One bar per weakness code, split by impact (stacked), largest first. */
+export function weaknessBars(data: Record<string, number> | undefined,
+  impacts: CbomDistributions["weakness_impacts"]): WeaknessBar[] {
+  return Object.entries(data ?? {})
+    .map(([code, count]) => {
+      const by = impacts?.[code];
+      const split = by  // a Critical bar is drawn red with High: the legend has three tones
+        ? { High: (by.Critical ?? 0) + (by.High ?? 0), Medium: by.Medium ?? 0, Low: by.Low ?? 0 }
+        : WEAKNESS_MEDIUM.has(code) ? { High: 0, Medium: count, Low: 0 } : { High: count, Medium: 0, Low: 0 };
+      return { name: labelWeakness(code), code, count, ...split };
+    })
+    .filter((d) => d.count > 0)
+    .sort((a, b) => b.count - a.count);
+}
 
 // ── asset-type breakdown (CycloneDX cryptoProperties.assetType) ──────────────
 const ASSET_TYPE_LABELS: Record<string, string> = {
@@ -277,14 +305,17 @@ const labelWeakness = (k: string) =>
   WEAKNESS_LABELS[k] ?? k.replace(/_/g, " ").toLowerCase();
 
 // ── PQC readiness (F2) ───────────────────────────────────────────────────────
-// CNSA 2.0 National Security System transition milestones (NSA public advisory,
-// 2022 — a clean-room encoding of the published timeline, not tool output). The
-// C7 grader cites the same milestones in each QUANTUM_VULNERABLE finding message.
-const CNSA_MILESTONES: Array<{ year: string; label: string }> = [
-  { year: "2025", label: "Software / firmware signing" },
-  { year: "2030", label: "Networking & traditional protocols" },
-  { year: "2033", label: "Operating systems" },
-  { year: "2035", label: "All National Security Systems" },
+// CNSA 2.0 National Security System transition timetable (NSA CNSA 2.0 advisory
+// PP-22-1338, Sept 2022, as in the D13 roadmap): each category has a "support and prefer
+// by" year and an "exclusively use by" year; NSM-10 sets 2035 for all NSS. Both years are labelled (pre-staging QA 3,
+// N15: the card mixed one year of each kind without saying which). The C7 grader cites
+// the same pairs in each QUANTUM_VULNERABLE finding message.
+export const CNSA_MILESTONES: Array<{ label: string; prefer: string | null; exclusive: string }> = [
+  { label: "Software / firmware signing", prefer: "2025", exclusive: "2030" },
+  { label: "Web browsers, servers & cloud services", prefer: "2025", exclusive: "2033" },
+  { label: "Networking equipment (VPNs, routers)", prefer: "2026", exclusive: "2030" },
+  { label: "Operating systems", prefer: "2027", exclusive: "2033" },
+  { label: "All National Security Systems", prefer: null, exclusive: "2035" },
 ];
 
 const countConfig = {
@@ -341,15 +372,9 @@ function AlgorithmDistribution({ data }: { data: Record<string, number> }) {
 }
 
 /** 2 — Weak-crypto findings: weakness flags by code, toned by severity. */
-function WeakCryptoFindings({ data }: { data: Record<string, number> }) {
-  const rows = useMemo(
-    () =>
-      Object.entries(data ?? {})
-        .map(([k, count]) => ({ name: labelWeakness(k), count, fill: weaknessTone(k) }))
-        .filter((d) => d.count > 0)
-        .sort((a, b) => b.count - a.count),
-    [data],
-  );
+function WeakCryptoFindings({ data, impacts }: { data: Record<string, number>;
+  impacts?: CbomDistributions["weakness_impacts"] }) {
+  const rows = useMemo(() => weaknessBars(data, impacts), [data, impacts]);
   return (
     <Card className="border-zinc-200 dark:border-zinc-800">
       <CardHeader>
@@ -358,7 +383,7 @@ function WeakCryptoFindings({ data }: { data: Record<string, number> }) {
           Weak-crypto findings
         <InfoTip id="cbom.chart.weak" />
         </CardTitle>
-        <CardDescription>Weak / deprecated crypto by category (High red · Medium orange)</CardDescription>
+        <CardDescription>Weak / deprecated crypto by category (High red · Medium orange · Low yellow)</CardDescription>
       </CardHeader>
       <CardContent>
         {rows.length === 0 ? (
@@ -369,11 +394,9 @@ function WeakCryptoFindings({ data }: { data: Record<string, number> }) {
               <XAxis type="number" hide />
               <YAxis dataKey="name" type="category" width={130} tickLine={false} axisLine={false} className="text-[10px]" />
               <ChartTooltip content={<ChartTooltipContent />} />
-              <Bar dataKey="count" radius={3}>
-                {rows.map((d, i) => (
-                  <Cell key={i} fill={d.fill} />
-                ))}
-              </Bar>
+              {(["High", "Medium", "Low"] as const).map((impact) => (
+                <Bar key={impact} dataKey={impact} name={impact} stackId="impact" fill={IMPACT_TONE[impact]} />
+              ))}
             </BarChart>
           </ChartContainer>
         )}
@@ -795,21 +818,32 @@ function MigrationRoadmap({
             CNSA 2.0 transition milestones
             <InfoTip id="cbom.chart.cnsa" />
           </p>
-          <ol className="flex flex-wrap gap-2">
+          <ol className="flex flex-wrap gap-2" data-testid="cnsa-milestones">
             {CNSA_MILESTONES.map((m) => (
               <li
-                key={m.year}
-                className="flex-1 min-w-[120px] rounded-md border border-zinc-200 bg-zinc-50/60 p-2 dark:border-zinc-800 dark:bg-zinc-900/40"
+                key={m.label}
+                className="flex-1 min-w-[140px] rounded-md border border-zinc-200 bg-zinc-50/60 p-2 dark:border-zinc-800 dark:bg-zinc-900/40"
               >
-                <p className="text-sm font-semibold tabular-nums text-blue-600 dark:text-blue-400">
-                  {m.year}
-                </p>
-                <p className="text-[11px] leading-tight text-zinc-600 dark:text-zinc-400">
+                <p className="text-[11px] font-medium leading-tight text-zinc-700 dark:text-zinc-300">
                   {m.label}
                 </p>
+                <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-2 text-[11px] leading-tight">
+                  {m.prefer && (
+                    <>
+                      <dt className="text-zinc-500 dark:text-zinc-400">Prefer by</dt>
+                      <dd className="font-semibold tabular-nums text-blue-600 dark:text-blue-400">{m.prefer}</dd>
+                    </>
+                  )}
+                  <dt className="text-zinc-500 dark:text-zinc-400">{m.prefer ? "Exclusively by" : "Quantum-resistant by"}</dt>
+                  <dd className="font-semibold tabular-nums text-blue-600 dark:text-blue-400">{m.exclusive}</dd>
+                </dl>
               </li>
             ))}
           </ol>
+          <p className="mt-2 text-[11px] leading-tight text-zinc-500 dark:text-zinc-400" data-testid="cnsa-faq-dates">
+            CNSA 2.0 FAQ: new national security system acquisitions compliant from 1 Jan 2027; equipment that cannot
+            support CNSA 2.0 phased out by 31 Dec 2030; CNSA 2.0 mandated from 31 Dec 2031.
+          </p>
         </div>
         {migration.length === 0 ? (
           <p className="rounded-md border border-emerald-200 bg-emerald-50/60 p-3 text-xs text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
@@ -1185,11 +1219,9 @@ function ProtocolTls({ data }: { data: Record<string, number> }) {
               <XAxis type="number" hide />
               <YAxis dataKey="name" type="category" width={90} tickLine={false} axisLine={false} className="text-[10px]" />
               <ChartTooltip content={<ChartTooltipContent />} />
-              <Bar dataKey="count" radius={3}>
-                {rows.map((d, i) => (
-                  <Cell key={i} fill={d.fill} />
-                ))}
-              </Bar>
+              {(["High", "Medium", "Low"] as const).map((impact) => (
+                <Bar key={impact} dataKey={impact} name={impact} stackId="impact" fill={IMPACT_TONE[impact]} />
+              ))}
             </BarChart>
           </ChartContainer>
         )}
@@ -1233,11 +1265,9 @@ function AssetTypeDistribution({ graph }: { graph: CbomGraph }) {
               <XAxis type="number" hide />
               <YAxis dataKey="name" type="category" width={110} tickLine={false} axisLine={false} className="text-[10px]" />
               <ChartTooltip content={<ChartTooltipContent />} />
-              <Bar dataKey="count" radius={3}>
-                {rows.map((d, i) => (
-                  <Cell key={i} fill={d.fill} />
-                ))}
-              </Bar>
+              {(["High", "Medium", "Low"] as const).map((impact) => (
+                <Bar key={impact} dataKey={impact} name={impact} stackId="impact" fill={IMPACT_TONE[impact]} />
+              ))}
             </BarChart>
           </ChartContainer>
         )}
@@ -1303,21 +1333,38 @@ function CbomComplianceMatrix({
   /** "run" (12-A): one scorecard per framework, a click opens its requirements inline */
   variant?: "run";
 }) {
+  // the frameworks that bind the team and chips named after them ("India / CERT-In" for a bank SEBI does not
+  // regulate), when the page has the server's view; without one, every framework and the pinned chips, as before
+  const team = teamCompliance(compliance, FRAMEWORK_GROUPS_CBOM_WITH_INDIA, useContext(ComplianceApplicabilityContext));
   if (variant === "run") {
-    return <ComplianceScorecards compliance={compliance} groups={FRAMEWORK_GROUPS_CBOM_WITH_INDIA} onAttest={onAttest} />;
+    const cards = <ComplianceScorecards compliance={team.compliance} groups={team.groups} onAttest={onAttest} />;
+    if (!team.note) return cards;
+    return (
+      <div className="space-y-2" data-testid="cbom-compliance-team">
+        {cards}
+        <p className="text-xs text-zinc-500" data-testid="cbom-applicability-note">{team.note}</p>
+      </div>
+    );
   }
-  return (
+  const matrix = (
     <ComplianceMatrix
-      compliance={compliance}
+      compliance={team.compliance}
       title="Crypto compliance readiness"
       icon="scale"
-      groups={FRAMEWORK_GROUPS_CBOM_WITH_INDIA}
+      groups={team.groups}
       defaultGroup="all"
       enableFailingOnly
       enableAttestation
       onAttest={onAttest}
       className="border-zinc-200 dark:border-zinc-800 col-span-full"
     />
+  );
+  if (!team.note) return matrix;
+  return (
+    <div className="col-span-full space-y-2" data-testid="cbom-compliance-team">
+      {matrix}
+      <p className="text-xs text-zinc-500" data-testid="cbom-applicability-note">{team.note}</p>
+    </div>
   );
 }
 
@@ -1442,7 +1489,7 @@ export function CbomCryptoCharts({
     const cell = "min-w-0 [&>[data-slot=card]]:h-full";
     const cards = [
       has("algorithms") && <div key="algorithms" className={cell}><AlgorithmDistribution data={distributions.algorithms} /></div>,
-      has("weak") && <div key="weak" className={cell}><WeakCryptoFindings data={distributions.weakness} /></div>,
+      has("weak") && <div key="weak" className={cell}><WeakCryptoFindings data={distributions.weakness} impacts={distributions.weakness_impacts} /></div>,
       has("readiness") && (
         <div key="readiness" className={cell}>
           <PqcReadinessGauge pqc={distributions.pqc} rows={inventory ?? findings} scope={readinessScope} />
@@ -1496,7 +1543,7 @@ export function CbomCryptoCharts({
       {row1 && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {has("algorithms") && <AlgorithmDistribution data={distributions.algorithms} />}
-          {has("weak") && <WeakCryptoFindings data={distributions.weakness} />}
+          {has("weak") && <WeakCryptoFindings data={distributions.weakness} impacts={distributions.weakness_impacts} />}
           {has("readiness") && <PqcReadinessGauge pqc={distributions.pqc} rows={inventory ?? findings} scope={readinessScope} />}
         </div>
       )}

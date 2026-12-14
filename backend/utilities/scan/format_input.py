@@ -25,13 +25,24 @@ async def _require_public_target(url: str | None, what: str) -> None:
 
 
 async def require_public_targets(scan_type: scan_types, start_scan_payload: StartScanPayload) -> None:
-    """#53: what an MCP scan (server URL) or a custom LLM scan (model URI) will connect to, as a 400. Run here for every
-    estimate, start and reinitialize, and by /start before it charges (a stored estimate is charged before dispatch).
-    A vendor model's URI is the worker's own template, not customer input."""
+    """#53: what an MCP scan (server URL), custom LLM scan (model URI), or manual DAST scan will connect to, as a 400.
+    Run before charging credits on /start. DAST uses assert_manual_dast_allowed (preserving DAST_ALLOWED_PRIVATE)."""
     if scan_type == "mcp" and start_scan_payload.mcp:
         await _require_public_target(start_scan_payload.mcp.server_url, "MCP server URL")
     elif scan_type == "llm" and start_scan_payload.llm and start_scan_payload.llm.model_type == "custom":
         await _require_public_target(start_scan_payload.llm.model_uri, "Model URI")
+    elif scan_type == "dast" and start_scan_payload.dast:
+        dast = start_scan_payload.dast
+        try:
+            await asyncio.to_thread(
+                assert_manual_dast_allowed,
+                dast.target_url,
+                dast.auth.login_url if dast.auth else None,
+                dast.additional_urls_to_scan,
+                dast.auth.session_check_url if dast.auth else None,
+            )
+        except DastSsrfError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
 
 
 def _require_zip(data: bytes) -> None:
@@ -200,13 +211,14 @@ async def format_input_for_scan(
                     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="DAST context is required")
                 # Manual estimate and start: the profile-scan URL rule (utilities/dast/ssrf.py), before any worker
                 # crawls a customer-named URL.
-                dast = start_scan_payload.dast
-                try:
-                    assert_manual_dast_allowed(dast.target_url, dast.auth.login_url if dast.auth else None,
-                                               dast.additional_urls_to_scan)
-                except DastSsrfError as exc:
-                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
-                scan_kwargs["dast_dict_context"] = start_scan_payload.dast.model_dump()
+                await require_public_targets(scan_type, start_scan_payload)
+                from backend.utilities.dast.auth_crypto import _selected_keys
+
+                dast_dump = start_scan_payload.dast.model_dump()
+                if isinstance(dast_dump.get("auth"), dict):
+                    raw_auth = dast_dump["auth"]
+                    dast_dump["auth"] = {k: raw_auth.get(k) for k in _selected_keys(raw_auth)}
+                scan_kwargs["dast_dict_context"] = dast_dump
                 console.print(
                     f"DAST kwargs assembled target={redact_secrets(start_scan_payload.dast.target_url)} "
                     f"max_urls={start_scan_payload.dast.max_urls} (auth redacted)",
@@ -289,6 +301,10 @@ async def format_input_for_scan(
                         "bucket_name": s3_upload_response["bucket"],
                         "object_name": s3_upload_response["object_name"],
                     }
+                    # the archive's file name: a flat upload's repository is named after it, never after the worker's
+                    # random extraction directory (review 6235087631 of #556, m1)
+                    if getattr(uploaded_file, "filename", None):
+                        zip_context["upload_name"] = str(uploaded_file.filename)[:200]
                     scan_kwargs["zip_dict_context"] = zip_context
                 elif start_scan_payload.ai_bom.repo_context:
                     scan_kwargs["repo_dict_context"] = start_scan_payload.ai_bom.repo_context.model_dump()

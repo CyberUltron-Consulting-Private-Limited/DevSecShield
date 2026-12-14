@@ -34,7 +34,9 @@ def test_inspection_needs_a_proxy_and_its_ca_on_create(api, world):  # noqa: F81
                         ({"proxy_tls_inspect": True, "proxy_url": PROXY}, "proxy_ca_pem"),
                         ({"proxy_tls_inspect": True, "proxy_ca_pem": ca}, "proxy_url")):
         r = api("POST", NODES, json={"name": f"n-{field}-{len(body)}", **body})
-        assert r.status_code in (400, 422) and field in r.text, (body, r.text)
+        # staging QA stg3 lane q4 item 12: the field is named once, by its label ("Proxy URL: ...")
+        label = {"proxy_url": "Proxy URL", "proxy_ca_pem": "Proxy CA certificate"}[field]
+        assert r.status_code in (400, 422) and label in r.text, (body, r.text)
     ok = api("POST", NODES, json={"name": "inspected", "proxy_url": PROXY, "proxy_ca_pem": ca, "proxy_tls_inspect": True})
     assert ok.status_code == 201, ok.text
     node = ok.json()["node"]

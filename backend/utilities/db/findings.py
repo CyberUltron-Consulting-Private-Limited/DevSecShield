@@ -236,6 +236,9 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
                 "crypto_strength": fd.get("crypto_strength", ""),
                 "key_size": fd.get("key_size"),
                 "quantum_safe": fd.get("quantum_safe", False),
+                # with quantum_safe false and a weak strength, false here means "Broken today" (MD5), not
+                # quantum-vulnerable (G-D3-6); absent on rows stored before it
+                "quantum_vulnerable": fd.get("quantum_vulnerable"),
                 "location": fd.get("location", ""),
                 "snippet": fd.get("snippet", ""),
                 "remediation": finding.get("remediation", None),
@@ -257,15 +260,18 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
 
     elif scan_type == "ai_bom":
         from backend.utilities.cbom_sources.cbom_rows import display_row
+        from backend.utilities.dashboard.aibom_secret import remask, restore_secret_row
 
         findings_fetched = get_findings_for_scan_id(scan_id=scan_id)
         for finding in findings_fetched:
-            fd = display_row(finding.get("finding_data", {}))
+            # a key stored before readable names: its label and the rotate / revoke fix (review 6235087631, m2)
+            fd = restore_secret_row(display_row(finding.get("finding_data", {})))
             findings.append({
                 "id": str(finding["_id"]),
                 "jira_issue_key": _jira_issue_key(finding),
                 "title": fd.get("title", ""),
-                "description": fd.get("description", ""),
+                # a stored mask keeps at most 4 characters of a key (QA stg3 Q3-07)
+                "description": remask(fd.get("description", "")),
                 "impact": fd.get("impact") or "low",
                 "risk_score": aibom_finding_risk_score(fd),
                 "status": finding.get("finding_status", "open"),
@@ -274,11 +280,18 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
                 "owasp_top_10_llm": fd.get("owasp_top_10_llm", []),
                 "suggested_fix": fd.get("suggested_fix", ""),
                 "asset_name": fd.get("component_name", ""),
+                # the engine's component id: "Risk by Component" names its bars by it (QA stg3 Q3-08)
+                "bom_ref": fd.get("bom_ref"),
                 "asset_type": fd.get("component_type", ""),
+                # the engine kind: a provider-served model is external_provider and still a model (QA round 2)
+                "asset_kind": fd.get("component_kind", ""),
                 "provider": resolve_aibom_provider(fd),
                 "framework": fd.get("framework", ""),
                 "version": fd.get("version", ""),
                 "license_type": resolve_aibom_license(fd),
+                "license_status": fd.get("license_status", ""),
+                # a model chosen at run time: its candidates, each with its provider (review 6066180782 of #498)
+                "model_candidates": fd.get("model_candidates") or [],
                 "risk_category": fd.get("risk_category", ""),
                 "location": fd.get("location", ""),
                 "snippet": fd.get("snippet", ""),

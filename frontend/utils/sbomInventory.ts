@@ -69,12 +69,15 @@ function identityKey(comp: CdxComponent): string {
   return `${(comp.name || "").trim().toLowerCase()}@${(comp.version || "").trim().toLowerCase()}`;
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "3 Dec 2026": a date no reader can take for another (MM.DD.YY read 12.03.26 as 12 March; staging QA r3 m-Q2-16). */
 export function formatBomDate(iso: string | undefined): string {
   const raw = (iso || "").trim();
   const day = raw.slice(0, 10);
-  const parts = day.split("-");
-  if (parts.length === 3 && parts[0].length === 4) {
-    return `${parts[1]}.${parts[2]}.${parts[0].slice(2)}`;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12) {
+    return `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}`;
   }
   return dash(day);
 }
@@ -101,6 +104,7 @@ export function componentVersionText(comp: { version?: string; properties?: { na
 }
 
 const GITHUB_MIT_ORGS = new Set(["actions", "github", "pypa"]);
+const GITHUB_OWN_ORGS = new Set(["actions", "github"]);
 
 function licenseText(comp: CdxComponent): string {
   const bits: string[] = [];
@@ -120,19 +124,19 @@ function githubOrg(purl: string | undefined): string {
   return body.slice("pkg:github/".length).split("@")[0].split("/")[0] || "";
 }
 
+// Package registries distribute components; they are not their supplier (staging QA round 3, m-Q2-15): the table
+// shows "—" rather than "PyPI", as the NTIA / CERT-In supplier checks count it.
+const REGISTRIES = new Set(["pypi", "pypi.org", "npm", "npmjs", "maven", "maven central", "nuget", "crates.io", "go",
+                            "rubygems", "hex", "packagist", "debian", "alpine", "rpm", "github"]);
+
 function supplierText(comp: CdxComponent): string {
-  if (githubOrg(comp.purl)) return "GitHub";
+  const org = githubOrg(comp.purl);
+  if (org) return GITHUB_OWN_ORGS.has(org.toLowerCase()) ? "GitHub" : org;
   const s = comp.supplier;
-  if (typeof s === "string" && s.trim()) return s.trim();
-  if (s && typeof s === "object" && s.name?.trim()) {
-    const name = s.name.trim();
-    if (name.toLowerCase() === "actions") return "GitHub";
-    return name;
-  }
-  if (comp.publisher?.trim()) return comp.publisher.trim();
+  const named = (typeof s === "string" ? s : s && typeof s === "object" ? s.name || "" : "").trim()
+    || (comp.publisher || "").trim();
+  if (named && !REGISTRIES.has(named.toLowerCase())) return named.toLowerCase() === "actions" ? "GitHub" : named;
   const purl = canonicalPurl(comp.purl);
-  if (purl.startsWith("pkg:pypi/")) return "PyPI";
-  if (purl.startsWith("pkg:npm/")) return "npm";
   if (purl.startsWith("pkg:maven/")) {
     const rest = purl.slice("pkg:maven/".length).split("@")[0];
     return rest.includes("/") ? rest.split("/").slice(0, -1).join("/") : rest || "Maven";
@@ -213,12 +217,29 @@ export function overallComplianceFromBom(bom: unknown): SbomComplianceStatus {
 // the PDF's minimum-elements table counts the same way (backend/utilities/compliance/sbom_minimum_elements.py)
 const UNKNOWN_LICENCE = new Set(["", "noassertion", "none", "unknown", "not_declared", "licenseref-not-declared"]);
 
-export type BomCoverage = { total: number; licensed: number; hashed: number; registry: string };
+export type BomCoverage = { total: number; licensed: number; hashed: number; registry: string; graph: string };
 
 /**
  * How many components carry a licence and a hash (review 6032108510 M-1): an offline scan resolves fewer, and the
  * licence-risk checks report the unlicensed ones as not assessed, so the table says how complete it is.
  */
+/** The page's words for ``dss:dependency_graph`` (merge_inventory.graph_completeness). */
+export function graphStateText(graph: string): string {
+  switch (graph) {
+    case "declared":
+    case "complete":
+      return "Dependency graph: complete";
+    case "partial":
+      return "Dependency graph: partial";
+    case "flat":
+      return "Dependency graph: flat (direct only)";
+    case "none":
+      return "Dependency graph: none declared";
+    default:
+      return "";
+  }
+}
+
 export function bomCoverage(bom: unknown): BomCoverage {
   const doc = (bom && typeof bom === "object" ? bom : {}) as CdxBom;
   const comps = (Array.isArray(doc.components) ? doc.components : []).filter(
@@ -234,7 +255,9 @@ export function bomCoverage(bom: unknown): BomCoverage {
     (Array.isArray(c.hashes) ? c.hashes : []).some((h) => String(h?.content || "").trim()),
   ).length;
   const registry = (doc.metadata?.properties || []).find((p) => p?.name === "dss:registry")?.value || "";
-  return { total: comps.length, licensed, hashed, registry };
+  // the dependency graph's state as the worker recorded it (declared / partial / flat / none; "" on an older SBOM)
+  const graph = (doc.metadata?.properties || []).find((p) => p?.name === "dss:dependency_graph")?.value || "";
+  return { total: comps.length, licensed, hashed, registry, graph };
 }
 
 function nameByRef(bom: CdxBom): Map<string, string> {
@@ -330,7 +353,10 @@ function relationshipText(
   if (ref && ref === bom.metadata?.component?.["bom-ref"]) return `Primary${via}`;
   const parentRef = parents.get(ref);
   const parentName = parentRef ? names.get(parentRef) || appName : "";
-  if (parentName) return `Included in ${parentName}${via}`;
+  // direct / transitive when the declared graph says so (staging QA round 3, m-Q2-16)
+  const rootRef = bom.metadata?.component?.["bom-ref"];
+  if (parentRef && rootRef && parentRef === rootRef) return `Direct dependency of ${appName || parentName}${via}`;
+  if (parentName) return `${rootRef ? "Transitive, via" : "Included in"} ${parentName}${via}`;
   if (githubOrg(comp.purl) && appName) return `GitHub Action included in ${appName}${via}`;
   if (appName) return `Third-party library included in ${appName}${via}`;
   return files.length ? `Used in ${files.join(", ")}` : "Third-party library";

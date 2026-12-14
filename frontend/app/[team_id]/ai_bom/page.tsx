@@ -30,6 +30,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
+import { RISK_TIER_LABELS, matchesRiskTier, postureScore, postureSortValue, riskCellHint, riskCellText, riskScopeNames, riskScopeText, riskTone, toneScore } from "@/utils/riskPosture";
 import { Plus, MoreVertical, Pencil, Trash2, RefreshCcw, Loader2, Eye, Clock, CheckCircle, CalendarPlus, CalendarCheck, Search, X, GitBranch, FileArchive, MinusCircle, Shield, AlertTriangle, Activity, ChevronDown, ArrowUpDown, Check, Filter, DollarSign, TrendingUp, TrendingDown, Bot, Database, Cloud, Scale } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { singleFlight } from "@/utils/single_flight";
@@ -76,10 +77,12 @@ import {
   YAxis,
 } from "recharts";
 import { IfAllowed } from "@/components/rbac/team-access";
+import { readinessHint, readinessText, readinessTone, unlicensedHint } from "@/components/ai-bom/aibomCards";
+import { assetTypeLabel, licenceFill, licenceLabel, providerLabel } from "@/components/ai-bom/aibomDisplay";
 
 type ScanStatus = "pending" | "started" | "retry" | "failure" | "success" | "not_started" | "cancelled";
 
-/** Risk score tiers for filtering: Critical ≥9, High 7–9, Medium 5–7, Low <5 */
+/** Risk score tiers for filtering, on the grade bands of the one 0-100 score (utils/riskPosture) */
 type RiskScoreFilter = "all" | "critical" | "high" | "medium" | "low";
 type TableSortBy =
   | "none"
@@ -108,19 +111,13 @@ const SORT_BY_LABELS: Record<TableSortBy, string> = {
   credits_asc: "Credits (low first)",
 };
 
+/** The scan's one 0-100 risk score (risk_posture), as its results card, its page and its PDF (Rule P); null: no score. */
 function getDisplayRiskScore(c: AIBOMConversation): number | null {
-  if (c.average_risk_score == null) return null;
-  return Math.round(Math.min(10, Math.max(0, c.average_risk_score)) * 10) / 10;
+  return postureScore(c);
 }
 
 function matchesRiskScoreFilter(score: number | null, filter: RiskScoreFilter): boolean {
-  if (filter === "all") return true;
-  if (score == null) return false;
-  if (filter === "critical") return score >= 9;
-  if (filter === "high") return score >= 7 && score < 9;
-  if (filter === "medium") return score >= 5 && score < 7;
-  if (filter === "low") return score < 5;
-  return true;
+  return matchesRiskTier(score, filter);
 }
 
 /** Backend `info` is often `{ current: number }` (progress), not a string — never render the object as a React child. */
@@ -151,7 +148,7 @@ function AIBOMScanListDashboard({ dashboardData }: { dashboardData: AiBomScanDas
   // Asset type distribution for bar chart
   const assetTypeData = useMemo(() => {
     return Object.entries(dashboardData.asset_type_distribution)
-      .map(([name, count]) => ({ name: name.replace(/_/g, " "), count, fill: "hsl(220 70% 50%)" }))
+      .map(([name, count]) => ({ name: assetTypeLabel(name), count, fill: "hsl(220 70% 50%)" }))
       .filter((d) => d.count > 0)
       .sort((a, b) => b.count - a.count);
   }, [dashboardData.asset_type_distribution]);
@@ -161,26 +158,20 @@ function AIBOMScanListDashboard({ dashboardData }: { dashboardData: AiBomScanDas
   // Provider distribution for bar chart
   const providerData = useMemo(() => {
     return Object.entries(dashboardData.provider_distribution)
-      .map(([name, count]) => ({ name: name.replace(/_/g, " "), count, fill: "hsl(280 65% 55%)" }))
+      .map(([name, count]) => ({ name: providerLabel(name), count, fill: "hsl(280 65% 55%)" }))
       .filter((d) => d.count > 0)
       .sort((a, b) => b.count - a.count);
   }, [dashboardData.provider_distribution]);
 
   // License distribution for bar chart
   const licenseData = useMemo(() => {
-    const COLORS = [
-      "hsl(220 70% 50%)",
-      "hsl(142 71% 45%)",
-      "hsl(45 93% 47%)",
-      "hsl(0 72% 51%)",
-      "hsl(280 65% 55%)",
-      "hsl(190 80% 45%)",
-    ];
+    
+    // coloured by what the licence allows, never by position (QA stg3 Q3-14)
     return Object.entries(dashboardData.license_distribution)
-      .map(([name, count], i) => ({
-        name: name.charAt(0).toUpperCase() + name.slice(1),
+      .map(([name, count]) => ({
+        name,
         count,
-        fill: COLORS[i % COLORS.length],
+        fill: licenceFill(name),
       }))
       .filter((d) => d.count > 0);
   }, [dashboardData.license_distribution]);
@@ -263,6 +254,7 @@ function AIBOMScanListDashboard({ dashboardData }: { dashboardData: AiBomScanDas
               <div>
                 <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Unlicensed <InfoTip id="aibom.kpi.unlicensed" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_unlicensed_assets}</p>
+                {unlicensedHint(card) && <p className="text-[11px] text-zinc-500">{unlicensedHint(card)}</p>}
               </div>
             </div>
           </CardContent>
@@ -270,12 +262,14 @@ function AIBOMScanListDashboard({ dashboardData }: { dashboardData: AiBomScanDas
         <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
           <CardContent className="p-0">
             <div className="flex flex-col items-start gap-2">
-              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${card.governance_readiness_score >= 70 ? "bg-green-500/15 dark:bg-green-500/10" : card.governance_readiness_score >= 40 ? "bg-amber-500/15 dark:bg-amber-500/10" : "bg-red-500/15 dark:bg-red-500/10"}`}>
-                <Shield className={`h-4 w-4 ${card.governance_readiness_score >= 70 ? "text-green-500" : card.governance_readiness_score >= 40 ? "text-amber-500" : "text-red-500"}`} />
+              {/* the regulatory checks of the scans, the PDF's basis: never green while a check fails (QA3 N4) */}
+              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${readinessTone(card).box}`}>
+                <Shield className={`h-4 w-4 ${readinessTone(card).icon}`} />
               </div>
               <div>
                 <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Governance Readiness <InfoTip id="aibom.kpi.governance" /></p>
-                <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.governance_readiness_score}%</p>
+                <p className="text-xl font-bold text-zinc-900 dark:text-white" data-testid="aibom-kpi-governance">{readinessText(card)}</p>
+                {readinessHint(card) && <p className="text-[11px] text-zinc-500">{readinessHint(card)}</p>}
               </div>
             </div>
           </CardContent>
@@ -283,12 +277,21 @@ function AIBOMScanListDashboard({ dashboardData }: { dashboardData: AiBomScanDas
         <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
           <CardContent className="p-0">
             <div className="flex flex-col items-start gap-2">
-              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${card.average_risk_score >= 7 ? "bg-red-500/15 dark:bg-red-500/10" : card.average_risk_score >= 5 ? "bg-amber-500/15 dark:bg-amber-500/10" : "bg-green-500/15 dark:bg-green-500/10"}`}>
-                <Activity className={`h-4 w-4 ${card.average_risk_score >= 7 ? "text-red-500" : card.average_risk_score >= 5 ? "text-amber-500" : "text-green-500"}`} />
+              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(toneScore(card)).box}`}>
+                <Activity className={`h-4 w-4 ${riskTone(toneScore(card)).icon}`} />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Avg Risk Score <InfoTip id="aibom.kpi.avg_risk" /></p>
-                <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.average_risk_score?.toFixed(1) ?? "N/A"}</p>
+                {/* the one risk score (0-100, grade, words) over the latest scan of each target, as the rows and the PDF */}
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Risk score <InfoTip id="aibom.kpi.avg_risk" /></p>
+                <p className="text-xl font-bold text-zinc-900 dark:text-white" data-testid="aibom-kpi-risk-score">{riskCellText(card)}</p>
+                {riskCellHint(card) && <p className="text-[11px] text-zinc-500">{riskCellHint(card)}</p>}
+                {riskScopeText(card) && <p className="text-[11px] text-zinc-500" data-testid="risk-scope" title={riskScopeNames(card) ?? undefined}>{riskScopeText(card)}</p>}
+                {/* scans a scanner did not finish (review 6063929550 of #498, R5-M2) */}
+                {(card.partial_scans ?? 0) > 0 && (
+                  <p className="text-xs text-amber-600 dark:text-amber-400" data-testid="aibom-partial-scans">
+                    Includes {card.partial_scans} partial scan{card.partial_scans === 1 ? "" : "s"}
+                  </p>
+                )}
               </div>
             </div>
           </CardContent>
@@ -420,7 +423,8 @@ function AIBOMScanListDashboard({ dashboardData }: { dashboardData: AiBomScanDas
               <ChartContainer config={barConfig} className="h-[280px] w-full">
                 <BarChart data={licenseData}>
                   <CartesianGrid vertical={false} />
-                  <XAxis dataKey="name" tickLine={false} axisLine={false} tickMargin={8} />
+                  <XAxis dataKey="name" tickLine={false} axisLine={false} tickMargin={8}
+                    tickFormatter={(v: string) => licenceLabel(String(v), 16)} />
                   <YAxis tickLine={false} axisLine={false} allowDecimals={false} />
                   <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
                   <Bar dataKey="count" radius={[4, 4, 0, 0]}>
@@ -461,10 +465,10 @@ function AIBOMScanListDashboard({ dashboardData }: { dashboardData: AiBomScanDas
                     {dashboardData.top_risks.slice(0, 10).map((risk, i) => (
                       <TableRow key={i}>
                         <TableCell className="font-medium text-zinc-900 dark:text-zinc-100">{risk.asset_name}</TableCell>
-                        <TableCell className="text-zinc-600 dark:text-zinc-400">{risk.asset_type?.replace(/_/g, " ")}</TableCell>
-                        <TableCell className="text-zinc-600 dark:text-zinc-400">{risk.provider}</TableCell>
+                        <TableCell className="text-zinc-600 dark:text-zinc-400">{assetTypeLabel(risk.asset_type)}</TableCell>
+                        <TableCell className="text-zinc-600 dark:text-zinc-400">{providerLabel(risk.provider)}</TableCell>
                         <TableCell>
-                          <Badge variant="outline" className="border-zinc-500/50 text-zinc-600 dark:text-zinc-400">{risk.license_type}</Badge>
+                          <Badge variant="outline" title={risk.license_type} className="border-zinc-500/50 text-zinc-600 dark:text-zinc-400">{licenceLabel(risk.license_type)}</Badge>
                         </TableCell>
                         <TableCell className="text-zinc-600 dark:text-zinc-400 max-w-[200px] truncate" title={risk.impact}>{risk.impact}</TableCell>
                       </TableRow>
@@ -604,8 +608,9 @@ export default function AIBOMPage() {
     .sort((a, b) => {
       if (sortBy === "created_asc") return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
       if (sortBy === "created_desc") return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-      const scoreA = getDisplayRiskScore(a) ?? -1;
-      const scoreB = getDisplayRiskScore(b) ?? -1;
+      // the score, then the uncapped weighted sum: scans the score cannot tell apart (4 Highs vs 1000) still sort
+      const scoreA = postureSortValue(a);
+      const scoreB = postureSortValue(b);
       if (sortBy === "risk_desc") return scoreB - scoreA;
       if (sortBy === "risk_asc") return scoreA - scoreB;
       const credA = a.estimated_credits != null ? Number(a.estimated_credits) : -1;
@@ -629,8 +634,9 @@ export default function AIBOMPage() {
       <div className="flex-1 p-8 overflow-auto">
         <div className="max-w-7xl mx-auto">
           {/* Header */}
-          <div className="flex items-center justify-between mb-6">
-            <div>
+          {/* stacked below sm, as the CBOM list (QA stg4 q3 Q3-14: at 390 the title wrapped a word per line) */}
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between mb-6">
+            <div className="min-w-0">
               <h1 className="text-3xl font-bold text-zinc-900 dark:text-white mb-2">AI BOM Scans</h1>
               <p className="text-zinc-600 dark:text-zinc-400">AI Bill of Materials — analyze AI assets, providers, and governance readiness across your codebase.</p>
             </div>
@@ -729,19 +735,19 @@ export default function AIBOMPage() {
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("critical")}>
                           {riskScoreFilter === "critical" ? <Check className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4 text-red-500" />}
-                          Critical (≥9)
+                          {RISK_TIER_LABELS.critical}
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("high")}>
                           {riskScoreFilter === "high" ? <Check className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4 text-orange-500" />}
-                          High (7–9)
+                          {RISK_TIER_LABELS.high}
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("medium")}>
                           {riskScoreFilter === "medium" ? <Check className="h-4 w-4" /> : <Shield className="h-4 w-4 text-amber-500" />}
-                          Medium (5–7)
+                          {RISK_TIER_LABELS.medium}
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("low")}>
                           {riskScoreFilter === "low" ? <Check className="h-4 w-4" /> : <Shield className="h-4 w-4 text-blue-500" />}
-                          Low (&lt;5)
+                          {RISK_TIER_LABELS.low}
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
@@ -868,6 +874,15 @@ export default function AIBOMPage() {
                               <TableCell className="text-sm">
                                 <div className="flex flex-col gap-1.5">
                                   {getStatusBadge(conversation.scan_status as ScanStatus)}
+                                  {conversation.completeness === "partial" && (
+                                    <span
+                                      className="w-fit rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+                                      data-testid="aibom-row-partial"
+                                      title="A scanner did not finish: the grade is withheld"
+                                    >
+                                      Partial: scan incomplete
+                                    </span>
+                                  )}
                                   {progress != null && conversation.scan_status !== "success" && conversation.scan_status !== "failure" && (
                                     <div className="flex items-center gap-2">
                                       <Progress value={progress} className="h-1.5 flex-1" />
@@ -896,8 +911,9 @@ export default function AIBOMPage() {
                                   </div>
                                 ) : "—"}
                               </TableCell>
-                              <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm tabular-nums">
-                                {getDisplayRiskScore(conversation) != null ? getDisplayRiskScore(conversation)!.toFixed(1) : "—"}
+                              {/* the reason for "Not assessed" or "incomplete", the band words of a score (review 6127363316 n1) */}
+                              <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm tabular-nums" title={riskCellHint(conversation) ?? undefined}>
+                                {riskCellText(conversation)}
                               </TableCell>
                               <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm max-w-[160px]" title={conversation.repo_url ?? undefined}>
                                 {conversation.zip_file_used ? (

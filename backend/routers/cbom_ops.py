@@ -145,9 +145,21 @@ def _run_changes(engine, team_id: int, run_id: int, limit: int) -> dict:
         # left out by the never-scan list (CB-11): "excluded" by policy, apart from both
         unread = DRIFT.run_unread(session, run) if run.status in DRIFT.FINISHED else {"not_read": [], "excluded": []}
         not_read, excluded = unread["not_read"], unread["excluded"]
+        # staging QA2 Q1-09 (open in round 3): a certificate whose subject spelling changed is no removal and addition
+        hidden, relabelled = DRIFT.relabel_pairs(session.exec(select(CbomDriftEvent).where(
+            CbomDriftEvent.team_id == team_id, CbomDriftEvent.run_id == run.id,
+            CbomDriftEvent.kind.in_(["removed_asset", "new_asset", "resolved", "opened"]))).all())  # type: ignore[attr-defined]
+        counts = _counts(session, team_id, run_id=run.id)
+        if hidden:
+            for kind, n in session.exec(select(CbomDriftEvent.kind, func.count()).where(
+                    CbomDriftEvent.id.in_(sorted(hidden))).group_by(CbomDriftEvent.kind)).all():  # type: ignore[union-attr]
+                counts[kind] = counts.get(kind, 0) - int(n)
+            counts = {k: v for k, v in counts.items() if v > 0}
+        events = [e for e in _events(session, team_id, run_id=run.id, limit=limit + len(hidden))
+                  if e["id"] not in hidden][:limit]
         return {"run_id": run.id, "status": run.status, "recorded": run.drift_at is not None,
-                "recorded_at": iso_z(run.drift_at), "counts": _counts(session, team_id, run_id=run.id),
-                "events": _events(session, team_id, run_id=run.id, limit=limit),
+                "recorded_at": iso_z(run.drift_at), "counts": counts,
+                "events": events, "collector_changes": relabelled,
                 "not_read": not_read[:limit], "not_read_count": len(not_read),
                 "excluded": excluded[:limit], "excluded_count": len(excluded)}
 
@@ -293,6 +305,9 @@ def _timing(s: CbomCollectionSchedule) -> tuple:
     return s.enabled, s.frequency, s.time_of_day, s.weekday, s.monthday
 
 
+SOURCE_IDS_REQUIRED = "source_ids: choose at least one source to scan; a schedule never scans every source by default"
+
+
 def _apply_schedule(session: Session, team_id: int, user_id: int, s: CbomCollectionSchedule, fields: dict[str, Any],
                     now) -> None:
     timing = _timing(s)
@@ -301,8 +316,13 @@ def _apply_schedule(session: Session, team_id: int, user_id: int, s: CbomCollect
             setattr(s, key, fields[key])
     if "include" in fields and fields["include"] is not None:
         s.include = fields["include"]
-    if "source_ids" in fields:
-        ids = sorted({int(i) for i in fields["source_ids"] or []})
+    if s.id is None or "source_ids" in fields:
+        ids = sorted({int(i) for i in fields.get("source_ids") or []})
+        # staging QA stg4 N3: a missing or empty list meant "every source of the ticked groups" (every network range,
+        # public test ranges included). A schedule now names its sources; a legacy all-source schedule can still be
+        # paused, resumed or renamed, but not saved with an empty list again.
+        if not ids:
+            raise HTTPException(status_code=422, detail=SOURCE_IDS_REQUIRED)
         if ids:
             found = set(session.exec(select(CbomCollectionSource.id).where(
                 CbomCollectionSource.team_id == team_id, CbomCollectionSource.id.in_(ids))).all())  # type: ignore[union-attr]
@@ -310,11 +330,11 @@ def _apply_schedule(session: Session, team_id: int, user_id: int, s: CbomCollect
                 raise HTTPException(status_code=400, detail="source_ids: a source was not found in this team")
         s.source_ids = ids
     if s.frequency == "weekly" and s.weekday is None:
-        raise HTTPException(status_code=400, detail="weekday: choose the day of the week (0 = Monday)")
+        raise HTTPException(status_code=400, detail="Weekday: choose the day of the week (0 = Monday)")
     if s.frequency == "monthly" and s.monthday is None:
-        raise HTTPException(status_code=400, detail="monthday: choose the day of the month (1-28)")
+        raise HTTPException(status_code=400, detail="Day of month: choose the day of the month (1-28)")
     if not any((s.include or {}).values()):
-        raise HTTPException(status_code=400, detail="include: choose at least one group to scan")
+        raise HTTPException(status_code=400, detail="Include: choose at least one group to scan")
     if "soc_ack" in fields and fields["soc_ack"] is not None:
         s.soc_ack_by, s.soc_ack_at = (user_id, now) if fields["soc_ack"] else (None, None)
     if (s.include or {}).get("network") and s.soc_ack_at is None:
@@ -428,10 +448,17 @@ async def delete_schedule(team_id: TeamId, schedule_id: ObjectId, Authorization:
 
 # ============================================================================ remediation waves
 def _waves_summary(items: list[dict]) -> dict:
+    """``by_wave`` counts the run's assets per wave; an asset only a since-deleted source read is listed (flagged
+    ``source_deleted``, its plan kept) but counted apart as ``deleted_source`` (review 6151400288 M1: the waves said 57
+    where the posture said 56)."""
     by_wave: dict[str, int] = {}
+    deleted = 0
     for item in items:
+        if item.get("source_deleted"):
+            deleted += 1
+            continue
         by_wave[str(item["wave"] or "none")] = by_wave.get(str(item["wave"] or "none"), 0) + 1
-    return {"by_wave": by_wave, "labels": {str(k): v for k, v in WAVES.WAVE_LABEL.items()},
+    return {"by_wave": by_wave, "deleted_source": deleted, "labels": {str(k): v for k, v in WAVES.WAVE_LABEL.items()},
             "rules": {str(k): v for k, v in WAVES.WAVE_RULE.items()}}
 
 
@@ -467,10 +494,15 @@ def _put_remediation(engine, team_id: int, user_id: int, body: WAVES.AssignmentB
     now = utcnow()
     with Session(engine) as session:
         out = WAVES.upsert(session, team_id, user_id, body, now)
+        trail = out.pop("audit", [])
         if out["updated"]:
             audit(session, team_id=team_id, actor_type="user", actor_id=user_id, action="remediation.assign",
                   object_type="run" if body.run_id else "scan", object_id=body.run_id or body.scan_id,
                   changed_fields=sorted({f for i in body.items for f in i.model_fields_set if f != "asset_key"}))
+            # PR #499 round 7: one row per resource written, with its group key, asset and previous values
+            for fields in WAVES.audit_items(trail):
+                audit(session, team_id=team_id, actor_type="user", actor_id=user_id, action="remediation.assign",
+                      object_type="resource", object_id=body.run_id or body.scan_id, changed_fields=fields)
         session.commit()
         log("remediation assigned", team=team_id, items=out["updated"], by=user_id)
         return out

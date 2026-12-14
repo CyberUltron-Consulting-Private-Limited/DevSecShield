@@ -18,6 +18,9 @@ from aibom.compliance.base import (
     Requirement,
     healthcare_profile,
     is_deidentified,
+    model_carded,
+    model_components,
+    model_hashed,
     models,
     register_applicability,
     register_check,
@@ -176,29 +179,32 @@ def _data_governance(r: ScanResult, req: Requirement) -> CheckResult:
 
 @register_check(R8)
 def _integrity(r: ScanResult, req: Requirement) -> CheckResult:
-    ms = models(r)
+    # every model component of the BOM, weight files included (QA stg3 Q3-05)
+    ms = model_components(r)
     if not ms:
         return NA("no model component")
-    bad = [m.bom_ref for m in ms if not m.hashes]
+    bad = [m.bom_ref for m in ms if not model_hashed(m)]
     if bad:
-        return FAIL(f"{len(bad)} model(s) lack an integrity hash", bad)
-    return PASS("every model carries an integrity hash", [m.bom_ref for m in ms])
+        return FAIL(f"{len(bad)} of {len(ms)} model(s) lack an integrity hash", bad)
+    return PASS(
+        f"every one of {len(ms)} model(s) carries an integrity hash",
+        [m.bom_ref for m in ms],
+    )
 
 
 @register_check(R9)
 def _model_card(r: ScanResult, req: Requirement) -> CheckResult:
-    ms = models(r)
+    ms = model_components(r)  # weight files included (QA stg3 Q3-05)
     if not ms:
         return NA("no model component")
-    bad = [
-        m.bom_ref
-        for m in ms
-        if not (m.model_card.model_architecture or m.model_card.task)
-    ]
+    bad = [m.bom_ref for m in ms if not model_carded(r, m)]
     if bad:
-        return FAIL(f"{len(bad)} model(s) lack a technical description", bad)
+        return FAIL(
+            f"{len(bad)} of {len(ms)} model(s) lack a technical description", bad
+        )
     return PASS(
-        "every model has a technical model-card description", [m.bom_ref for m in ms]
+        f"every one of {len(ms)} model(s) has a technical model-card description",
+        [m.bom_ref for m in ms],
     )
 
 

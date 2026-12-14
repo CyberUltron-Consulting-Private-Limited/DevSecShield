@@ -708,8 +708,34 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def heal_due(engine: Any, now: _dt.datetime) -> dict[str, int]:
+    """Scheduler tick: re-judge, in the background, every team whose stored fix classes another fix-class version
+    wrote (a deploy that changed ``agility``), one team per transaction. The first roll-up request after such a deploy
+    then finds the steady state (review 6151400288 m3: 14.6 s for 50k assets inside that request). A team already on
+    this version costs one index probe per condition; ``heal`` stays in the request path, as cheap as before."""
+    from sqlmodel import Session, select
+
+    from backend.new_models import CbomEstateSource
+
+    _eo, _es, ea, _row = _tables()
+    out = {"teams": 0, "assets": 0}
+    with Session(engine) as session:
+        teams = sorted(set(session.exec(select(CbomEstateSource.team_id)).all()))
+    for team in teams:
+        with Session(engine) as session:
+            behind = any(session.execute(sa.select(ea.c.asset_key).where(
+                ea.c.team_id == team, ea.c.presence != "removed", cond).limit(1)).first() is not None
+                for cond in _other_than(ea.c.fix_version, AG.version()))
+            if not behind:
+                continue
+            out["teams"] += 1
+            out["assets"] += heal(session, team, now)
+            session.commit()
+    return out
+
+
 __all__ = ["ASSET_MOVED", "Contexts", "ORDER", "Part", "SYSTEM_CHANGED", "aggregate_assets", "carry_unchanged",
-           "combine", "evaluate_node", "heal", "history", "judge_observations", "on_estate_write", "recheck_on",
+           "combine", "evaluate_node", "heal", "heal_due", "history", "judge_observations", "on_estate_write", "recheck_on",
            "record_events", "register", "system_changes", "write_baseline"]
 
 

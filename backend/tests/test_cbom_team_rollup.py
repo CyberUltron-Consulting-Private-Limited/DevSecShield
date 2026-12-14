@@ -2238,11 +2238,16 @@ SHARED_PURE_RULES = {"backend.utilities.cbom_sources.cbom_rows", "backend.utilit
                      "backend.utilities.cbom_sources.posture_mapper"}
 
 
+DB_LOADERS = {"load_team_cbom_view", "load_core_view", "_load_core", "_load_extras"}
+
+
 def test_only_the_db_loader_imports_non_stdlib_modules_and_only_lazily():
     outside = [(n, s) for n, s in _import_sites() if n.split(".")[0] not in sys.stdlib_module_names]
     assert outside, "load_team_cbom_view must import sqlmodel / backend.new_models lazily"
     db = [(n, s) for n, s in outside if n not in SHARED_PURE_RULES]
-    assert {scope for _, scope in db} == {"load_team_cbom_view"}
+    # the DB loader family: load_team_cbom_view and load_core_view (QA Q3-04: the certificate list reads the same core
+    # view as D8) share _load_core; _load_extras holds the register / roadmap / methodology / vendor reads
+    assert {scope for _, scope in db} <= DB_LOADERS
     assert {name.split(".")[0] for name, _ in db} <= {"sqlmodel", "backend"}
     assert all(scope != "<module>" for name, scope in outside if name in SHARED_PURE_RULES)
 
@@ -2270,7 +2275,7 @@ def test_the_only_clock_read_is_in_the_db_loader():
         and isinstance(call.func, ast.Attribute)
         and call.func.attr in clock
     }
-    assert readers == {"load_team_cbom_view"}
+    assert readers == {"load_team_cbom_view", "load_core_view"}  # the two public loaders (now=None: the clock)
 
 
 @pytest.mark.parametrize("isolated", [True, False], ids=["python-S-stdlib-only", "full-venv"])
@@ -2324,7 +2329,9 @@ FROZEN_FIELDS = {
         # row_kind / node_type: FIX-A3 (D1 counts libraries and encryption settings, never "other"; not compared)
         # also_at: review 6038529822 m6 (the other places a de-duplicated certificate was read; not compared)
         "first_seen last_seen scan_count scan_ids latest_scan_id broken_today collector_codes clause_evidence "
-        "row_kind node_type asset_key also_at"
+        # code_context / config_status: #505 round 4 (the Board Report grades as the tile: test code not scored,
+        # unconfirmed settings unverified; not compared)
+        "row_kind node_type asset_key also_at code_context config_status unverified_severity"
     ),
     "CertAgg": (
         "key identity_strong name file_names subject_cn issuer_cn not_before not_after "
@@ -2355,9 +2362,11 @@ FROZEN_FIELDS = {
         # remediation: WP10 (loader only, not compared); collections: M1x (CBOM Sources results, merge_collections);
         # register: CB-23 (the quantum risk register for deliverable #2; loader only, not compared)
         # regulated_entity: FIX-A3; estate: FIX-B2 (loader only, not compared); regulatory_profile, grade_inputs,
-        # cross_scope, previous_issue: PR #485 review M1 / M4 / M6 / M7 (loader only, not compared)
+        # cross_scope, previous_issue: PR #485 review M1 / M4 / M6 / M7 (loader only, not compared); unread_sources,
+        # counted_elsewhere: pre-staging QA 3 Q1-02 / N11 (loader / merge only, not compared)
         "compliance_legacy_excluded warnings posture collections remediation register regulated_entity "
-        "regulatory_profile grade_inputs cross_scope previous_issue methodology estate vendors"
+        "regulatory_profile grade_inputs cross_scope previous_issue methodology estate unread_sources counted_elsewhere "
+        "vendors"
     ),
 }
 

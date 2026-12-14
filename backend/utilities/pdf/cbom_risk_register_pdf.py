@@ -250,12 +250,20 @@ def gap_why(gap: dict[str, Any]) -> str:
     return why if len(why) <= 160 else why[:157] + "..."
 
 
+def reason_text(text: Any) -> str:
+    from backend.utilities.dashboard.cbom_team_rollup import reason_text as words
+
+    return words(text)
+
+
 def gap_rows(gaps: list[dict[str, Any]]) -> list[list[Any]]:
     """One row per distinct gap; identical rows (same reason, why, kind, item and source) fold into one with a count,
     the oldest opening and the largest age."""
     rows: dict[tuple, list[Any]] = {}
     for g in gaps:
-        key = (gap_reason(g["reason"]), gap_why(g), g["item_kind"], gap_item(g), g.get("source_name") or "")
+        # staging QA round 3 minor: a collector code in words ("web18.lab: Host key changed", not host_key_changed)
+        key = (gap_reason(g["reason"]), reason_text(gap_why(g)), g["item_kind"], reason_text(gap_item(g)),
+               g.get("source_name") or "")
         opened, age = (g.get("opened_at") or "")[:10], int(g.get("age_days", 0) or 0)
         if key in rows:
             row = rows[key]
@@ -319,13 +327,46 @@ def _top_q1(reg: dict[str, Any], styles: Styles, width: float) -> list[Flowable]
     return out
 
 
-def _q0(reg: dict[str, Any], styles: Styles, width: float) -> list[Flowable]:
+def failed_sources(view: Any) -> dict[str, str]:
+    """Source name -> "latest collection FAILED, run #4: unreachable" for each source whose latest attempt did not
+    complete: one with no completed collection (``view.unread_sources``) or one whose newer attempt failed after its
+    last completed one (D1's "Last attempt"). Pre-staging QA 3 Q1-02: D12 listed their Q0 items without saying so."""
+    from backend.utilities.dashboard.cbom_team_rollup import unread_text
+    from backend.utilities.dashboard.cbom_team_rollup import SOURCE_SOURCES, STATUS_SUCCESS
+
+    out: dict[str, str] = {}
+    for u in getattr(view, "unread_sources", ()) or ():
+        status, detail = unread_text(u)
+        out[str(u.get("name") or "")] = f"latest collection {status}, {detail}"
+    for src in getattr(view, "sources", ()) or ():
+        if src.kind != SOURCE_SOURCES or src.last_attempt_scan_id == src.current_scan_id:
+            continue
+        if str(src.last_attempt_status or "") != STATUS_SUCCESS:
+            from backend.utilities.dashboard.cbom_team_rollup import reason_text
+
+            reason = f": {reason_text(src.last_attempt_reason)}" if src.last_attempt_reason else ""
+            out[str(src.label)] = f"latest collection FAILED, run #{src.last_attempt_scan_id}{reason}"
+    return out
+
+
+def _q0(reg: dict[str, Any], styles: Styles, width: float, view: Any = None) -> list[Flowable]:
     gaps = reg.get("q0_gaps") or []
     open_by_reason = reg["summary"].get("q0_gaps_open") or {}
     total = sum(int(v) for v in open_by_reason.values())
     if not gaps:
         return [_note("No open Q0 gap.", styles)]
     out: list[Flowable] = [_note(reason_line(open_by_reason), styles), Spacer(1, 4)]
+    failed = failed_sources(view)
+    hit = [g for g in gaps if (g.get("source_name") or "") in failed]
+    if hit:
+        names = sorted({str(g.get("source_name")) for g in hit}, key=str.casefold)
+        out[1:1] = [Spacer(1, 2), _note(
+            f"{len(hit)} of the {len(gaps)} open Q0 gaps listed come from "
+            f"{len(names)} source{'' if len(names) == 1 else 's'} whose latest collection did not complete: "
+            + "; ".join(f"{n} ({failed[n].removeprefix('latest collection ')})" for n in names)
+            + ". Re-run them once their connection is fixed; the gaps close when a collection reads them.", styles)]
+        gaps = [{**g, "source_name": f"{g.get('source_name')}\n({failed[g['source_name']]})"}
+                if (g.get("source_name") or "") in failed else g for g in gaps]
     widths = [86, 150, 44, width - 86 - 150 - 44 - 110 - 60 - 36, 110, 60, 36]
     rows = [[row[0], *(breakable(cell, w) for cell, w in zip(row[1:], widths[1:]))] for row in gap_rows(gaps)]
     out.append(dense_table(["Reason", "Why", "Kind", "Item", "Source", "Opened", "Age"], rows, widths))
@@ -494,7 +535,7 @@ def build_body(view: TeamCbomView, styles: Styles, width: float) -> list[Flowabl
     out += section_heading("C. Q1 Critical assets", styles)
     out += _top_q1(reg, styles, width)
     out += section_heading("D. Q0 Unknown gaps (open)", styles)
-    out += _q0(reg, styles, width)
+    out += _q0(reg, styles, width, view)
     out += section_heading("E. Quantum gaps opened / closed per week", styles)
     out += _trend(reg, styles, width)
     out += section_heading(assets_title(reg), styles)

@@ -17,6 +17,7 @@ import { ChevronRight } from "lucide-react";
 
 import { getImpactBadgeClass } from "../badgeClasses";
 import { CARD_ARROW, CLICKABLE_CARD, cardOpenProps } from "../findingTable";
+import { PRIORITY_FORMULA } from "../scales";
 import { PostureClauses, ZNote } from "./PostureSummary";
 
 /** The issues behind a risk: the stored finding text is one sentence per issue, joined with "; " by the classifier. */
@@ -61,7 +62,7 @@ export function TopRisksSummary({ posture, onOpenAsset }: { posture: CbomPosture
         <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
           Highest risk (impact × business criticality × internet exposure)
         </p>
-        <p className="text-sm text-zinc-500 dark:text-zinc-400">Priority = impact × business criticality × internet exposure, from the run posture</p>
+        <p className="text-sm text-zinc-500 dark:text-zinc-400" data-testid="run-top-risks-formula">{PRIORITY_FORMULA}</p>
       </div>
       <ol className="grid grid-cols-1 md:grid-cols-3 gap-3" data-testid="run-top-risk-cards">
         {cards.map((r) => (

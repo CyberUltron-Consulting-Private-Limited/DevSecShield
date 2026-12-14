@@ -3,9 +3,9 @@
 The CBOM Scans table (``GET /{t}/cbom/scans`` ``runs_list_data[].asset_count``), Review & Run
 (``GET /{t}/cbom/sources/runs`` ``asset_count``) and the run's assets API (``GET /runs/{id}/assets`` ``total`` and
 ``all_total``) show the same number for a run, on a fixture that has ``coverage`` rows ("could not read X"). The
-number counts every stored row of the run, coverage rows included (#166); the run posture's ``assets`` is the same
-rows less the coverage rows (the assets API's ``coverage`` type facet), so each page's figure is derivable from the
-other and none is recounted.
+number counted every stored row of the run, coverage rows included (#166), until pre-staging QA 3 N10: the list row
+said 4 where the results header said 3. It is now the run's asset rows, coverage aside (the posture's ``asset_rows``);
+the assets API's ``total`` still counts the listed rows and its ``coverage`` type facet says how many are coverage.
 
 Same SQLite + real-router harness as test_cb38_runs_in_results_api.py.
 """
@@ -46,14 +46,16 @@ def test_159_all_three_endpoints_agree_on_runs_with_coverage_rows(api, world, no
     expected = {seeded: (9, 2), no_gaps: (3, 0), only_gaps: (2, 2)}
     for run_id, (rows, coverage) in expected.items():
         counts = _three_counts(api, run_id)
-        assert counts == {"scans_table": rows, "review_and_run": rows, "assets_total": rows,
+        # pre-staging QA 3 N10 (this contract changed): the run's asset count leaves the coverage rows out ("could
+        # not read X" is no asset), as the results header does; the assets API lists them and its facet says how many
+        assert counts == {"scans_table": rows - coverage, "review_and_run": rows - coverage, "assets_total": rows,
                           "assets_all_total": rows, "coverage_facet": coverage}, (run_id, counts)
         posture = _ok(api("GET", f"/1/cbom/sources/runs/{run_id}/posture"))["posture"]
-        assert posture["assets"] == rows - coverage, (run_id, posture["assets"])  # posture: coverage rows left out
+        assert posture["asset_rows"] == posture["assets"] == rows - coverage, (run_id, posture["assets"])
     # Review & Run filtered to one linked code scan reports the same number for that run
-    assert _three_counts(api, seeded, scan_id=77)["review_and_run"] == 9
+    assert _three_counts(api, seeded, scan_id=77)["review_and_run"] == 7
     # a second read (the Scans table's finished-run cache) still agrees
-    assert _three_counts(api, seeded)["scans_table"] == 9
+    assert _three_counts(api, seeded)["scans_table"] == 7
 
 
 def test_159_scans_table_and_review_and_run_count_with_one_function(api, world, no_mongo, monkeypatch):
@@ -85,6 +87,7 @@ def test_159_asset_counts_is_team_scoped_and_counts_every_row(world):
     seeded = seed_run(engine, 1, ids["alice"])
     empty = seed_run(engine, 1, ids["alice"], source_name="srv-empty", rows=[])
     with Session(engine) as s:
-        assert run_list.asset_counts(s, 1, [seeded, empty, seeded]) == {seeded: len(MIXED), empty: 0}
+        coverage = sum(1 for r in MIXED if r[2] == "coverage")  # QA3 N10: no asset
+        assert run_list.asset_counts(s, 1, [seeded, empty, seeded]) == {seeded: len(MIXED) - coverage, empty: 0}
         assert run_list.asset_counts(s, 2, [seeded]) == {seeded: 0}  # another team's run counts nothing
         assert run_list.asset_counts(s, 1, []) == {}

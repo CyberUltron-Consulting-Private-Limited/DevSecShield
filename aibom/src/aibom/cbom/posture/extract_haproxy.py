@@ -18,26 +18,79 @@ def haproxy_facts(text: str, path: str) -> tuple[EncryptionFact, ...]:
     default_ciphers = _inherited(doc.entries, "ssl-default-bind-ciphers")
     default_options = _inherited(doc.entries, "ssl-default-bind-options")
     server_options = _inherited(doc.entries, "ssl-default-server-options")
-    groups: dict[str, list] = {}
+    groups: dict[tuple[str, tuple[int, ...]], list] = {}
     for entry in doc.entries:
         parent = entry.parent or ""
         if parent.startswith(_SECTIONS):
-            groups.setdefault(parent, []).append(entry)
+            groups.setdefault((parent, entry.scope), []).append(entry)
     facts: list[EncryptionFact] = []
-    for index, (parent, entries) in enumerate(groups.items(), start=1):
-        fact = _section(
-            parent,
-            entries,
-            path,
-            index,
-            shared,
-            default_ciphers,
-            default_options,
-            server_options,
-        )
-        if fact is not None:
-            facts.append(fact)
+    for index, ((parent, _scope), entries) in enumerate(groups.items(), start=1):
+        for suffix, part_entries in _bind_parts(entries):
+            fact = _section(
+                parent,
+                part_entries,
+                path,
+                index,
+                shared,
+                default_ciphers,
+                default_options,
+                server_options,
+                suffix,
+            )
+            if fact is not None:
+                facts.append(fact)
     return tuple(facts)
+
+
+_BIND_SETTINGS = ("crt", "ciphers", "ciphersuites", "curves", "ssl-min-ver")
+_BIND_FLAGS = ("force-tlsv12", "no-sslv3", "no-tlsv10", "no-tlsv11", "no-tlsv12")
+
+
+def _bind_signature(item) -> tuple[str, ...]:
+    words = [arg.casefold() for arg in item.args]
+    found: list[str] = []
+    for name in _BIND_SETTINGS:
+        if name in words and words.index(name) + 1 < len(words):
+            found.append(f"{name}={item.args[words.index(name) + 1]}")
+    found.extend(flag for flag in _BIND_FLAGS if flag in words)
+    return tuple(found)
+
+
+def _is_tls_bind(item) -> bool:
+    return (
+        item.name.casefold() == "bind"
+        and bool(item.args)
+        and ("ssl" in [arg.casefold() for arg in item.args])
+    )
+
+
+def _bind_parts(entries: list) -> list[tuple[str, list]]:
+    """(address suffix, lines) per endpoint of one section.
+
+    QA stg4 N1: TLS ``bind`` lines with different own settings (certificate,
+    ciphers, floor, curves) are separate endpoints (``.bind[n]``); binds that share
+    them stay one fact. PR #557 review M1: plaintext binds of a section that also
+    binds TLS are their own fact (``.plaintext``), like nginx's port-80 server, so a
+    ``bind :80`` that redirects to https never makes the TLS endpoint a plaintext
+    listener. Every part keeps the section's other lines (redirects, servers)."""
+    binds = [item for item in entries if item.name.casefold() == "bind" and item.args]
+    tls = [item for item in binds if _is_tls_bind(item)]
+    plain = [item for item in binds if not _is_tls_bind(item)]
+    rest = [item for item in entries if item.name.casefold() != "bind"]
+    if not tls or (not plain and len({_bind_signature(i) for i in tls}) < 2):
+        return [("", entries)]
+    order: list[tuple[str, ...]] = []
+    for item in tls:
+        signature = _bind_signature(item)
+        if signature not in order:
+            order.append(signature)
+    parts: list[tuple[str, list]] = []
+    for number, signature in enumerate(order, start=1):
+        own = [item for item in tls if _bind_signature(item) == signature]
+        parts.append((f".bind[{number}]" if len(order) > 1 else "", rest + own))
+    if plain:
+        parts.append((".plaintext", rest + plain))
+    return parts
 
 
 def _inherited(entries: list, name: str) -> str | None:
@@ -59,6 +112,7 @@ def _section(
     default_ciphers: str | None,
     default_options: str | None,
     server_options: str | None,
+    suffix: str = "",
 ) -> EncryptionFact | None:
     binds = [item for item in entries if item.name.casefold() == "bind" and item.args]
     servers = [
@@ -111,7 +165,7 @@ def _section(
     floor = _bind_floor(binds) or _option_floor(default_options)
     if floor:
         basis.append(BasisEntry("protocol_min", floor))
-    address = f"haproxy.{parent.split()[0]}[{index}]"
+    address = f"haproxy.{parent.split()[0]}[{index}]{suffix}"
     return EncryptionFact(
         id=fact_id("tls_endpoint", "self_hosted", "haproxy", address, path),
         kind="tls_endpoint",
@@ -276,12 +330,21 @@ def _hsts(entries: list) -> tuple[BasisEntry, ...]:
 
 
 def _https_redirect(entries: list) -> bool:
+    """``redirect scheme https`` / ``redirect location|prefix https://...`` and the
+    ``http-request redirect`` forms of both (PR #557 review M1: the documented
+    ``http-request redirect scheme https unless { ssl_fc }`` was not read)."""
     for item in entries:
-        if item.name.casefold() != "redirect":
-            continue
+        name = item.name.casefold()
         words = [arg.casefold() for arg in item.args]
-        if "scheme" in words and "https" in words:
-            return True
+        if name == "http-request" and words[:1] == ["redirect"]:
+            words = words[1:]
+        elif name != "redirect":
+            continue
+        for kind in ("scheme", "location", "prefix"):
+            if kind in words and words.index(kind) + 1 < len(words):
+                target = words[words.index(kind) + 1]
+                if target == "https" or target.startswith("https://"):
+                    return True
     return False
 
 

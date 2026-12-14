@@ -78,13 +78,29 @@ def _kpi(view: object, width: float) -> Flowable:
             common.kpi_text(view, at_rest["ENCRYPTED_DECLARED"]),
             "At rest",
         ),
+        # staging QA stg3 Q4-10: the stores the provider's default key encrypts, so the cards add up to the total
+        ("Provider default", common.kpi_text(view, at_rest["ENCRYPTED_PROVIDER_DEFAULT"]),
+         "Encrypted by the provider's default"),
         ("Unknown stores", common.kpi_text(view, at_rest["UNKNOWN"]), "Not evidenceable"),
         ("Backups", common.kpi_text(view, len(backups)), f"not encrypted {backup_verdicts['NOT_ENCRYPTED']}"),
-        ("Kubernetes secrets", common.kpi_text(view, len(secrets) or secret_text), secret_text),
+        # a count, never the sentence (staging QA Q3-10: "no cluster configuratio..." was cut in the card)
+        ("Kubernetes secrets", common.kpi_text(view, len(secrets)), secret_text),
         ("Classified", common.kpi_text(view, classified), "Stores with a declared classification"),
         ("Sources", common.kpi_text(view, f"{assessed}/{total}"), "assessed of current sources"),
     ]
     return kpi_strip(cards, width, max_per_row=4)
+
+
+def _reconciliation(view: object) -> str:
+    """How the cards add up to the store total (Q4-10): every store is in exactly one verdict, or has none."""
+    stores = _stores(view)
+    at_rest = _verdict_tally(stores, "at_rest")
+    none = len(stores) - sum(at_rest.values())
+    parts = [f"{at_rest['ENCRYPTED_DECLARED']} encrypted (declared)", f"{at_rest['ENCRYPTED_PROVIDER_DEFAULT']} "
+             "provider default", f"{at_rest['NOT_ENCRYPTED']} not encrypted", f"{at_rest['UNKNOWN']} unknown"]
+    if none:
+        parts.append(f"{none} without an at-rest verdict")
+    return f"{len(stores)} data stores = " + " + ".join(parts) + "."
 
 
 def _layers(fact: dict[str, Any]) -> str:
@@ -113,7 +129,7 @@ def _store_register(view: object, styles: Styles, width: float) -> list[Flowable
                 common.linkage_cell(fact, "owner_hint"),
                 common.linkage_cell(fact, "classification"),
                 common.linkage_cell(fact, "data_lifetime"),
-                str(fact.get("source") or ""),
+                common.source_text(fact),
                 common.location_of(fact),
             ]
         )
@@ -136,7 +152,7 @@ def _store_register(view: object, styles: Styles, width: float) -> list[Flowable
                 "Location",
             ),
             rows,
-            (85, 50, 45, 100, 75, 50, 45, 45, 50, 45, 70, 80),
+            (85, 60, 45, 90, 75, 50, 45, 45, 50, 45, 70, 80),
             width,
             styles,
             manual=(5, 6, 7, 8, 9),
@@ -353,6 +369,7 @@ def build_story(view: TeamCbomView, styles: Styles, width: float) -> list[Flowab
         common.note(text.DECLARED_SETTINGS_NOTE, styles),
         common.gap(),
         _kpi(view, width),
+        common.note(_reconciliation(view), styles),
         common.gap(),
         *common.source_status_flow(view, styles, width),
         *_store_register(view, styles, width),

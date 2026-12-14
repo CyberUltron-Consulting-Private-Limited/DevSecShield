@@ -46,6 +46,7 @@ import {
   VERDICT_ORDER,
   isFailingVerdict,
 } from "./verdictTokens";
+import { percentHalfUp } from "@/utils/percent";
 
 export type {
   Compliance,
@@ -313,7 +314,7 @@ export function ComplianceMatrix({
                 {labelFramework(activeFw.key)} — requirements
                 {activeFw.coverage != null && (
                   <span className="ml-2 text-xs font-normal text-zinc-500">
-                    coverage {Math.round(activeFw.coverage * 100)}%
+                    coverage {percentHalfUp(activeFw.coverage)}%
                   </span>
                 )}
               </span>

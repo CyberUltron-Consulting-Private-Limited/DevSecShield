@@ -75,7 +75,14 @@ from backend.utilities.cbom_sources import collections_view as CV
 from backend.utilities.cbom_sources import crypto_kb
 from backend.utilities.cbom_sources import identity as ID
 from backend.utilities.cbom_sources import posture as POSTURE
-from backend.utilities.cbom_sources.cbom_metrics import INFORMATIONAL, average_risk
+from backend.utilities.cbom_sources.cbom_metrics import (
+    INFORMATIONAL,
+    average_risk,
+    risk_fields,
+    risk_posture,
+    run_risk_fields,
+    run_risk_gate,
+)
 from backend.utilities.cbom_sources.common import console, iso_z, utcnow
 
 ACTIVE_STATUSES = ("queued", "running")
@@ -269,6 +276,7 @@ class _Acc:
     controls: Counter = field(default_factory=Counter)
     primitives: Counter = field(default_factory=Counter)
     weakness: Counter = field(default_factory=Counter)
+    weakness_impacts: dict = field(default_factory=dict)  # code -> Counter of the asset's impact (the chart's colours)
     nist_levels: Counter = field(default_factory=Counter)  # levels of ready assets ("0" comes from posture)
     protocols: Counter = field(default_factory=Counter)
     expiry: dict = field(default_factory=lambda: {b: 0 for b in _EXPIRY_BUCKETS})
@@ -357,6 +365,7 @@ def _add(acc: _Acc, memo: _Memo, row: CbomCollectedAsset, view: dict[str, Any], 
         for code in codes:
             if code not in _NOT_WEAKNESS:
                 acc.weakness[code] += 1
+                acc.weakness_impacts.setdefault(code, Counter())[str(impact).capitalize()] += 1
 
     texts = [t for t in (row.algorithm, facts.get("key_alg"), facts.get("group"), facts.get("kex"),
                          facts.get("sig_alg")) if t]
@@ -481,13 +490,34 @@ def _certificates(acc: _Acc) -> dict[str, Any]:
             "basis": "endpoints_probed" if endpoints else "no_endpoints_probed"}
 
 
+def gate_run_card(card: dict[str, Any], status: Any) -> dict[str, Any]:
+    """The results card's risk fields after the run's status (``run_risk_gate``, as the list row and the run PDF
+    headline): an open, failed or cancelled run's tile has no score (re-review 6064703319): "not_scored", shown "—";
+    a partial run's is "incomplete" (#505, re-review 6066152368); a done run's card is unchanged."""
+    card = dict(card)
+    if run_risk_gate(status) is None:
+        return card
+    return {**card, **run_risk_fields({}, status), "risk_not_assessed_reason": None}
+
+
+def _run_risk(fields: dict[str, Any], assets: int, findings: int) -> dict[str, Any]:
+    from backend.utilities.dashboard.risk_rollup import cbom_run_risk
+
+    return cbom_run_risk(fields, assets, findings)
+
+
 def _assemble(acc: _Acc, posture: dict[str, Any], top_risks: list[dict[str, Any]],
-              provenance: list[dict[str, Any]], computed_at: str | None) -> _Computed:
+              provenance: list[dict[str, Any]], computed_at: str | None,
+              quantum: dict[int, str] | None = None) -> _Computed:
     classes = posture["pqc_classes"]
+    # staging QA round 3 R3-03: posture's impacts with the quantum-vulnerable public-key assets that have no impact of
+    # their own (``run_quantum.with_quantum``), as the list row counts them: run #59 was "0 · A" with two Q1 keys
     impacts = posture["impacts"]
     severity = {k.lower(): int(impacts.get(k, 0)) for k in _IMPACTS}
     findings = sum(severity.values())
-    assets = int(posture["assets"])
+    # staging QA round 3 R3-02: the run's asset rows (coverage and deleted sources aside), the count of its list row,
+    # header, PDF and "All assets"; posture's distinct count (a certificate at several places once) is named beside it
+    assets = int(posture.get("asset_rows", posture["assets"]))
     readiness = posture["pqc_readiness_pct"]
     basis = dict(posture.get("readiness_basis") or {})
     vulnerable = int(classes.get("quantum-vulnerable", 0))
@@ -495,10 +525,15 @@ def _assemble(acc: _Acc, posture: dict[str, Any], top_risks: list[dict[str, Any]
     dashboard = {
         "card_data": {
             "total_crypto_assets": assets,
+            "distinct_assets": int(posture["assets"]),
+            "quantum_findings": len(quantum or {}),
             "total_crypto_vulnerabilities": findings,
             "total_informational": assets - findings,
             "total_weak_algorithms": acc.weak,
-            "total_quantum_vulnerable": vulnerable,
+            # staging QA round 4 N4-01: the rows, as "Crypto assets", the list row, the chip and ?quantum=true count
+            # them (``run_quantum.with_quantum``); the distinct count (the readiness basis) beside it
+            "total_quantum_vulnerable": int(posture.get("quantum_vulnerable_rows", vulnerable)),
+            "distinct_quantum_vulnerable": vulnerable,
             "total_certificates": acc.certificates,
             "total_keys": acc.keys,
             # null when posture withholds it (nothing judged, or more unidentified than judged): never 0 % (Rule P)
@@ -506,6 +541,10 @@ def _assemble(acc: _Acc, posture: dict[str, Any], top_risks: list[dict[str, Any]
             "quantum_readiness_judged": readiness is not None,
             "quantum_readiness_status": basis.get("status"),
             "average_risk_score": average_risk(severity),
+            # the risk score tile: the engine's posture function over the same severity counts, as a code scan's
+            # (staging QA Q2-01; one KPI definition for both pages)
+            # "not_assessed" for a run that inventoried nothing, as its list row and its PDF headline (#505)
+            **_run_risk(risk_fields(risk_posture(severity)), assets, findings),
         },
         "severity_distribution": {**severity, INFORMATIONAL: assets - findings},
         "algorithm_type_distribution": dict(sorted(acc.algorithm_types.items())),
@@ -539,6 +578,8 @@ def _assemble(acc: _Acc, posture: dict[str, Any], top_risks: list[dict[str, Any]
     distributions = {
         "algorithms": dict(sorted(acc.primitives.items())),
         "weakness": dict(sorted(acc.weakness.items())),
+        # by impact, so the weak-crypto chart colours each bar by severity (staging QA N2), as a code scan's
+        "weakness_impacts": {code: dict(sorted(by.items())) for code, by in sorted(acc.weakness_impacts.items())},
         "weakness_labels": {code: _title(code) for code in sorted(acc.weakness)},
         "pqc": pqc,
         "certificates": calendar,
@@ -584,14 +625,23 @@ def _compute(session: Session, run: CbomCollectionRun, team_id: int, risk_model:
              now: _dt.datetime) -> _Computed:
     from backend.utilities.cbom_sources.classify import shown
 
-    # Rule P: the one posture function, called as /runs/{id}/posture calls it (it reads its own utcnow())
-    posture = POSTURE.run_posture(session, team_id=team_id, run_id=int(run.id or 0), risk_model=risk_model)
+    # Rule P: the one posture function, called as /runs/{id}/posture calls it (it reads its own utcnow()), with the
+    # run's quantum findings (staging QA round 3 R3-03)
+    from backend.utilities.cbom_sources import run_quantum as RQ
+
+    posture = RQ.with_quantum(session, team_id, int(run.id or 0), POSTURE.run_posture(
+        session, team_id=team_id, run_id=int(run.id or 0), risk_model=risk_model), now=now)
+    quantum = RQ.quantum_findings(session, team_id, int(run.id or 0), now=now)
     jobs, sources, nodes = _job_context(session, team_id, int(run.id or 0))
     refs: dict[int, tuple[str, str]] = {}
     memo = _Memo()
     acc = _Acc()
+    from backend.utilities.cbom_sources import resource_identity as RI
+
+    fold = RI.run_fold(session, team_id, int(run.id or 0))  # one row per resource, as the posture and the list
     query = (select(CbomCollectedAsset)
-             .where(CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run.id)
+             .where(CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run.id,
+                    RI.counted_clause(fold, RI.history_jobs(session, team_id, [int(run.id or 0)])[int(run.id or 0)]))
              .order_by(CbomCollectedAsset.id)  # type: ignore[arg-type]
              .execution_options(yield_per=YIELD_PER))
     for row in session.exec(query):
@@ -601,9 +651,11 @@ def _compute(session: Session, run: CbomCollectionRun, team_id: int, risk_model:
             ref = refs[row.job_id] = _source_ref(job, sources.get((job.source_id if job else row.source_id) or 0),
                                                  row.source_id)
         view = shown(row, now) if row.asset_type != "coverage" else {}
+        if quantum.get(int(row.id or 0)) and not view.get("impact"):  # a quantum finding (R3-03), as the list shows
+            view = {**view, "impact": quantum[int(row.id or 0)]}
         _add(acc, memo, row, view, ref[0], ref[1], now)
     top = _dashboard_top_risks(session, team_id, posture.get("top_risks") or [], memo, now)
-    return _assemble(acc, posture, top, _provenance(acc, jobs, sources, nodes), iso_z(now))
+    return _assemble(acc, posture, top, _provenance(acc, jobs, sources, nodes), iso_z(now), quantum)
 
 
 def _dashboard_top_risks(session: Session, team_id: int, risks: list[dict[str, Any]], memo: _Memo,
@@ -619,7 +671,8 @@ def _dashboard_top_risks(session: Session, team_id: int, risks: list[dict[str, A
     for risk in risks:
         row = by_id.get(risk.get("id"))
         item = {"algorithm_name": risk.get("name") or risk.get("location") or "", "algorithm_type": "configuration",
-                "crypto_strength": "not-applicable", "quantum_safe": False, "impact": risk.get("impact"),
+                "crypto_strength": "not-applicable", "quantum_safe": False, "quantum_vulnerable": None,
+                "impact": risk.get("impact"),
                 "risk_score": risk.get("score"), "asset_id": risk.get("id"), "location": risk.get("location"),
                 "exposure": risk.get("exposure"), "hndl": risk.get("hndl"), "source_name": risk.get("source_name"),
                 "pqc_class": None}
@@ -629,7 +682,11 @@ def _dashboard_top_risks(session: Session, team_id: int, risks: list[dict[str, A
             klass = POSTURE.graded_class(row, codes)[0]
             item.update({"algorithm_name": row.algorithm or row.name or item["algorithm_name"],
                          "algorithm_type": _algorithm_type(row), "crypto_strength": strength(klass, codes, memo),
-                         "quantum_safe": klass in _READY, "pqc_class": klass})
+                         "quantum_safe": klass in _READY, "pqc_class": klass,
+                         # the class's verdict (the results page's badge reads it, as for a code-scan row): judged
+                         # vulnerable or ready, else None (unknown / not applicable)
+                         "quantum_vulnerable": True if klass == "quantum-vulnerable" else
+                         (False if klass in _READY else None)})
         out.append(item)
     return out
 
@@ -678,9 +735,51 @@ def _finding_fix(code: str) -> dict[str, Any]:
 
 
 # ----------------------------------------------------------------------------- live remediation join
-def _remediation(session: Session, team_id: int, finding_keys: dict[bytes, int]) -> tuple[dict, dict]:
-    status: dict[bytes, str] = {}
-    keys = [k.hex() for k in finding_keys]
+_STATUS_CACHE: "OrderedDict[tuple, dict[bytes, str]]" = OrderedDict()
+_STATUS_CACHE_SIZE = 32
+
+
+def _resolved_statuses(session: Session, team_id: int, run: CbomCollectionRun, *,
+                       fresh: bool = False) -> dict[bytes, str]:
+    """own key -> the resource's status (``waves.resolve_run``).  Cached per finished run, keyed by the run's
+    ``last_updated``, a stamp of the team's assignments (count, highest id, sum of ``row_version``) and the run-fold
+    signature (each job's source alive, name, finish time and scopes, ``resource_identity._jobs_context``: deleting a
+    source moves the kept row and so its own key, review 6064356833 M3).  ``fresh``: skip the cache (a finding key
+    the map does not hold).  An active run is resolved live."""
+    from backend.utilities.cbom_sources import resource_identity as RI
+    from backend.utilities.cbom_sources import waves as WAVES
+
+    stamp = tuple(session.exec(select(func.count(), func.max(CbomRemediationAssignment.id),
+                                      func.coalesce(func.sum(CbomRemediationAssignment.row_version), 0))
+                               .where(CbomRemediationAssignment.team_id == team_id)).one())
+    fold = tuple(sorted((job_id, *ctx) for job_id, ctx in RI._jobs_context(session, team_id, int(run.id or 0)).items()))
+    key = (int(run.id or 0), team_id, iso_z(run.last_updated), *(int(v or 0) for v in stamp), fold)
+    finished = run.status not in ACTIVE_STATUSES
+    if finished and not fresh:
+        with _CACHE_LOCK:
+            hit = _STATUS_CACHE.get(key)
+            if hit is not None:
+                _STATUS_CACHE.move_to_end(key)
+                return hit
+    out = {bytes.fromhex(r.own): r.status or "open" for r in WAVES.resolve_run(session, team_id, run).values()}
+    if finished:
+        with _CACHE_LOCK:
+            _STATUS_CACHE[key] = out
+            while len(_STATUS_CACHE) > _STATUS_CACHE_SIZE:
+                _STATUS_CACHE.popitem(last=False)
+    return out
+
+
+def _remediation(session: Session, team_id: int, finding_keys: dict[bytes, int],
+                 run: CbomCollectionRun | None = None) -> tuple[dict, dict]:
+    """The live remediation buckets.  A finding's status is its RESOURCE's (``waves.resolve_run``: the group key and
+    every copy's key, ``remediation_group``), the status the run list and waves show (review 6060688856 M4); a key
+    the run no longer resolves (none in practice) falls back to its own assignment."""
+    status: dict[bytes, str] = dict(_resolved_statuses(session, team_id, run)) if run is not None else {}
+    if run is not None and any(k not in status for k in finding_keys):
+        # a finding the map does not hold: resolve the run afresh (review 6064356833 M3), never by its own key alone
+        status = dict(_resolved_statuses(session, team_id, run, fresh=True))
+    keys = [k.hex() for k in finding_keys if k not in status]
     for start in range(0, len(keys), 500):
         for key, value in session.exec(select(CbomRemediationAssignment.asset_key, CbomRemediationAssignment.status)
                                        .where(CbomRemediationAssignment.team_id == team_id,
@@ -791,7 +890,15 @@ def _inputs(session: Session, team_id: int, run: CbomCollectionRun, judged_on: s
             risk_model: dict[str, Any] | None) -> tuple[tuple[Any, ...], str, int]:
     count, newest = session.exec(select(func.count(), func.max(CbomCollectedAsset.id)).where(
         CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run.id)).one()
-    key = (int(run.id or 0), iso_z(run.last_updated), judged_on, kb_version)
+    # the jobs of sources deleted since (their rows leave every figure, QA3 Q1-01): a delete is a new key (review
+    # 6151400288 m4: the run's ``last_updated`` is not moved for it)
+    from backend.utilities.cbom_sources import resource_identity as RI
+
+    history = RI.history_jobs(session, team_id, [int(run.id or 0)])[int(run.id or 0)]
+    from backend.utilities.cbom_sources import network_estate as NE
+
+    # the pinned public roots the TLS grades read (a sent root, PR #557 review m3): a new bundle is a new key (#528)
+    key = (int(run.id or 0), iso_z(run.last_updated), judged_on, kb_version, history, NE.trust_bundle())
     # the team risk model feeds posture's quantum risk grades (CB-19 q_grade in top_risks), so it is an input
     material = {"key": list(key), "assets": int(count or 0), "newest": int(newest or 0), "status": run.status,
                 "risk_model": {k: (risk_model or {}).get(k) for k in sorted(risk_model or {})}}
@@ -871,11 +978,13 @@ def run_results(session: Session, run: CbomCollectionRun, *, team_id: int, risk_
             else:
                 computed = _timed_compute(session, run, team_id, risk_model, now, digest, cause)
                 _store(rid, _Entry(key=key, digest=digest, computed=computed, live=True, at=_monotonic()))
-    actions, metrics = _remediation(session, team_id, computed.finding_keys)  # never cached
+    actions, metrics = _remediation(session, team_id, computed.finding_keys, run)  # never cached
     certs = computed.certificates
+    dashboard = {**computed.dashboard, "remediation_actions_required": actions, "remediation_metrics": metrics}
+    dashboard["card_data"] = gate_run_card(dashboard.get("card_data") or {}, run.status)
     return {
         "run": run_detail,
-        "dashboard": {**computed.dashboard, "remediation_actions_required": actions, "remediation_metrics": metrics},
+        "dashboard": dashboard,
         "distributions": computed.distributions,
         "compliance": computed.compliance,
         "certificates_orphaned": certs["orphaned"],

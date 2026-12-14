@@ -24,7 +24,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from sqlalchemy import String, cast, func, or_, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlmodel import Session, select
 
 from backend.new_models import (
@@ -291,6 +291,11 @@ def _list_nodes(engine, team_id: int) -> dict:
 async def list_nodes(team_id: TeamId, Authorization: AuthHeader = None):
     engine, _user = await authorize(team_id, Authorization)
     return _ok(await _run("list nodes", team_id, _list_nodes, engine, team_id))
+
+
+# PR #558 review M2: a value longer than its column (a name whose lower-case form grows, "İ" -> "i̇") is refused as
+# invalid input; ``common.source_name`` refuses the known case before it gets here
+_DATA_ERROR = "A value is longer than this field can hold; shorten the name or the setting and save again"
 
 
 def _raise_if_name_taken(exc: IntegrityError, name: str) -> None:
@@ -650,6 +655,9 @@ def _create_source(engine, team_id: int, user_id: int, body: SourceCreate) -> di
         session.add(source)
         try:
             session.flush()
+        except DataError:  # PR #558 review M2: a value the column cannot hold is the request's fault, never a 500
+            session.rollback()
+            raise HTTPException(status_code=422, detail=_DATA_ERROR) from None
         except IntegrityError:
             session.rollback()
             if body.kind == "ct_logs":
@@ -909,6 +917,9 @@ def _update_source(engine, team_id: int, user_id: int, source_id: int, body: Sou
             session.add(source)
             try:
                 session.flush()
+            except DataError:  # PR #558 review M2
+                session.rollback()
+                raise HTTPException(status_code=422, detail=_DATA_ERROR) from None
             except IntegrityError:
                 session.rollback()
                 raise HTTPException(status_code=409, detail=f"A {spec.label.lower()} named {body.name} already exists") from None
@@ -1946,11 +1957,15 @@ async def run_cbom(team_id: TeamId, run_id: ObjectId, format: str = Query(defaul
 
 
 def _run_posture(engine, team_id: int, run_id: int) -> dict:
+    from backend.utilities.cbom_sources import run_quantum as RQ
+
     with Session(engine) as session:
         run = _get_owned(session, CbomCollectionRun, run_id, team_id, "Run")
         settings = get_or_create_settings(session, team_id)
         return {"run": public_run(run, risk_model=settings.risk_model or {}, schedule_name=_schedule_name(session, run)),
-                "posture": POSTURE.run_posture(session, team_id=team_id, run_id=run.id, risk_model=settings.risk_model)}
+                # staging QA round 3 R3-03: the run's quantum findings in its impacts, as its card and list row count
+                "posture": RQ.with_quantum(session, team_id, int(run.id or 0), POSTURE.run_posture(
+                    session, team_id=team_id, run_id=run.id, risk_model=settings.risk_model))}
 
 
 @router.get(BASE + "/runs/{run_id}/posture", dependencies=[*READ, access.team("cbom.read")],
@@ -1987,7 +2002,11 @@ def _run_parity(engine, team_id: int, run_id: int) -> dict:
         J.safe_reap(session, now, team_id=team_id)
         session.refresh(run)
         settings = get_or_create_settings(session, team_id)
-        return RUN_PARITY.run_parity(session, run, team_id=team_id, risk_model=settings.risk_model, now=now)
+        parity = RUN_PARITY.run_parity(session, run, team_id=team_id, risk_model=settings.risk_model, now=now)
+        # the run page's compliance matrix shows the frameworks that bind the team, as the code page (bom_applicability)
+        from backend.utilities.compliance.bom_applicability import with_run_applicability
+
+        return with_run_applicability(parity, settings.risk_model)
 
 
 @router.get(BASE + "/runs/{run_id}/parity", dependencies=[*READ, access.team("cbom.read")],
@@ -2057,6 +2076,8 @@ def _asset_detail(engine, team_id: int, asset_id: int) -> dict:
                                            pqc=(asset["pqc_class"], asset["pqc_class_basis"]))
             RUN_TICKETS.add_ticket_fields(session, team_id, run, [row_item])
         out = {**row_item, **asset, **graded.fields(), "q_explain": graded.explain, "q_now": q_now}
+        if row_item.get("impact") and not out.get("impact"):  # a quantum finding (stg3 R3-03), as the table row shows
+            out["impact"], out["finding"] = row_item["impact"], row_item.get("finding") or out.get("finding")
         # the code page's dialog fields, from the same function as the run's /assets items (CB-38 W2b): a dialog
         # opened from top risks or a certificate shows the same OWASP / controls / fix as one opened from the table
         RUN_ASSETS.add_code_page_fields(out)

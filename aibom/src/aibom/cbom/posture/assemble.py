@@ -11,8 +11,8 @@ from aibom.cbom.posture.context import CbomScanResult, PostureSink
 from aibom.cbom.posture.curves import weak_curve_tokens
 from aibom.cbom.posture.model import EncryptionFact
 from aibom.cbom.posture.safeio import DecodedFile
-from aibom.cbom.weakness import cipher_suite_findings
-from aibom.model.component import AIComponent, CryptoAssetComponent, InfraComponent
+from aibom.cbom.weakness import split_suites, weak_by_name
+from aibom.model.component import AIComponent, InfraComponent
 from aibom.model.result import Edge, Flag
 from aibom.scan.registry import ScanContext
 
@@ -330,24 +330,21 @@ def _weak_cipher_net(fact: EncryptionFact) -> dict[str, Any] | None:
     )
     if suite is None:
         return None
-    probe = CryptoAssetComponent(
-        bom_ref="cipher-probe",
-        name="SSH" if fact.kind == "ssh_service" else "TLS",
-        properties={
-            "crypto:assetType": "protocol",
-            "crypto:cipherSuite": suite,
-            "crypto:protocolType": "ssh" if fact.kind == "ssh_service" else "tls",
-        },
-    )
-    if not cipher_suite_findings(probe):
+    ptype = "ssh" if fact.kind == "ssh_service" else "tls"
+    weak: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for part in split_suites(suite):  # review m5: commas, colons and whitespace
+        if part in seen:
+            continue
+        seen.add(part)
+        # Q4-01: classify each declared suite on its own; a strong ECDHE-GCM
+        # suite next to RC4 in the same list is never "weak".
+        reasons = weak_by_name(part, ptype)
+        if reasons:
+            weak.append({"reasons": reasons, "suite": part})
+    if not weak:
         return None
-    return {
-        "weak_suites": [
-            {"reasons": ["weak cipher suite"], "suite": part}
-            for part in suite.split(",")
-            if part
-        ]
-    }
+    return {"weak_suites": weak}
 
 
 _IMPORT_CLIP = 128

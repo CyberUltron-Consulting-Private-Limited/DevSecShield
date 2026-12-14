@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import datetime as dt
 import multiprocessing
-import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,8 +17,9 @@ from sqlalchemy import create_engine
 from sqlmodel import Session, select
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_cbom_sources_api import api, enroll_node, linux_body, world  # noqa: E402,F401
+from test_cbom_sources_api import api, enroll_node, linux_body, team_source_ids, world  # noqa: E402,F401
 
+from backend.tests.support.pg_test_db import cbom_test_pg_url  # noqa: E402  (review 6065677758 n1)
 from backend.new_models import (  # noqa: E402
     CbomCollectionAuditEvent,
     CbomCollectionRun,
@@ -85,15 +85,16 @@ def _setup(api, world, *, tz="UTC"):
 
 def test_schedule_api_validation_and_permissions(api, world):
     _engine, src = _setup(api, world)
-    base = {"name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True}}
+    base = {"name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True},
+            "source_ids": [src["id"]]}
     r = api("POST", "/1/cbom/sources/schedules", json=base)
     assert r.status_code == 201, r.text
     sched = r.json()["schedule"]
     assert sched["next_run_at"].endswith("Z") and sched["soc_ack"] is False
-    for bad, msg in (({"time_of_day": "25:00"}, "time_of_day"), ({"frequency": "weekly"}, "weekday"),
-                     ({"frequency": "monthly", "monthday": 31}, "Day of month"), ({"include": {}}, "include"),
+    for bad, msg in (({"time_of_day": "25:00"}, "Time of day"), ({"frequency": "weekly"}, "Weekday"),
+                     ({"frequency": "monthly", "monthday": 31}, "Day of month"), ({"include": {}}, "Include"),
                      ({"include": {"network": True}}, "soc_ack"), ({"source_ids": [999]}, "source_ids"),
-                     ({"name": "<b>"}, "name")):
+                     ({"name": "<b>"}, "Name")):
         bad_r = api("POST", "/1/cbom/sources/schedules", json={**base, **bad})
         assert bad_r.status_code == 400 and msg in bad_r.json()["detail"], (bad, bad_r.text)
     ok = api("POST", "/1/cbom/sources/schedules", json={**base, "name": "net", "include": {"network": True}, "soc_ack": True})
@@ -121,7 +122,7 @@ def test_missed_slots_catch_up_once_and_the_run_is_the_owners(api, world):
     engine, src = _setup(api, world)
     sched = api("POST", "/1/cbom/sources/schedules", json={
         "name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True},
-        "min_criticality": "medium"}).json()["schedule"]
+        "min_criticality": "medium", "source_ids": [src["id"]]}).json()["schedule"]
     now = dt.datetime(2026, 11, 5, 9, 0)
     _due(engine, sched["id"], dt.datetime(2026, 11, 2, 2, 0))  # the scheduler was down for three nights
     fired = S.fire_due(engine, now)
@@ -144,7 +145,8 @@ def test_missed_slots_catch_up_once_and_the_run_is_the_owners(api, world):
 def test_a_slot_without_credits_is_skipped_with_an_event(api, world):
     engine, _src = _setup(api, world)
     sched = api("POST", "/1/cbom/sources/schedules", json={
-        "name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True}}).json()["schedule"]
+        "name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True},
+        "source_ids": team_source_ids(api)}).json()["schedule"]
     with Session(engine) as s:
         team = s.get(Team, 1)
         team.credit_balance = 0.05
@@ -167,7 +169,7 @@ def test_criticality_filter_keeps_only_matching_sources(api, world):
     engine, src = _setup(api, world)
     sched = api("POST", "/1/cbom/sources/schedules", json={
         "name": "crown jewels", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True},
-        "min_criticality": "high"}).json()["schedule"]
+        "min_criticality": "high", "source_ids": [src["id"]]}).json()["schedule"]
     _due(engine, sched["id"], dt.datetime(2026, 11, 5, 2, 0))
     out = S.fire_due(engine, dt.datetime(2026, 11, 5, 2, 1))
     assert out[0]["status"] == "skipped" and "criticality" in out[0]["message"]
@@ -187,7 +189,8 @@ def _fire_in_child(url: str, schedule_id: int, now_iso: str, barrier, results) -
 def test_one_slot_fires_once_across_two_processes(api, world, tmp_path):
     engine, _src = _setup(api, world)
     sched = api("POST", "/1/cbom/sources/schedules", json={
-        "name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True}}).json()["schedule"]
+        "name": "nightly", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True},
+        "source_ids": team_source_ids(api)}).json()["schedule"]
     _due(engine, sched["id"], dt.datetime(2026, 11, 5, 2, 0))
     url = str(engine.url)
     ctx = multiprocessing.get_context("fork")
@@ -208,14 +211,14 @@ def test_one_slot_fires_once_across_two_processes(api, world, tmp_path):
         assert s.get(CbomCollectionSchedule, sched["id"]).next_run_at == dt.datetime(2026, 11, 6, 2, 0)
 
 
-@pytest.mark.skipif(not os.environ.get("CBOM_TEST_PG_URL"), reason="set CBOM_TEST_PG_URL to run against PostgreSQL")
+@pytest.mark.skipif(not cbom_test_pg_url(), reason="set CBOM_TEST_PG_URL to run against PostgreSQL")
 def test_one_slot_fires_once_across_two_processes_on_postgres(tmp_path):
     """The same race on PostgreSQL (FOR UPDATE SKIP LOCKED + compare-and-set + unique client_request_id)."""
     from sqlmodel import SQLModel
 
     from backend.new_models import CbomCollectionSource, CbomScanNode, TeamMembership, User
 
-    url = os.environ["CBOM_TEST_PG_URL"]
+    url = cbom_test_pg_url()
     engine = create_engine(url)
     SQLModel.metadata.drop_all(engine)
     SQLModel.metadata.create_all(engine)

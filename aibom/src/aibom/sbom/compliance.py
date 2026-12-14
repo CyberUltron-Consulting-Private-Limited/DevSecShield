@@ -11,7 +11,7 @@ NTIA / SSDF register via :mod:`aibom.sbom.frameworks_supply`. CERT-In
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from aibom.compliance.base import ADVISORY_DISCLAIMER
@@ -145,11 +145,59 @@ def _bom_hash(comp: dict[str, Any]) -> str:
     return ""
 
 
+# Language registries host packages others create: never a component's supplier (NTIA
+# "supplier name"; staging QA round 3, m-Q2-15). A distribution builds and versions its
+# deb / apk / rpm packages: it is their supplier (review 6235148256 of #559, ruling
+# (a)). The same sets as backend/utilities/compliance/sbom_supplier.py (a test checks).
+REGISTRY_NAMES = frozenset(
+    {
+        "pypi", "pypi.org", "npm", "npmjs", "maven", "maven central", "nuget",
+        "crates.io", "cargo", "go", "golang", "rubygems", "gem", "hex", "packagist",
+        "composer", "github",
+    }
+)
+DISTRO_TYPES = frozenset({"deb", "apk", "rpm", "alpm", "ebuild"})
+
+
+def _distro_supplier(purl: str) -> str:
+    text = purl.strip()
+    if not text.startswith("pkg:"):
+        return ""
+    body = text[4:].split("#", 1)[0].split("?", 1)[0].split("@", 1)[0]
+    ptype, _, rest = body.partition("/")
+    if ptype.lower() not in DISTRO_TYPES or "/" not in rest:
+        return ""
+    return rest.split("/", 1)[0].lower()
+
+
 def _bom_supplier(comp: dict[str, Any]) -> str:
     sup = comp.get("supplier")
+    name = ""
     if isinstance(sup, dict) and str(sup.get("name") or "").strip():
-        return str(sup["name"]).strip()
-    return str(comp.get("publisher") or "").strip()
+        name = str(sup["name"]).strip()
+    name = name or str(comp.get("publisher") or "").strip()
+    purl = str(comp.get("purl") or "")
+    if name.lower() == "github":
+        # GitHub supplies its own Actions (actions/*, github/*), nothing else
+        org = purl.partition("pkg:github/")[2].split("/", 1)[0]
+        return name if org.lower() in {"actions", "github"} else ""
+    if name and name.lower() not in REGISTRY_NAMES:
+        return name
+    return _distro_supplier(purl)
+
+
+def _bom_identifiers(comp: dict[str, Any]) -> tuple[str, str]:
+    """(CPE, SWID tag id) of a component: with the purl, NTIA's "other unique
+    identifiers" (a bom-ref is local to one document and is not one)."""
+    swid = comp.get("swid") if isinstance(comp.get("swid"), dict) else {}
+    tag = str(swid.get("tagId") or "").strip()
+    # OmniBOR / SWHID ids (CycloneDX 1.6) are unique identifiers too, as the element
+    # table counts them
+    for key in ("omniborId", "swhid"):
+        ids = comp.get(key)
+        if not tag and isinstance(ids, list) and ids:
+            tag = str(ids[0]).strip()
+    return str(comp.get("cpe") or "").strip(), tag
 
 
 def _meta_prop(meta: dict[str, Any], name: str) -> str:
@@ -257,6 +305,8 @@ def bom_to_scan_result(
             ("sbom:purl", purl),
             ("sbom:hash", _bom_hash(comp)),
             ("sbom:supplier", _bom_supplier(comp)),
+            ("sbom:cpe", _bom_identifiers(comp)[0]),
+            ("sbom:swid", _bom_identifiers(comp)[1]),
             ("sbom:description", str(comp.get("description") or "").strip()),
             ("sbom:component_author", str(comp.get("author") or "").strip()),
             ("sbom:cve_ids", ",".join(_cve_ids(r) for r in vuln_rows if _cve_ids(r))),
@@ -318,10 +368,24 @@ def bom_to_scan_result(
     # (dss:dependency_graph = declared | partial | none, with CycloneDX compositions).
     # A graph that does not reach every component is "partial" evidence, not a pass.
     declared = _meta_prop(meta, "dss:dependency_graph")
-    if declared:
+    # QA round 3, N20: every component hangs off the subject and none has relationships
+    # of its own (no entry in `dependencies`): the transitive graph was never resolved.
+    # Read off the document itself, so a BOM a worker stamped "declared" before the
+    # rule reads the same here as downloaded (backend sbom_minimum_elements.flat_graph)
+    refs = [c.bom_ref for c in components]
+    flat = (
+        graph_state == "complete"
+        and len(refs) > 1
+        and bool(graph.get(subject_ref))
+        and not any(kids for ref, kids in graph.items() if ref != subject_ref)
+        and any(r not in graph for r in refs)
+    ) or declared == "flat"
+    if declared or flat:
         bom_props["sbom:dependency_graph_source"] = "declared"
-        if declared != "declared" and graph_state == "complete":
+        if (declared != "declared" or flat) and graph_state == "complete":
             bom_props["sbom:dependency_graph"] = "partial"
+        if flat:
+            bom_props["sbom:dependency_graph_flat"] = "true"
     if any(authors):
         bom_props["sbom:author"] = ", ".join(a for a in authors if a)
     if meta.get("timestamp"):
@@ -426,7 +490,7 @@ def findings_to_scan_result(
         )
         edges.append(Edge(src=subject_ref, rel=REL_DEPENDS_ON, dst=bom_ref))
 
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     bom_props: dict[str, str] = {
         "sbom:author": "DevSecShield",
         "sbom:timestamp": now,
@@ -616,6 +680,16 @@ register_manual(
 )
 
 
+# The rules the SBOM framework verdicts are computed with. Bump it whenever a check's
+# verdict for the same SBOM changes: a scan stored under an older model is recomputed
+# on read (backend/utilities/compliance/sbom_compliance_model.py, Rule P; review
+# 6185634361 M3). stg3-q2: partial coverage counted with its numbers, registries are
+# no suppliers, NTIA recommended fields outside the score. stg4-q2: NTIA-10
+# (vulnerability linkage, not a minimum element) outside the score too. stg4-q2b: a
+# distribution is the supplier of its deb / apk / rpm packages (#559, ruling (a)).
+SBOM_COMPLIANCE_MODEL = "2026-12-stg4-q2b"
+
+
 def run_sbom_compliance(
     findings: list[dict[str, Any]],
     evidence: dict[str, dict[str, Any]] | None = None,
@@ -643,11 +717,12 @@ def run_sbom_compliance(
 
 # Supply-chain frameworks (NTIA + NIST SSDF) + CERT-In / SEBI SBOM —
 # side-effect registration. Keep SEBI/CERT-In SBOM out of aibom.compliance.__init__.
-from aibom.sbom import frameworks_supply as _sbom_supply  # noqa: E402,F401
 from aibom.compliance.cert_in import sbom as _cert_in_sbom  # noqa: E402,F401
 from aibom.compliance.sebi_cscrf import sbom as _sebi_cscrf_sbom  # noqa: E402,F401
+from aibom.sbom import frameworks_supply as _sbom_supply  # noqa: E402,F401
 
 __all__ = [
+    "SBOM_COMPLIANCE_MODEL",
     "SBOM_FRAMEWORKS",
     "bom_to_scan_result",
     "findings_to_scan_result",

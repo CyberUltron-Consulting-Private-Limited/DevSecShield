@@ -28,6 +28,10 @@
     },
     "properties": [
       {
+        "name": "aibom:licence_coverage",
+        "value": "3/3"
+      },
+      {
         "name": "clinical:modality",
         "value": "DX (chest radiograph)"
       },
@@ -88,6 +92,10 @@
       },
       "properties": [
         {
+          "name": "aibom:model_card",
+          "value": "MODEL_CARD.md"
+        },
+        {
           "name": "clinical:body_part",
           "value": "chest"
         },
@@ -106,6 +114,10 @@
         {
           "name": "clinical:uses_sensitive_personal_information",
           "value": "yes"
+        },
+        {
+          "name": "discovery:source",
+          "value": "MODEL_CARD.md"
         },
         {
           "name": "regulatory:eu_ai_act_risk",

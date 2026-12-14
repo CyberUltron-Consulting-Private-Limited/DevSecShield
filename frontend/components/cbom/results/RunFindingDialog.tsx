@@ -58,6 +58,8 @@ import {
 } from "./findingDialogModel";
 import { FINDING_DIALOG_BODY, FINDING_DIALOG_CONTENT, FINDING_DIALOG_FULLSCREEN_SM } from "./findingTable";
 import { FINDING_STATUS_LABEL, FINDING_STATUSES, dialogItem, findingChips, findingStatusOf } from "./model";
+import { PRIORITY_FORMULA, showsBothScales, TWO_SCALES_NOTE } from "./scales";
+import { tlsGradeReasonList, tlsGradeReasons, tlsGradeText } from "./tlsGrade";
 import { assetName, AsOfRunNote, CollectedFacts } from "./RunFindingsTable";
 
 export type { DialogNav } from "./dialogNav";
@@ -281,7 +283,7 @@ export function RunFindingDialog({ teamId, runId, subject, jobs, waveOf, onClose
                     )}
                     {priority != null && (
                       <span className={`inline-flex items-center gap-0.5 rounded-full pl-2.5 pr-1 py-0.5 text-xs font-medium ${NEUTRAL_CHIP_CLASS}`} data-testid="run-finding-chip-priority">
-                        Priority {priority}
+                        <span title={PRIORITY_FORMULA}>Priority {priority} (ranking)</span>
                         <InfoTip id="cbom.run.col.priority" className="text-zinc-200 hover:text-white dark:text-zinc-300" />
                       </span>
                     )}
@@ -351,6 +353,14 @@ export function RunFindingDialog({ teamId, runId, subject, jobs, waveOf, onClose
                                 {typeof item.risk_score === "number" ? item.risk_score.toFixed(1) : "—"}
                               </span>
                             </Fact>
+                            {item.tls_grade && (
+                              <Fact infoId="cbom.run.f.tls_grade" label="TLS grade">
+                                <p className="text-sm font-semibold text-zinc-800 dark:text-zinc-200" data-testid="run-finding-tls-grade"
+                                   title={tlsGradeReasons(item.tls_grade) || undefined}>
+                                  {tlsGradeText(item.tls_grade)}
+                                </p>
+                              </Fact>
+                            )}
                             <Fact infoId="cbom.run.f.status" label="Status">
                               {status
                                 ? <span className={`inline-flex px-2.5 py-1 rounded-md text-xs font-medium capitalize ${getFindingStatusBadgeClass(status)}`}>{status.replace(/_/g, " ")}</span>
@@ -358,6 +368,9 @@ export function RunFindingDialog({ teamId, runId, subject, jobs, waveOf, onClose
                             </Fact>
                             <Fact infoId="cbom.res.col.fix_class" label="Fix class"><p className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{item.fix_class != null ? item.fix_class.replace(/_/g, " ") : "—"}</p></Fact>
                             {item.q_grade != null && <Fact infoId="cbom.run.col.qgrade" label="Quantum risk"><p className="text-sm" title={item.q_label ?? undefined}>{item.q_grade}{item.q_label ? ` · ${item.q_label}` : ""}</p></Fact>}
+                            {showsBothScales(Boolean(item.impact), item.q_grade != null) && (
+                              <p className="col-span-full text-xs text-zinc-500 dark:text-zinc-400" data-testid="run-finding-scales-note">{TWO_SCALES_NOTE}</p>
+                            )}
                             {item.ticket_key && (
                               <Fact infoId="cbom.run.f.ticket" label="Ticket">
                                 {item.ticket_url
@@ -365,6 +378,17 @@ export function RunFindingDialog({ teamId, runId, subject, jobs, waveOf, onClose
                                   : <p className="text-sm">{item.ticket_key}</p>}
                               </Fact>
                             )}
+                          </div>
+                        )}
+
+                        {/* review 6039899144 m6: the grade's reasons are printed, not only in a tooltip a touch screen cannot open */}
+                        {item && tlsGradeReasonList(item.tls_grade).length > 0 && (
+                          <div data-testid="run-finding-tls-reasons">
+                            <Field infoId="cbom.run.f.tls_grade" label="Why the TLS grade is below A+">
+                              <ul className="list-disc pl-4 space-y-0.5 break-words text-xs text-zinc-700 dark:text-zinc-300">
+                                {tlsGradeReasonList(item.tls_grade).map((reason) => <li key={reason}>{reason}</li>)}
+                              </ul>
+                            </Field>
                           </div>
                         )}
 
@@ -386,6 +410,9 @@ export function RunFindingDialog({ teamId, runId, subject, jobs, waveOf, onClose
                                 <span className="block text-[11px] font-sans text-zinc-500">Stored as</span>
                                 {item.location}
                                 {item.target && item.target !== item.location ? <span className="block text-xs text-zinc-500 font-sans mt-1">Target: {item.target}</span> : null}
+                                {item.also_seen && item.also_seen.length > 0
+                                  ? <span className="block text-xs text-zinc-500 font-sans mt-1" data-testid="run-finding-also-seen">Also read by: {item.also_seen.join(", ")}</span>
+                                  : null}
                               </p>
                             </div>
                           </Field>

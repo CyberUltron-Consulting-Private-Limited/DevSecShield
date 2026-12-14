@@ -215,7 +215,8 @@ def expected_fingerprint(scans: list[dict[str, Any]], included_ids: list[int]) -
 
 def expected_document_digest(fingerprint: str, engine: Any, team_id: int, number: int | None = None) -> str:
     """The Document ID's digest (review M1), the documented formula: the data fingerprint above when the view prints
-    nothing beyond its scans, else sha256(fingerprint + "|content|" + the content as canonical JSON)[:12], the content
+    nothing beyond its scans, else sha256(fingerprint + "|D<number>" + "|content|" + the content as canonical JSON)[:12]
+    (staging QA round 3: the document's own number, so two documents never share an ID), the content
     being the team's regulatory profile, the source metadata, the register's grade inputs and grade counts, and only
     the parts document ``number`` prints (QA2 m2: D2's set-up, D10's vendors, D14's previous issue are their own)."""
     from backend.utilities.dashboard.cbom_team_rollup import _document_content, load_team_cbom_view
@@ -226,7 +227,8 @@ def expected_document_digest(fingerprint: str, engine: Any, team_id: int, number
     if not content:
         return fingerprint
     text = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(f"{fingerprint}|content|{text}".encode()).hexdigest()[:12]
+    own = f"|D{int(number)}" if number is not None else ""
+    return hashlib.sha256(f"{fingerprint}{own}|content|{text}".encode()).hexdigest()[:12]
 
 
 @dataclass

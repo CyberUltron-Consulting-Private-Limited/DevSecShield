@@ -1,5 +1,6 @@
 "use client";
 
+import { isSourceName, SOURCE_NAME_ERROR } from "./sourceName";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, ExternalLink, Loader2, MoreVertical, Pencil, Plus, ShieldCheck, Tags, Trash2, X } from "lucide-react";
 import { Fragment, useState, type ReactNode } from "react";
@@ -179,8 +180,8 @@ const CHECK_BADGE: Record<CbomAwsCheck["status"], [Tone, string]> = {
   warning: ["amber", "Warning"], // a grant the reader script adds; the run reports the service as a coverage gap
 };
 
-const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
-const NAME_ERROR = "Use 1-64 letters, digits, spaces, dots, dashes or underscores, starting with a letter or digit.";
+// staging QA round 4 R3-08: a source's name may be in any script (sourceName.ts, the backend's rule)
+const NAME_ERROR = SOURCE_NAME_ERROR;
 const ROLE_ARN_RE = /^arn:aws(-cn|-us-gov)?:iam::(\d{12}):role\/[A-Za-z0-9+=,.@_/-]{1,512}$/;
 const REGION_RE = /^[a-z]{2}(-gov|-iso[a-z]?)?-[a-z]+-\d$/; // same as the server's AWS_REGION_RE
 const GUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -260,7 +261,7 @@ function cfgNumber(source: CbomSource | null | undefined, key: string): number |
 }
 
 function nameError(name: string): string | null {
-  return NAME_RE.test(name.trim()) ? null : NAME_ERROR;
+  return isSourceName(name.trim()) ? null : NAME_ERROR;
 }
 
 function awsAccountId(roleArn: string): string | null {

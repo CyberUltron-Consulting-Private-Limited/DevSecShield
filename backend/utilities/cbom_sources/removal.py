@@ -22,6 +22,8 @@ def remove_source(session: Session, source: CbomCollectionSource, team_id: int, 
                   actor_type: str, actor_id: int | None, action: str = "source.delete",
                   reason: str = "Source deleted") -> None:
     J.cancel_open_jobs(session, source, now, reason=reason)
+    # pre-staging QA 3 Q1-01: the source's rows become its runs' history (``resource_identity.history_jobs``); the run
+    # caches key on those jobs, so a run's "Last updated" and status are left alone (review 6151400288 m4)
     J.stop_discoveries_using(session, source, now, "A range in this discovery was deleted")
     # F1 slices (thousands per AWS organisation run) are unlinked in one statement; their parent keeps the identity
     session.exec(update(CbomCollectionJob).where(  # type: ignore[call-overload]

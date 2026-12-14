@@ -17,6 +17,7 @@ from backend.new_models import Scan , scan_types
 from backend.utilities.db.schemas import StartScanPayload
 from backend.utilities.scan.format_input import format_input_for_scan
 from backend.utilities.db.metadata import get_scan_metadata_for_type
+from backend.utilities.log_redaction import redact
 from celery import Celery
 console = Console()
 
@@ -91,10 +92,36 @@ def _mcp_failure(text: str) -> HTTPException:
                          detail="The URL answered, but not as an MCP server (the MCP handshake failed)." + _MCP_CHECK)
 
 
+def _dast_estimation_failure(err: object, text: str) -> HTTPException | None:
+    """Map worker DastAuthError / DastSsrfError (deserialized by Celery as dynamic exception classes) to 400."""
+    exc_name = type(err).__name__ if err is not None else ""
+    lowered = text.lower()
+    if exc_name in ("DastAuthError", "DastSsrfError") or any(
+        token in lowered
+        for token in (
+            "session verification failed",
+            "otp login",
+            "otp verification failed",
+            "address not allowed",
+            "metadata/link-local",
+            "private or reserved address",
+            "target login url could not be reached",
+        )
+    ):
+        first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), text.strip())
+        safe = redact(first_line)[:400] or "DAST authentication or target validation failed."
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=safe)
+    return None
+
+
 def _estimation_failure(task_result, scan_type: str | None = None) -> HTTPException:
-    """Zip-safety rejects are bad input. Everything else stays a credit-estimation failure."""
+    """Zip-safety rejects and DAST/MCP auth/input errors are 400. Everything else stays a 500."""
     err = task_result.result
     text = str(err or "")
+    if scan_type == "dast":
+        dast_err = _dast_estimation_failure(err, text)
+        if dast_err is not None:
+            return dast_err
     if scan_type == "mcp":
         both = f"{text} {err!r}"
         # the new worker's sentence, or an older worker's TaskGroup of httpx errors; anything else stays a 500
@@ -123,6 +150,13 @@ def _estimation_failure(task_result, scan_type: str | None = None) -> HTTPExcept
     clone = _clone_failure(text)
     if clone is not None:
         return clone
+    # an uploaded AI BOM the import refuses (above its caps, not CycloneDX, not JSON) is refused at the estimate with
+    # the worker's sentence, before any credit is charged (QA staging round 4, q3 N6)
+    if scan_type == "ai_bom" and any(token in lowered for token in (
+            "the uploaded ai bom is too large to import", "is not a cyclonedx json ai bom",
+            "the uploaded file is not valid json")):
+        sentence = text[text.lower().find("the uploaded"):] if "the uploaded" in lowered else text
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=sentence[:600])
     return HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail="Credit estimation failed, please try again later",
@@ -157,7 +191,7 @@ async def poll_for_estimated_credits (
     except HTTPException:
         raise
     except Exception as e:
-        console.print(f"Error in polling for result of task: {e}",style="bold red")
+        console.print(f"Error in polling for result of task: {redact(str(e))}", style="bold red", markup=False)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error in polling for result of task, please try again later")
 
 
@@ -214,7 +248,7 @@ async def estimate_credits(
         credits_consumed = round(credits_consumed, 2)
         return credits_consumed
     except Exception as e:
-        console.print(f"Error in estimating credits for {scan_type} scan: {e}",style="bold red")
+        console.print(f"Error in estimating credits for {scan_type} scan: {redact(str(e))}", style="bold red", markup=False)
         if isinstance(e,HTTPException):
             raise e
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error in estimating credits for scan , please try again later")

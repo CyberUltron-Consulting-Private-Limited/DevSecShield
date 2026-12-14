@@ -154,6 +154,11 @@ async function main() {
   assert.ok(actions.className.includes("sticky") && actions.className.includes("right-0"), actions.className)
   assert.ok(actions.querySelector('[aria-label^="Test "]') && actions.querySelector('[aria-label^="Delete "]'))
   assert.equal(active[0].querySelector('[data-testid="network-range-mode"]')?.textContent, "Full mode")
+  // staging QA stg4 N5: at 390 px the table scrolls sideways in a native overflow-x-auto box, like the appliances
+  // table (the Radix ScrollArea clipped it: Test and Delete were out of reach)
+  const scroller = host.querySelector('[data-testid="network-ranges-scroll"]') as HTMLElement
+  assert.ok(scroller && scroller.className.includes("overflow-x-auto") && scroller.contains(table), scroller?.className)
+  assert.equal(table.closest('[data-slot="scroll-area"]'), null, "no Radix ScrollArea around the ranges table")
 
   await act(async () => { root.unmount() })
   console.log("networkTabRender.test.ts: ok")

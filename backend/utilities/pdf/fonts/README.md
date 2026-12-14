@@ -28,6 +28,57 @@ Where a cluster's glyphs do not spell what was typed (a reordered ि, a reph fo
 maps that cluster to its typed text at build time, so a shaped word copies and searches exactly as typed. Regenerate
 the table whenever a font file changes.
 
+## Body text: the other Indian scripts and CJK
+
+Every Paragraph of every report goes through `report_fonts.localize_paragraph` (installed by `report_branding`): a
+run of characters the paragraph's font cannot draw (Helvetica and Courier draw Windows-1252 only) is drawn in the
+face of its script, shaped with HarfBuzz, with the same ToUnicode and `/ActualText` handling as above. These faces are
+registered the first time a report needs them:
+
+| File | Version | SHA-256 |
+|---|---|---|
+| `NotoSansBengali-Regular.ttf` | 3.011 | `5dceda02816fece18ea6796f474f5d3170f1d862f21b1e809cdc94b1caa4b6ec` |
+| `NotoSansBengali-Bold.ttf` | 3.011 | `2fe8d779e0f19576d1fc11e39f9154b4326a17b693215017dd1f5a8898c3f2c3` |
+| `NotoSansGujarati-Regular.ttf` | 2.106 | `18727143b8eadade0a59dca80959ef784bf8d55e07285d1b4096594dbf829f0a` |
+| `NotoSansGujarati-Bold.ttf` | 2.106 | `3ce0cf6e1d0bfe2ef5823772eeb2f25da28ec0c2c1d99c0fce529025723e61a1` |
+| `NotoSansGurmukhi-Regular.ttf` | 2.004 | `2454c944fda799d2861f11c03e492c453e33083dd1e8d99bd6baac8de71ad0f0` |
+| `NotoSansGurmukhi-Bold.ttf` | 2.004 | `d16804da302ecb2a7defe0502e65136870445fd88f9fddaef60b68d5f1ee7386` |
+| `NotoSansKannada-Regular.ttf` | 2.006 | `2870274619c2a4abe5d6b11fcb7c4a372eba765b6b7881d459b0eb0a609a68eb` |
+| `NotoSansKannada-Bold.ttf` | 2.006 | `e989c72f6fec5a0b3366af5f90e3ce8b2b8a350fc5286c6374f0353937e513f5` |
+| `NotoSansMalayalam-Regular.ttf` | 2.104 | `cc39bb1f7d63b582a2aec1abf2469a43b805a3523a27e0a0eee8cd32702541d5` |
+| `NotoSansMalayalam-Bold.ttf` | 2.104 | `165d635d82b0eb0a04275b92b9334c1ece679b99f263727c24c7c92ebcab51e9` |
+| `NotoSansOriya-Regular.ttf` | 2.007 | `a16645d056017927406546aa78e4ce15e782fd8783467267b75450453d007415` |
+| `NotoSansOriya-Bold.ttf` | 2.007 | `1c575e8aba40d6baf200e8abac534e9517f431d38cc8131715643037eec149da` |
+| `NotoSansTamil-Regular.ttf` | 2.004 | `6634d9cc97a726e670df41281dd32b167a6b9b71f2036e19671ff08fdde0c292` |
+| `NotoSansTamil-Bold.ttf` | 2.004 | `04a472e49fa83b387976756554fe179de631a950d79f652ebba14a39a44f5d71` |
+| `NotoSansTelugu-Regular.ttf` | 2.005 | `dcb86a5da09365a2d73d725e429403dca988e6d50c1b1d564579a25dbc18bd29` |
+| `NotoSansTelugu-Bold.ttf` | 2.005 | `44393b05a863057cc2cbfe86623fc20b906b00cf19a2ae9304cdd0f3608889db` |
+| `NotoSansSC-Regular.ttf` | 2.004 | `aa144d8d516f4779f2f035a8e65a5191b9f0123d10b0469d31bf96b425197038` |
+
+The Indian-script fonts come from the same release repository and commit as above (the unhinted TrueType builds under
+`fonts/NotoSans<Script>/unhinted/ttf/`), unmodified; their licences (`OFL-NotoSans<Script>.txt`) are copied verbatim
+from each font's source repository (<https://github.com/notofonts/bengali>, `gujarati`, `gurmukhi`, `kannada`,
+`malayalam`, `oriya`, `tamil`, `telugu`).
+
+`NotoSansSC-Regular.ttf` (Chinese Han, Japanese kana and kanji, CJK punctuation and full-width forms) is the static
+weight-400 instance of `NotoSansSC[wght].ttf` from <https://github.com/google/fonts> (`ofl/notosanssc/`, `main` at
+`3be84ecb1cb6f259e6766badc72d86fcb28f5232`; variable font SHA-256
+`a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da`), made with
+`fonttools varLib.instancer NotoSansSC[wght].ttf wght=400 --static --update-name-table` (fontTools 4.69.1; the name table then reads "Noto Sans SC" / "Regular" / `NotoSansSC-Regular`, not the variable font's default "Thin" instance names). The Noto CJK fonts are
+published only as CFF/OpenType or variable TrueType; ReportLab embeds static TrueType only, hence the instance. It
+is 10.6 MB in the repository and in the image, but only the glyphs a PDF uses are embedded (a few KB per report).
+The OFL allows modified versions; this font's Reserved Font Name is "Source", which the instance does not use.
+`OFL-NotoSansSC.txt` is copied verbatim from `ofl/notosanssc/OFL.txt` there. There is no bold CJK face: a bold CJK run
+is drawn in the regular weight. Hangul is not in this font (Korean text stays as before). Japanese is drawn with
+this font's glyphs: kana are Japanese, but a kanji whose Japanese form differs from the Simplified Chinese one
+(Han unification: 直, 骨, 角...) shows the Chinese form. A Japanese face (Noto Sans JP) or language-tagged
+`locl` shaping would be needed for those.
+
+Measured with poppler (`pdftotext`) on every consonant with every vowel sign and the virama conjuncts of the first
+twelve consonants with every consonant, in each of the eight scripts (10,486 forms) and Devanagari (2,808): every form
+extracts exactly as typed (`tests/test_pdf_body_scripts.py`). Sample sentences in all nine scripts and Chinese/Japanese
+also copy exactly in pypdf once the U+200D described below is dropped (measured, not asserted).
+
 ## How shaped text copies, by PDF reader (known limits)
 
 Each shaped run is drawn twice over for text extraction: the glyph codes carry a ToUnicode text (what pypdf,

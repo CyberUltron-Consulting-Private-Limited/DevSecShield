@@ -21,6 +21,7 @@ itself satisfy FDA / EU AI Act / HIPAA obligations.
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 import uuid
 from typing import Any, NamedTuple
@@ -42,6 +43,9 @@ from aibom.model.result import ScanResult
 # Tool identity stamped into metadata.tools (aibom.emit.identity: the AI BOM name;
 # a CBOM result stamps "DevSecShield CBOM"; the version is the product release).
 TOOL_NAME = TOOL_NAMES["aibom"]
+#: a model property naming the parts of its CycloneDX entry the platform generated
+#: (comma-separated JSON paths, ``modelCard.considerations``), not an author's card
+GENERATED_PROPERTY = "aibom:generated"
 # the package version; emitted BOMs carry identity.product_version()
 TOOL_VERSION = "0.1.0"
 
@@ -79,8 +83,19 @@ class BomValidationError(Exception):
 
 
 def _serial_number(result: ScanResult) -> str:
-    """Deterministic ``urn:uuid:`` from sorted component bom-refs (uuid5)."""
+    """The BOM's ``urn:uuid:``: uuid5 of the sorted bom-refs, the scan time the host
+    stamps (``generated_at``) and the host's scan-run id (``document_id``). Two scans
+    of one inventory (two teams, two days, or the same second) are two documents with
+    two serials (QA stg3 Q3-14; review 6184914027 of #549, m4); the same scan renders
+    the same serial every time, and a result with neither (the committed goldens)
+    keeps the content-only serial."""
     seed = "|".join(result.component_bom_refs())
+    stamped = getattr(result, "generated_at", None)
+    if stamped:
+        seed = f"{seed}@{stamped}"
+    run = getattr(result, "document_id", None)
+    if run:
+        seed = f"{seed}#{run}"
     return f"urn:uuid:{uuid.uuid5(_SERIAL_NS, seed)}"
 
 
@@ -175,7 +190,12 @@ def _model_card_dict(card: ModelCard) -> dict[str, Any]:
     if c is not None:
         _add(considerations, "users", list(c.users))
         _add(considerations, "useCases", list(c.use_cases))
-        _add(considerations, "technicalLimitations", list(c.technical_limitations))
+        _add(
+            considerations,
+            "technicalLimitations",
+            list(c.technical_limitations)
+            + [f"Out of scope: {u}" for u in c.out_of_scope],
+        )
         if c.ethical_considerations:
             ethical = []
             for e in c.ethical_considerations:
@@ -231,8 +251,48 @@ def _emit_model(comp: ModelComponent) -> dict[str, Any]:
     merged.update(_model_card_clinical_props(comp.model_card))
     if comp.properties:
         merged.update(comp.properties)
+    cons = comp.model_card.considerations
+    if cons is not None and cons.derived and "considerations" in card_dict:
+        # the platform wrote this block from scan facts, no author did: a re-import
+        # must never read it as documented intended use (QA stg4 q3 N2)
+        merged[GENERATED_PROPERTY] = "modelCard.considerations"
     if merged:
         out["properties"] = _properties_list(merged)
+    evidence = _unidentified_evidence(comp.properties or {})
+    if evidence:
+        out["evidence"] = evidence
+    return out
+
+
+def _unidentified_evidence(props: dict[str, str]) -> dict[str, Any] | None:
+    """CycloneDX 1.6 ``evidence`` for a model the code uses without naming it
+    (``ChatOpenAI()``: ``model:identified`` = ``false``, #498 round 3): the name is a
+    placeholder, so its identity confidence is low, and the call is the evidence."""
+    if props.get("model:identified") != "false":
+        return None
+    call = props.get("discovery:snippet", "")
+    reason = props.get("model:unidentified_reason", "library default model applies")
+    library = props.get("model:default_from_library")
+    value = f"{call}: {reason}" + (
+        f" ({library})" if library and "library default" in reason else ""
+    )
+    out: dict[str, Any] = {
+        "identity": [
+            {
+                "field": "name",
+                "confidence": 0.1,
+                "methods": [
+                    {"technique": "source-code-analysis", "confidence": 0.1,
+                     "value": value}
+                ],
+            }
+        ]
+    }
+    sources = (props.get("discovery:sources") or props.get("discovery:source", ""))
+    locations = [s for s in sources.split(",") if _repo_relative(s)]
+    if locations:
+        # every call site of the unidentified model (review 6062066749 of #498, m1)
+        out["occurrences"] = [{"location": s} for s in locations]
     return out
 
 
@@ -807,7 +867,9 @@ def _emit_crypto_asset(
             _add(
                 crypto,
                 "oid",
-                algorithm_oid(
+                # the graph's crypto:oid (cbom.normalize.stamp_algorithm_oids) when the
+                # pipeline stamped it
+                props.get("crypto:oid") or algorithm_oid(
                     comp.name,
                     props.get("crypto:primitive"),
                     key_size,
@@ -1025,7 +1087,7 @@ def _dependencies(
     its salt), and a crypto library ``provides`` the algorithms in the files that
     import it.
     """
-    present = {c.bom_ref for c in result.components}
+    present = {c.bom_ref for c in result.bom_components()}
     present |= {
         str(c.get("bom-ref")) for c in components or [] if c.get("bom-ref")
     }
@@ -1039,7 +1101,7 @@ def _dependencies(
         if dst not in bucket:
             bucket.append(dst)
 
-    for edge in result.edges:
+    for edge in result.bom_edges():  # never an edge to a model mention (QA3 N3)
         uses.setdefault(edge.src, [])
         if edge.dst not in uses[edge.src]:
             uses[edge.src].append(edge.dst)
@@ -1103,21 +1165,47 @@ def emit_cyclonedx(result: ScanResult) -> dict[str, Any]:
     _add(metadata["component"], "version", result.subject.version)
 
     bom_props = dict(result.properties)
+    # configuration mentions (an algorithm named in a label, a comparison, an Enum
+    # member ...; not counted): the count, and one ``crypto:configMention`` property
+    # per listed mention (CycloneDX properties may repeat a name)
+    evidence = bom_props.pop("crypto:configEvidence", None)
+    mentions: list[dict[str, Any]] = []
+    if evidence:
+        with contextlib.suppress(ValueError, TypeError):
+            mentions = [m for m in json.loads(evidence) if isinstance(m, dict)]
     bom_props.setdefault("regulatory:disclaimer", disclaimer_of(result))
-    metadata["properties"] = _properties_list(bom_props)
+    metadata["properties"] = _properties_list(bom_props) + [
+        # file:line and the algorithm token only: no source text in a signed,
+        # distributed BOM (review 6063599094); the API and the PDF keep the text
+        {
+            "name": "crypto:configMention",
+            "value": json.dumps(
+                {k: m.get(k) for k in ("location", "line", "algorithm")}, sort_keys=True
+            ),
+        }
+        for m in mentions
+    ] + [
+        # the model names only listed in a catalog / document / test: evidence of the
+        # application's declared catalogue, one property per name, never a model
+        # component (QA3 N3); name, kind of mention and file only, no source text
+        {"name": "aibom:modelMention", "value": json.dumps(m, sort_keys=True)}
+        for m in result.model_mentions()
+    ]
 
     # C9 crypto dependency graph: index the algorithm assets once so certificate/
     # protocol/material assets resolve their *Ref / cryptoRefArray links. Only a
     # certificate naming an algorithm ABSENT from the inventory adds a synthesized
     # asset (kept in ``synth``, appended after the scanned components).
-    index = _algorithm_index(result.components)
+    # a model only named in a catalog / doc / test is not a component (QA3 N3)
+    listed = result.bom_components()
+    index = _algorithm_index(listed)
     synth: dict[str, dict[str, Any]] = {}
     # AI services and endpoints are CycloneDX ``services`` (endpoints, auth, trust
     # boundary, data flow), not application components.
-    services = [_emit_service(c) for c in result.components if c.kind in SERVICE_KINDS]
+    services = [_emit_service(c) for c in listed if c.kind in SERVICE_KINDS]
     components = [
         _emit_component(c, index, synth)
-        for c in result.components
+        for c in listed
         if c.kind not in SERVICE_KINDS
     ]
     components.extend(synth[ref] for ref in sorted(synth))
@@ -1169,6 +1257,7 @@ __all__ = [
     "CyclonedxReporter",
     "emit_cyclonedx",
     "emit_and_validate",
+    "GENERATED_PROPERTY",
     "TOOL_NAME",
     "TOOL_VERSION",
     "ADVISORY_DISCLAIMER",

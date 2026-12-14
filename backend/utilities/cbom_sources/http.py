@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -45,7 +46,7 @@ _FIELD_LABELS = {
     "cidrs": "Network ranges", "ca_pem": "CA certificate", "proxy_url": "Proxy URL", "proxy_ca_pem": "Proxy CA certificate", "proxy_user": "Proxy user",
     "api_key": "API key", "hec_token": "HEC token", "sni": "SNI", "tls": "TLS", "aws_source_id": "AWS account",
     "cloud_source_id": "Cloud account", "node_id": "Scan node", "kubeconfig": "Kubeconfig",
-    "monthday": "Day of month", "time_of_day": "Time of day", "source_ids": "Sources",
+    "monthday": "Day of month", "time_of_day": "Time of day", "source_ids": "Sources", "host_ca_keys": "Host CA keys",
 }
 
 
@@ -63,8 +64,16 @@ def format_errors(errors: list[dict[str, Any]]) -> str:
         if message.startswith(prefix):
             message = message[len(prefix):]
     names = [p for p in loc if isinstance(p, str) and not p.startswith("function-")]
+    # staging QA stg3 Q4-12: a validator that names its own field in the raw form ("time_of_day: use HH:MM") is
+    # named once, by the label ("Time of day: use HH:MM"), never "Time of day: time_of_day: ..."
+    raw = _RAW_FIELD.match(message)
+    if raw and (not names or raw.group(1) == names[-1]):
+        names, message = [raw.group(1)], message[raw.end():]
     field = field_label(names[-1]) if names else ""
     return f"{field}: {message}" if field and not message.startswith(field) else message
+
+
+_RAW_FIELD = re.compile(r"^([a-z][a-z0-9]*(?:_[a-z0-9]+)*): ")
 
 
 class CbomRoute(APIRoute):

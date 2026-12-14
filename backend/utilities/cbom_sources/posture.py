@@ -26,7 +26,12 @@ from typing import Any, Callable, Iterable, Mapping
 from sqlalchemy import func, or_
 from sqlmodel import Session, select
 
-from backend.new_models import CbomCollectedAsset, CbomCollectionJob, CbomCollectionSource, CbomScanNode
+from backend.new_models import (
+    CbomCollectedAsset,
+    CbomCollectionJob,
+    CbomCollectionSource,
+    CbomScanNode,
+)
 from backend.utilities.cbom_sources import agility as AGILITY
 from backend.utilities.cbom_sources import algid, crypto_kb
 from backend.utilities.cbom_sources import clause_evidence as CE
@@ -638,7 +643,10 @@ def run_class_summary(session: Session, *, team_id: int, run_id: int) -> dict[st
             CbomCollectedAsset.target, CbomCollectedAsset.location, CbomCollectedAsset.algorithm,
             CbomCollectedAsset.quantum_vulnerable, CbomCollectedAsset.facts, CbomCollectedAsset.finding_codes,
             CbomCollectedAsset.key_size)
+    from backend.utilities.cbom_sources import resource_identity as RI
+
     query = select(*cols).where(CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run_id,
+                                RI.run_counted(session, team_id, run_id),  # as run_posture (Q3-01, QA3 Q1-01)
                                 CbomCollectedAsset.asset_type != "coverage").order_by(CbomCollectedAsset.id)
     names = ("id", "job_id", "asset_type", "target", "location", "algorithm", "quantum_vulnerable", "facts",
              "finding_codes", "key_size")
@@ -796,13 +804,37 @@ def _repeated_certificates(rows: Iterable[Any]) -> set[int]:
     return out
 
 
+def deleted_sources(session: Session, team_id: int, run_id: int, fold: Any, history: Any) -> list[dict[str, Any]]:
+    """``[{"name", "assets"}]``: the run's rows only a since-deleted source read (``resource_identity.history_jobs``),
+    per source, coverage rows aside. The run's pages show them with a "deleted source" badge; no figure counts them."""
+    from backend.utilities.cbom_sources import resource_identity as RI
+
+    if not history:
+        return []
+    counts = dict(session.exec(select(CbomCollectedAsset.job_id, func.count()).where(
+        CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run_id, RI.kept_clause(fold),
+        CbomCollectedAsset.job_id.in_(list(history)),  # type: ignore[union-attr]
+        CbomCollectedAsset.asset_type != "coverage").group_by(CbomCollectedAsset.job_id)).all())
+    out: dict[str, int] = {}
+    for job in session.exec(select(CbomCollectionJob).where(CbomCollectionJob.id.in_(list(history)))).all():  # type: ignore[union-attr]
+        name = _job_source_name(job, None) or "Deleted source"
+        out[name] = out.get(name, 0) + int(counts.get(job.id, 0) or 0)
+    return [{"name": n, "assets": c} for n, c in sorted(out.items(), key=lambda kv: kv[0].casefold())]
+
+
 def run_posture(session: Session, *, team_id: int, run_id: int, risk_model: dict[str, Any] | None,
                 top: int = 10) -> dict[str, Any]:
+    from backend.utilities.cbom_sources import resource_identity as RI
     from backend.utilities.cbom_sources.classify import shown
     from backend.utilities.cbom_sources.qgrade import RunGrades
 
+    # a resource two jobs of the run read is one asset (staging QA Q3-01): the run list's rows, counted once
+    fold = RI.run_fold(session, team_id, run_id)
+    # pre-staging QA 3 Q1-01: a deleted source's rows are the run's history, never its figures (RI.history_jobs)
+    history = RI.history_jobs(session, team_id, [run_id])[int(run_id)]
     rows = session.exec(select(CbomCollectedAsset)
-                        .where(CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run_id)).all()
+                        .where(CbomCollectedAsset.team_id == team_id, CbomCollectedAsset.run_id == run_id,
+                               RI.counted_clause(fold, history))).all()
     now = _dt.datetime.utcnow()
     sources = {s.id: s for s in session.exec(select(CbomCollectionSource).where(
         CbomCollectionSource.team_id == team_id)).all()}
@@ -895,6 +927,8 @@ def run_posture(session: Session, *, team_id: int, run_id: int, risk_model: dict
                                       **({"unrecorded": unrecorded} if unrecorded else {})})
     risky.sort(key=lambda r: (-r["score"], r["id"]))
     return {
+        # pre-staging QA 3 Q1-01: what deleted sources read in this run, listed on the run's pages, counted nowhere
+        "deleted_sources": deleted_sources(session, team_id, run_id, fold, history),
         "assets": sum(classes.values()),  # distinct assets: a certificate at several places once
         "asset_rows": row_count,  # the run's asset rows (coverage aside), a certificate once per place
         "pqc_classes": {c: classes.get(c, 0) for c in PQC_CLASSES},

@@ -129,7 +129,9 @@ RULES: tuple[dict[str, str], ...] = (
     {"id": "R-TYPE", "applies_to": "node QUANTUM_VULNERABLE",
      "condition": "AWS KMS key (KMS offers post-quantum signature and key-establishment keys; the callers' code "
                   "changes) -> code-fixed; AWS ALB / NLB listener (opt-in post-quantum TLS security policy) and AWS "
-                  "Private CA (post-quantum CAs) -> configurable; SaaS IdP signing key, other cloud CA (RDS), IAM or "
+                  "Private CA (post-quantum CAs), a key the team generates (an EC2 key pair, a key file: public_key, private_key) "
+                  "and a certificate the team issues itself (self-signed, or imported with its own key) -> "
+                  "configurable; SaaS IdP signing key, other cloud CA (RDS), IAM or "
                   "ACM certificate, Classic Load Balancer, PKCS#11 software token -> vendor-fixed; node "
                   "SECRET_IN_CONFIG in a Lambda environment -> code-fixed", "result": "as stated (observed)"},
     {"id": "R-VENDOR", "applies_to": "every node code",
@@ -313,6 +315,26 @@ def _capability(code: str, asset_type: str, facts: dict[str, Any], ctx: dict[str
         if asset_type == "signing_key" and ctx.get("provider") in SAAS_IDP:
             return _result(code, "vendor-fixed", "R-TYPE", "the SaaS identity provider owns its signing keys",
                            capability=True, fact=f"identity provider {ctx['provider']}")
+        # pre-staging QA 3 N12: a key the team generated itself (an EC2 key pair, a key file) and a certificate the
+        # team issued itself (self-signed, or imported with its own key) are the team's to replace: no vendor decides
+        if asset_type in ("public_key", "private_key"):
+            return _result(code, "configurable", "R-TYPE", "a key the team generates: generate a replacement with the "
+                           "algorithm the platform that uses it accepts and swap it in", capability=True,
+                           fact=f"user-generated {asset_type.replace('_', ' ')}")
+        owner = facts["_owner"] if "_owner" in facts else cert_owner(asset_type, facts, None)
+        if owner == AWS_SSO_SAML:
+            # staging QA stg3 Q4-09: the SAML provider's certificate and its signing key are one key AWS owns
+            return _result(code, "vendor-fixed", "R-TYPE", "AWS IAM Identity Center generates and rotates the SAML "
+                           "provider's signing key and certificate: only AWS decides their algorithm",
+                           capability=True, fact="AWS IAM Identity Center SAML provider")
+        if owner:
+            return _result(code, "configurable", "R-TYPE", "a certificate the team's own private CA issued: issue "
+                           "and deploy the replacement from that CA (once the CA offers the algorithm)",
+                           capability=True, fact=f"certificate {owner}")
+        how = facts["_self_issued"] if "_self_issued" in facts else self_issued(facts, None)
+        if asset_type in ("certificate", "k8s_certificate") and how:
+            return _result(code, "configurable", "R-TYPE", "a certificate the team issues itself: issue and deploy the "
+                           "replacement", capability=True, fact=f"certificate {how}")
         if asset_type in ("cloud_ca", "iam_certificate") or (asset_type == "certificate" and service == "acm"):
             return _result(code, "vendor-fixed", "R-TYPE", "the cloud provider's certificate service decides which "
                            "algorithms it issues", capability=True, fact=f"asset type {asset_type}")
@@ -426,6 +448,69 @@ def _h(value: Any, limit: int = 80) -> Any:
     return UNREADABLE
 
 
+_CHAIN_AT = re.compile(r"#chain\[(\d+)\]")
+_TRUST_STORES = frozenset({"Root", "AuthRoot", "CA", "ThirdPartyRoot", "Disallowed", "TrustedPublisher"})
+
+
+def self_issued(facts: dict[str, Any], location: str | None) -> str | None:
+    """"self-signed" / "imported with its own key" for a certificate the team issued itself, else None (pre-staging
+    QA 3 N12). Only the endpoint's own certificate (``chain_index`` absent or 0, no ``#chain[n>0]`` in its location):
+    a public root served higher in the chain (ISRG Root X1) is self-signed too, and stays the CA's (review 6151400288
+    m1). An ACM import is the team's whether or not DescribeCertificate gave its key origin (m2)."""
+    index = facts.get("chain_index")
+    if isinstance(index, int) and not isinstance(index, bool) and index > 0:
+        return None
+    # a trust anchor someone else issued: a Windows root or intermediate store, or a certificate held without its key
+    if facts.get("store") in _TRUST_STORES or facts.get("has_private_key") is False:
+        return None
+    found = _CHAIN_AT.search(location or "") if isinstance(location, str) else None
+    if found and int(found.group(1)) > 0:
+        return None
+    if facts.get("key_pair_origin") == "CUSTOMER_PROVIDED" or facts.get("aws_type") == "IMPORTED":
+        return "imported with its own key"
+    subject, issuer = facts.get("subject"), facts.get("issuer")
+    if facts.get("self_signed") is True or (isinstance(subject, str) and subject and subject == issuer):
+        return "self-signed"
+    return None
+
+
+AWS_SSO_SAML = "aws-sso-saml"
+_AWS_SSO_SAML_ARN = re.compile(r"^arn:aws[\w-]*:iam::\d+:saml-provider/AWSSSO_")
+
+
+def cert_owner(asset_type: str, facts: dict[str, Any], location: str | None) -> str | None:
+    """Who issues a certificate (or owns a signing key) when it is neither a public CA nor the cloud provider's
+    certificate service (staging QA stg3 Q4-09):
+
+    * ``AWS_SSO_SAML``: the SAML provider AWS IAM Identity Center created (``saml-provider/AWSSSO_...``): AWS owns its
+      key and certificate, so both rows read vendor-fixed;
+    * "issued by the team's AWS Private CA": an ACM certificate of type PRIVATE;
+    * "issued by a private CA": an endpoint's own (leaf) certificate whose issuer the scan node could reach neither
+      among the served certificates nor in its trust store (``chain_issuer`` missing), or that the server sends itself
+      (``chain_issuer`` sent), and that names no AIA issuer (a public CA's leaf always names one; its missing
+      intermediate is an incomplete chain, not a private CA).
+    None otherwise."""
+    if asset_type not in ("certificate", "k8s_certificate", "signing_key"):
+        return None
+    arn = location if isinstance(location, str) and location.startswith("arn:") else facts.get("arn")
+    if isinstance(arn, str) and _AWS_SSO_SAML_ARN.match(arn):
+        return AWS_SSO_SAML
+    if asset_type == "signing_key":
+        return None
+    if facts.get("aws_type") == "PRIVATE":
+        return "issued by the team's AWS Private CA"
+    index = facts.get("chain_index")
+    found = _CHAIN_AT.search(location or "") if isinstance(location, str) else None
+    if (isinstance(index, int) and not isinstance(index, bool) and index > 0) or (found and int(found.group(1)) > 0):
+        return None
+    # a leaf whose issuer the server sends (``chain_issuer`` sent) is a private CA's too when it names no AIA issuer:
+    # MySQL sends its lab root, PostgreSQL from the same CA does not, and both leaves are the team's (stg4 N2)
+    if facts.get("chain_issuer") in ("missing", "sent") and facts.get("aia_ca_issuers") is False \
+            and facts.get("self_signed") is not True and facts.get("is_ca") is not True:
+        return "issued by a private CA"
+    return None
+
+
 def _deciding(asset_type: str, facts: dict[str, Any], location: str | None) -> tuple:
     """The facts any rule reads (memo key; the rest of the facts never changes a class), each hashable."""
     arn = location if isinstance(location, str) and location.startswith("arn:") else facts.get("arn")
@@ -436,7 +521,11 @@ def _deciding(asset_type: str, facts: dict[str, Any], location: str | None) -> t
             UNREADABLE if _h(private) == UNREADABLE else bool(private),
             _h(facts.get("key_provider_class")), _h(facts.get("banner")), service,
             _h(facts.get("artifact_kind")), UNREADABLE if _h(classic) == UNREADABLE else bool(classic),
-            _h(facts.get("service"), 32), _h(facts.get("file_kind"), 16), _h(facts.get("tls_vulns")))
+            _h(facts.get("service"), 32), _h(facts.get("file_kind"), 16), _h(facts.get("tls_vulns")),
+            # the self-issued certificate rule's fact (N12), in the memo key so two certificates never share a class
+            self_issued(facts, location) if asset_type in ("certificate", "k8s_certificate") else None,
+            # the issuer / owner rule's fact (Q4-09), in the memo key for the same reason (#528)
+            cert_owner(asset_type, facts, location))
 
 
 def _ctx_key(ctx: dict[str, Any]) -> tuple:
@@ -446,10 +535,12 @@ def _ctx_key(ctx: dict[str, Any]) -> tuple:
 @lru_cache(maxsize=16384)
 def _evaluate(kb_version: str, ns: str, asset_type: str, codes: tuple[str, ...], deciding: tuple, ctx_key: tuple
               ) -> tuple[dict[str, Any], tuple[dict[str, Any], ...], str, tuple[str, ...]]:
-    store, token, source, private, provider, banner, service, artifact, classic, svc, file_kind, vulns = deciding
+    (store, token, source, private, provider, banner, service, artifact, classic, svc, file_kind, vulns, issued,
+     owner) = deciding
     facts = {"store": store, "token_class": token, "source": source, "has_private_key": private,
              "key_provider_class": provider, "banner": banner, "_aws_service": service, "artifact_kind": artifact,
-             "classic": classic, "service": svc, "file_kind": file_kind, "tls_vulns": vulns}
+             "classic": classic, "service": svc, "file_kind": file_kind, "tls_vulns": vulns, "_self_issued": issued,
+             "_owner": owner}
     ctx = dict(zip(("lane", "source_kind", "provider", "operated_by"), ctx_key))
     per = tuple(code_class(ns, code, asset_type, facts, ctx) for code in codes)
     whole = asset_class(list(per))

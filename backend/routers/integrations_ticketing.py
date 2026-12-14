@@ -53,6 +53,7 @@ from backend.utilities.cbom_sources.settings import get_or_create_settings
 from backend.utilities.db.encryption import decrypt_if_encrypted, prepare_secret_for_storage
 from backend.utilities.integrations import jira as JIRA
 from backend.utilities.integrations import jira_test as JT
+from backend.utilities.integrations import outbound
 from backend.utilities.integrations import servicenow as SN
 from backend.utilities.integrations.dispatch import context_for
 from backend.utilities.integrations.registry import SPECS
@@ -155,11 +156,28 @@ async def get_jira(team_id: TeamId, Authorization: AuthHeader = None):
     return _ok(await _run("jira get", team_id, _get_jira, engine, team_id, user.id))
 
 
+def _refuse_private_jira(url: str) -> None:
+    """Staging QA stg3 Q4-11 (SSRF): a Jira URL every connection would refuse is refused when it is saved, with the
+    same check and message as sending (``outbound.resolve``: loopback, link-local / metadata and reserved addresses
+    always; a private address unless the operator lists it in INTEGRATION_ALLOWED_PRIVATE; ``localhost`` names).  A
+    name that does not resolve (yet) is not refused here; Test shows it."""
+    try:
+        host, port, _path = outbound.check_https_url(url)
+        if host.casefold().rstrip(".") == "localhost" or host.casefold().rstrip(".").endswith(".localhost"):
+            raise outbound.Refused(f"{host} is this server (loopback), which is never allowed")
+        outbound.resolve(host, port)
+    except outbound.Refused as exc:
+        raise HTTPException(status_code=400, detail=f"url: {exc}") from None
+    except outbound.TransportError:
+        pass
+
+
 def _save_jira(engine, team_id: int, user_id: int, body: JiraSave) -> dict:
     try:
         ticketing = TICKETS.JiraSettingsBody(jira_project_key=body.project_key, jira_issue_type=body.issue_type)
     except ValidationError as exc:
         raise bad_request(exc) from None
+    _refuse_private_jira(body.url)
     with Session(engine) as session:
         require_admin(session, user_id, team_id, "the Jira integration")
         team = session.get(Team, team_id)
@@ -186,9 +204,11 @@ def _save_jira(engine, team_id: int, user_id: int, body: JiraSave) -> dict:
         session.add(team)
         ticket_changed = [f for f in ("jira_project_key", "jira_issue_type")
                           if getattr(settings, f) != getattr(ticketing, f)]
-        if ticket_changed:
-            for field in ticket_changed:
-                setattr(settings, field, getattr(ticketing, field))
+        for field in ticket_changed:
+            setattr(settings, field, getattr(ticketing, field))
+        if ticket_changed or changed:
+            # Q4-11: the card's row_version covers the whole form (connection and project): any change bumps it, with
+            # or without expected_version, so a form read before this save is stale (409) on its next save
             settings.updated_by_user_id, settings.last_updated = user_id, utcnow()
             bump_version(session, settings)
             session.add(settings)
@@ -214,6 +234,13 @@ def _delete_jira(engine, team_id: int, user_id: int) -> dict:
             raise HTTPException(status_code=404, detail="Jira is not connected")
         team.integration_settings = {**(team.integration_settings or {}), "jira": None}  # as the team settings did
         session.add(team)
+        # Q4-11: the CBOM project and issue type belong to this connection: a disconnected Jira keeps neither
+        settings = get_or_create_settings(session, team_id)
+        if settings.jira_project_key is not None or settings.jira_issue_type is not None:
+            settings.jira_project_key = settings.jira_issue_type = None
+            settings.updated_by_user_id, settings.last_updated = user_id, utcnow()
+            bump_version(session, settings)
+            session.add(settings)
         audit(session, team_id=team_id, actor_type="user", actor_id=user_id, action="integration.delete",
               object_type="integration", object_id=None, changed_fields=["jira"])
         session.commit()
@@ -317,6 +344,10 @@ def _claim(engine, team_id: int, user_id: int, kind: str, click_id: str) -> tupl
             if row.status == "created":
                 return "done", {**(_public_ticket(row) or {}), "ok": True, "repeated": True,
                                 "message": f"Already raised for this click: {row.ticket_key}"}
+            if row.status == "failed":
+                # Q4-11: a click whose outcome is known (the connector refused or answered an error) is answered
+                # from its record; nothing is sent again. A new click (a new click_id) tries again.
+                return "done", {**(_public_ticket(row) or {}), "ok": False, "repeated": True}
             if row.status == "pending" and (now - row.updated_at) < dt.timedelta(seconds=IN_FLIGHT_S):
                 raise HTTPException(status_code=409, detail="This test ticket is still being raised. Wait a moment.")
             row.status, row.updated_at = "pending", now
@@ -350,7 +381,22 @@ def _raise(engine, team_id: int, user_id: int, kind: str, click_id: str, search_
         if missing:
             raise HTTPException(status_code=400, detail=f"secrets.{missing[0]}: required before raising a test ticket")
     outcome, link = SN.raise_test_ticket(ctx, click_id)
-    return ("ok" if outcome.status == "ok" else "failed"), outcome.ref, link, outcome.reason
+    return _servicenow_status(outcome), outcome.ref, link, outcome.reason
+
+
+_ANSWERED = re.compile(r"^HTTP (\d{3})\b")
+
+
+def _servicenow_status(outcome: Any) -> str:
+    """Q4-11: "failed" only when ServiceNow answered and nothing can have been created (an HTTP status below 500 other
+    than 408 / 425 / 429): the same click is then answered from its record. A transport error, a lost answer or a 5xx
+    leaves the outcome unknown ("uncertain"): the same click looks the record up first."""
+    if outcome.status == "ok":
+        return "ok"
+    m = _ANSWERED.match(str(outcome.reason or ""))
+    if m and int(m.group(1)) < 500 and int(m.group(1)) not in (408, 425, 429):
+        return "failed"
+    return "uncertain"
 
 
 def _test_ticket(engine, team_id: int, user_id: int, kind: str, body: TestTicketBody) -> dict:

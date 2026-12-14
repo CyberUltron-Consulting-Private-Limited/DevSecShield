@@ -17,6 +17,7 @@ from helpers.tools.sca_sbom_agent.summary_manager import SBOMSCASummaryManager
 from helpers.context.progress_writer import StateUpdateWriter
 from langchain.text_splitter import CharacterTextSplitter
 from helpers.tools.sca_sbom_agent.parser import parse_sbom_results_to_strings
+from helpers.tools.sca_sbom_agent.pyproject_deps import pyproject_document, pyproject_only
 from helpers.tools.sca_sbom_agent.syft import run_syft
 from helpers.tools.sca_sbom_agent.cdxgen_run import run_cdxgen
 from helpers.tools.sca_sbom_agent.syft import action_pins, own_go_modules, version_constraints
@@ -44,6 +45,15 @@ console = Console()
 _ON = {"1", "true", "yes", "on"}
 GO_STDLIB_NOTE = ("Go standard library advisories (the toolchain named by a go.mod 'go' directive) are not matched: "
                   "Grype reads module dependencies only")
+
+
+def coverage_note(components: list, extra: str = "") -> str:
+    """The SBOM's coverage note: the Go standard library caveat only when the inventory has Go modules (staging QA
+    round 4 q2 m4-10: it was on every SBOM), then the licence / hash coverage sentence."""
+    has_go = any(isinstance(c, dict) and str(c.get("purl") or "").lower().startswith("pkg:golang/")
+                 for c in components or [])
+    parts = ([GO_STDLIB_NOTE] if has_go else []) + ([extra] if extra else [])
+    return ". ".join(parts)
 
 
 def llm_enrichment_enabled() -> bool:
@@ -178,8 +188,9 @@ class SCASBOMAgent(BaseAgent):
                 self.bom_properties["sbom:grype_db_built"] = db["built"]
             if db.get("schema"):
                 _set_prop(self.sbom_json, "dss:grype_db_schema", db["schema"])
-            extra = getattr(self, "_coverage_extra", "")
-            _set_prop(self.sbom_json, "dss:coverage_note", GO_STDLIB_NOTE + (f". {extra}" if extra else ""))
+            note = coverage_note(self.sbom_json.get("components") or [], getattr(self, "_coverage_extra", ""))
+            if note:
+                _set_prop(self.sbom_json, "dss:coverage_note", note)
         console.print(f"Vulnerabilities (Grype): {len(rows)}", style="bold yellow")
 
     def _enrich(self, rows: list[dict]) -> str:
@@ -298,9 +309,15 @@ class SCASBOMAgent(BaseAgent):
             locks = lock_document(self.directory)  # pip-format *.lock files neither tool reads (review M2)
             if locks is not None:
                 tools.append("pip-lock")
-            source_docs = [d for d in (syft_doc, cdxgen_doc, locks) if d]
+            # PEP 621 / Poetry / PDM requirements in pyproject.toml, which neither tool reads (staging QA r3 N-Q2-5)
+            pyproj, pyproj_constraints = pyproject_only(
+                pyproject_document(self.directory), (syft_doc, cdxgen_doc, locks))
+            if pyproj is not None:
+                tools.append("pyproject")
+            source_docs = [d for d in (syft_doc, cdxgen_doc, locks, pyproj) if d]
             merged_comps = merge_cdx_components(*source_docs)
-            merged_comps, constraints, dropped = prefer_pinned(merged_comps, version_constraints(syft_path))
+            merged_comps, constraints, dropped = prefer_pinned(
+                merged_comps, {**pyproj_constraints, **version_constraints(syft_path)})
             merged_comps = drop_own_modules(merged_comps, own_go_modules(self.directory))
             info = getattr(self, "repo_info", None) or {}
             subject = subject_from_repo(

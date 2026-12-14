@@ -156,9 +156,10 @@ def test_m1_ntia5_and_certin_t5_are_partial_not_pass_without_declared_edges(regi
     result = run_sbom_compliance(data["results"], sbom_json=bom)
     ntia = {r["id"]: r for r in result["ntia_minimum_elements"]["requirements"]}
     dep = ntia["NTIA-5"]
-    assert dep["verdict"] == "not_bom_evidenceable" and dep["evidence"].startswith("partial"), dep
+    # no edge at all: NTIA-5 fails (review 6185634361 M5: it passes only when the top-level dependencies are listed)
+    assert dep["verdict"] == "fail" and dep["evidence"].startswith("no dependency relationship declared"), dep
     t5 = next(r for r in result["cert_in_sbom"]["requirements"] if r["id"] == "T5-Component-Dependencies")
-    assert t5["verdict"] == "not_bom_evidenceable" and "partial" in t5["evidence"], t5
+    assert t5["verdict"] == "fail" and "partial" in t5["evidence"], t5
 
 
 # ------------------------------------------------------------------------------------------------------------ M3

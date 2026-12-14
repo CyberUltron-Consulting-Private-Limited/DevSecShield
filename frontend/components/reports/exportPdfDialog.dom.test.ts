@@ -111,8 +111,8 @@ run([
     await render(scanOpener());
     await openDialog();
     const name = byTest<HTMLInputElement>("export-prepared_for")!;
-    await type(name, "東京銀行");
-    assert.ok(text().includes("Prepared for can only use Latin, Greek, Cyrillic or Devanagari characters."), text());
+    await type(name, "한국은행");
+    assert.ok(text().includes("Prepared for can only use Latin, Greek, Cyrillic, Indian-script, Chinese or Japanese characters."), text());
     assert.equal(name.getAttribute("aria-invalid"), "true");
     assert.equal(download().disabled, true);
     await type(name, "महाराष्ट्र राज्य सहकारी बँक");

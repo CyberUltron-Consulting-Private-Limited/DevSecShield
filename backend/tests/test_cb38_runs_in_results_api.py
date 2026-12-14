@@ -185,10 +185,14 @@ def test_b1_scan_list_includes_runs(api, world, no_mongo, api_run):
     assert by_id[partial]["run_status"] == "partial"
 
     p = by_id[partial]
-    assert p["risk_data"] == {"total_critical": 1, "total_high": 2, "total_medium": 1, "total_low": 1,
-                              "total_informational": 2, "total_quantum_vulnerable": 4}
-    assert p["average_risk_score"] == M.average_risk({"critical": 1, "high": 2, "medium": 1, "low": 1}) == 6.0
-    assert p["asset_count"] == 9 and p["endpoints_probed"] == 2  # coverage rows count as rows of the run (#159)
+    # staging QA round 3 R3-03: the RSA host key (quantum-vulnerable, no impact of its own) is a Medium finding
+    assert p["risk_data"] == {"total_critical": 1, "total_high": 2, "total_medium": 2, "total_low": 1,
+                              "total_informational": 1, "total_quantum_vulnerable": 4}
+    assert p["average_risk_score"] == M.average_risk({"critical": 1, "high": 2, "medium": 2, "low": 1})
+    # a partial run is "incomplete", no grade, as #505 (re-review 6066152368); its counts stay listed
+    assert (p["risk_score"], p["risk_grade"], p["risk_label"], p["risk_posture"]) == (None, None, None, None)
+    assert p["risk_posture_status"] == "incomplete"
+    assert p["asset_count"] == 7 and p["endpoints_probed"] == 2  # QA3 N10: coverage rows are no asset (as the header)
     assert p["title"] == f"Sources run #{partial} · srv-partial"
     assert p["sources"] == [{"id": p["sources"][0]["id"], "name": "srv-partial", "kind": "linux_servers"}]
     assert p["jobs_total"] == 2 and p["jobs_done"] == 2
@@ -201,6 +205,8 @@ def test_b1_scan_list_includes_runs(api, world, no_mongo, api_run):
 
     q = by_id[queued]  # a run with no assets yet
     assert q["asset_count"] == 0 and q["average_risk_score"] == 0.0 and sum(q["risk_data"].values()) == 0
+    # an open run has no score, never "0 · A" (re-review 6064703319)
+    assert (q["risk_score"], q["risk_posture"], q["risk_posture_status"]) == (None, None, "not_scored")
 
     real = by_id[api_run]  # judged by the real classifier through the node API
     assert real["asset_count"] == 3 and real["endpoints_probed"] == 1
@@ -211,7 +217,12 @@ def test_b1_scan_list_includes_runs(api, world, no_mongo, api_run):
                      "endpoints_probed", "jobs_total", "jobs_done", "linked_scan_id", "counts_basis",
                      # S4 (FIX-D1): what started the run
                      "trigger", "schedule_id", "schedule_name",
-                     "status_reason"}  # FIX-B3: why a run is partial / failed (additive)
+                     "status_reason",  # FIX-B3: why a run is partial / failed (additive)
+                     "risk_score", "risk_grade", "risk_label",  # PR #500 takeover: the one risk score
+                     "risk_posture",  # the same number as #505's posture object (re-review 6063599094)
+                     "risk_posture_status",
+                     "risk_not_assessed_reason",  # why a finished run has no score (#505, review 6108374811)
+                     "risk_unverified"}  # #505's unverified note and worst case (re-review 6066152368)  # "not_scored" for an open / failed / cancelled run (6064703319)
     assert all(set(r) == expected_keys for r in rows)
 
 
@@ -292,6 +303,9 @@ def test_b3_run_list_counts_equal_node_row_summary(api, world, no_mongo, api_run
             jobs = {j.id: j for j in s.exec(select(CbomCollectionJob).where(CbomCollectionJob.run_id == run_id)).all()}
             code_rows = []
             coverage = 0
+            from backend.utilities.cbom_sources.run_quantum import quantum_findings
+
+            quantum = quantum_findings(s, 1, run_id)
             for a in assets:
                 if a.asset_type == "coverage":
                     coverage += 1
@@ -299,7 +313,9 @@ def test_b3_run_list_counts_equal_node_row_summary(api, world, no_mongo, api_run
                 job = jobs[a.job_id]
                 coll = CV.Collection(run_id=run_id, job_id=job.id, source_ref="ref", source_name="n", source_kind="",
                                      observed_at=dt.datetime.now(dt.timezone.utc))
-                at_collection = {"impact": a.impact, "finding": a.finding, "finding_codes": a.finding_codes or []}
+                # staging QA round 3 R3-03: a quantum finding counts with its grade's impact, on the row as on the card
+                impact = a.impact or quantum.get(int(a.id))
+                at_collection = {"impact": impact, "finding": a.finding, "finding_codes": a.finding_codes or []}
                 code_rows.append(CV.node_row(a, coll, at_collection))
             summary = M.summarize_code_rows(code_rows)
             risk = rows[run_id]["risk_data"]
@@ -308,14 +324,14 @@ def test_b3_run_list_counts_equal_node_row_summary(api, world, no_mongo, api_run
                             "total_informational": summary.informational,
                             "total_quantum_vulnerable": summary.quantum["quantum_vulnerable"]}, run_id
             assert rows[run_id]["average_risk_score"] == summary.average_risk
-            assert rows[run_id]["asset_count"] == summary.rows + coverage  # #159: as GET /runs counts them
+            assert rows[run_id]["asset_count"] == summary.rows  # QA3 N10: coverage rows are no asset (#159 changed)
             assert run_list.grouped_counts(s, 1, [run_id])[run_id]["risk_data"] == risk
 
 
 def test_159_scans_table_asset_count_equals_run_api_and_assets_api(api, world, no_mongo, api_run):
     """Issue #159: the Scans table's asset count of a run is the same number Review & Run (GET /runs) and the run's
-    assets API (``all_total``) show. Those count the run's ``coverage`` rows ("could not read X"), so the table does
-    too; the severity/informational counts still leave coverage rows out (B3)."""
+    assets API show. Since pre-staging QA 3 N10 the count leaves the run's ``coverage`` rows ("could not read X") out,
+    as the results header does; the assets API lists them and its ``coverage`` facet says how many (B3)."""
     engine, ids = world
     seeded = seed_run(engine, 1, ids["alice"])  # 7 assets + 2 coverage rows
     no_gaps = seed_run(engine, 1, ids["alice"], source_name="srv-nogaps", rows=MIXED[:3])
@@ -327,9 +343,12 @@ def test_159_scans_table_asset_count_equals_run_api_and_assets_api(api, world, n
     for run_id in (seeded, no_gaps, only_gaps, api_run):
         assets = api("GET", f"/1/cbom/sources/runs/{run_id}/assets", params={"page_size": 1})
         assert assets.status_code == 200, assets.text
-        assert table[run_id]["asset_count"] == review_counts[run_id] == assets.json()["all_total"], run_id
-    assert table[seeded]["asset_count"] == 9 and table[no_gaps]["asset_count"] == 3
-    assert table[only_gaps]["asset_count"] == 2
+        listed = assets.json()
+        # pre-staging QA 3 N10: the asset count leaves coverage rows out; the assets API lists them (its facet)
+        assert table[run_id]["asset_count"] == review_counts[run_id] == (
+            listed["all_total"] - listed["facets"]["type"].get("coverage", 0)), run_id
+    assert table[seeded]["asset_count"] == 7 and table[no_gaps]["asset_count"] == 3
+    assert table[only_gaps]["asset_count"] == 0
     assert sum(table[only_gaps]["risk_data"].values()) == 0  # coverage rows are still no finding and no severity
     assert table[only_gaps]["endpoints_probed"] == 0
 
@@ -416,7 +435,11 @@ def test_b4_run_assets_findings_view(api, world, api_run):
     for run_id in (seeded, api_run):
         everything = _assets(api, run_id, page_size=200)
         with Session(engine) as s:  # today's list, called directly (no CB-38 code on this path)
-            today = INV.list_assets(s, team_id=1, run_id=run_id, page_size=200)
+            # staging QA round 3 R3-03: the run's quantum findings are Medium findings on the run's list
+            from backend.utilities.cbom_sources import run_quantum as RQ
+
+            quantum = RQ.quantum_findings(s, 1, run_id)
+            today = INV.list_assets(s, team_id=1, run_id=run_id, page_size=200, impact_overlay=quantum)
         assert everything["total"] == today["total"] and everything["all_total"] == today["all_total"]
         assert everything["facets"] == today["facets"] and everything["targets"] == today["targets"]
         assert len(everything["items"]) == len(today["items"])
