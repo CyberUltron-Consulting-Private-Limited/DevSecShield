@@ -1511,6 +1511,20 @@ async def discovery_auto_subnets(team_id: TeamId, request: Request, Authorizatio
     return _ok(await _run("discovery auto subnets", team_id, _auto_subnets, engine, team_id, user.id, body))
 
 
+def _discovered_inventory(engine, team_id: int) -> dict:
+    from backend.utilities.cbom_sources.discovered_inventory import build_discovered_inventory
+
+    with Session(engine) as session:
+        return build_discovered_inventory(session, team_id)
+
+
+@router.get(BASE + "/inventory/discovered", dependencies=[*READ, access.team("cbom.read")],
+            summary="Complete discovered and reachable inventory across servers, databases, TLS, certificates, and identity")
+async def discovered_inventory(team_id: TeamId, Authorization: AuthHeader = None):
+    engine, _user = await authorize(team_id, Authorization)
+    return _ok(await _run("discovered inventory", team_id, _discovered_inventory, engine, team_id))
+
+
 # ============================================================================ evidence
 def _evidence_state(session: Session, team_id: int, now: _dt.datetime) -> dict:
     """Areas, vendors, levels and Q0 gaps as one state: the Evidence tab, the overview (Review & Run, the sidebar) and

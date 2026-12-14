@@ -297,3 +297,39 @@ def test_auto_subnets_from_scan_node_creates_ranges_and_queues_discovery(api, wo
     assert r2.json()["created_ranges"] == []
     assert sorted(r2.json()["skipped_cidrs"]) == ["10.9.43.0/24", "10.9.57.0/24"]
 
+
+def test_discovered_inventory_dashboard_aggregates_hosts_certs_dbs_and_idp(api, world):
+    nid = _make_node(api, world)
+    _seed_job_assets(world[0], 1, nid, "discovery", [
+        {"asset_type": "open_port", "target": "10.9.20.11", "location": "10.9.20.11:22", "protocol": "ssh",
+         "facts": {"port": 22, "protocol": "ssh", "os_guess": "linux"}},
+        {"asset_type": "open_port", "target": "10.9.43.12", "location": "10.9.43.12:3389", "protocol": "rdp",
+         "facts": {"port": 3389, "protocol": "rdp", "os_guess": "windows", "hostname": "midcsec01.cholamandalam.com"}},
+        {"asset_type": "open_port", "target": "10.9.43.12", "location": "10.9.43.12:1433", "protocol": "tds",
+         "facts": {"port": 1433, "protocol": "tds", "os_guess": "windows", "hostname": "midcsec01.cholamandalam.com"}},
+    ])
+    _seed_job_assets(world[0], 1, nid, "collect", [
+        {"asset_type": "certificate", "target": "10.9.57.71", "location": "10.9.57.71:636#0", "name": "CN=CIFCLDCDC05",
+         "facts": {"fingerprint_sha256": "abc123", "subject": "CN=CIFCLDCDC05.cholamandalam.com", "key_alg": "RSA", "key_size": 2048}},
+        {"asset_type": "tls_endpoint", "target": "10.9.57.71", "location": "10.9.57.71:636", "protocol": "tls",
+         "facts": {"negotiated_version": "TLSv1.2"}},
+        {"asset_type": "identity_provider", "target": "cholamandalam.com", "location": "oidc:cholamandalam.com",
+         "name": "Chola Entra ID OIDC", "facts": {"provider": "oidc_discovery"}},
+        {"asset_type": "signing_key", "target": "cholamandalam.com", "location": "oidc:cholamandalam.com#k1", "facts": {}},
+    ])
+
+    r = api("GET", "/1/cbom/sources/inventory/discovered")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["summary"]["total_hosts"] == 3
+    assert d["summary"]["linux_servers"] == 1
+    assert d["summary"]["windows_servers"] == 1
+    assert d["summary"]["databases"] == 1
+    assert d["summary"]["certificates"] == 1
+    assert d["summary"]["tls_endpoints"] == 1
+    assert d["summary"]["identity_providers"] == 1
+    assert d["summary"]["signing_keys"] == 1
+    assert len(d["charts"]["by_subnet"]) == 3
+    assert len(d["identity_and_cloud"]) == 1
+
+

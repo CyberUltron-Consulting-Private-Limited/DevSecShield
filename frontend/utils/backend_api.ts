@@ -5120,6 +5120,72 @@ const autoDetectCbomSubnets = async (
     }
 }
 
+export interface CbomDiscoveredInventoryHost {
+    key: string
+    ip: string | null
+    hostname: string | null
+    subnet: string
+    os_family: "linux" | "windows" | "mixed" | "network"
+    os_name: string | null
+    ports: number[]
+    services: string[]
+    databases: string[]
+    tls_versions: string[]
+    certificates_count: number
+    winrm_https: boolean
+    sources: string[]
+    last_seen_at: string | null
+}
+
+export interface CbomDiscoveredInventoryCert {
+    target: string
+    location: string
+    subject: string
+    issuer: string
+    algorithm: string | null
+    key_size: number | null
+    not_after: string | null
+    self_signed: boolean
+}
+
+export interface CbomDiscoveredInventory {
+    summary: {
+        total_hosts: number
+        linux_servers: number
+        windows_servers: number
+        mixed_servers: number
+        network_devices: number
+        named_hosts: number
+        databases: number
+        tls_endpoints: number
+        certificates: number
+        ssh_endpoints: number
+        ike_endpoints: number
+        identity_providers: number
+        signing_keys: number
+        kubernetes_clusters: number
+        subnets_discovered: number
+        winrm_ready: number
+        rdp_only: number
+        scan_nodes: number
+        configured_sources: number
+    }
+    charts: {
+        by_category: { category: string; count: number }[]
+        by_os: { name: string; value: number; key: string }[]
+        by_subnet: { subnet: string; total: number; linux: number; windows: number; mixed: number; network: number }[]
+        by_service: { service: string; key: string; count: number }[]
+    }
+    hosts: CbomDiscoveredInventoryHost[]
+    certificates: CbomDiscoveredInventoryCert[]
+    identity_and_cloud: { kind: string; name: string; location: string; provider: string; details: string }[]
+}
+
+const getCbomDiscoveredInventory = async (team_id: number): Promise<CbomDiscoveredInventory> => {
+    const response = await api.get(`${cbomSourcesBase(team_id)}/inventory/discovered`)
+    return response.data as CbomDiscoveredInventory
+}
+
 const getCbomJobDiscovered = async (team_id: number, job_id: number): Promise<CbomDiscoveredSummary> => {
     const response = await api.get(`${cbomSourcesBase(team_id)}/jobs/${job_id}/discovered`)
     return response.data as CbomDiscoveredSummary
@@ -5679,6 +5745,7 @@ export {
     setCbomNetworkStop,
     startCbomDiscovery,
     autoDetectCbomSubnets,
+    getCbomDiscoveredInventory,
     getCbomJobDiscovered,
     promoteCbomJobDiscovered,
     updateCbomEvidenceArea,
