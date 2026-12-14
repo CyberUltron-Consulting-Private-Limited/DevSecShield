@@ -16,7 +16,7 @@ from pathlib import Path
 
 from sqlmodel import Session, select
 
-from tests import test_cbom_sources_api as H
+import test_cbom_sources_api as H
 
 from backend.new_models import CbomCollectedAsset, CbomCollectionJob, CbomCollectionSource, CbomScanNode
 from backend.utilities.cbom_sources import capabilities as CAPS
@@ -331,5 +331,57 @@ def test_discovered_inventory_dashboard_aggregates_hosts_certs_dbs_and_idp(api, 
     assert d["summary"]["signing_keys"] == 1
     assert len(d["charts"]["by_subnet"]) == 3
     assert len(d["identity_and_cloud"]) == 1
+    # Reachability & scan readiness fields
+    by_ip = {h["ip"]: h for h in d["hosts"]}
+    assert by_ip["10.9.20.11"]["scan_status"] == "not_scannable"
+    assert any("SSH (22)" in b for b in by_ip["10.9.20.11"]["scan_blockers"])
+    assert by_ip["10.9.43.12"]["scan_status"] == "not_scannable"
+    assert any("WinRM HTTPS (5986)" in b for b in by_ip["10.9.43.12"]["scan_blockers"])
+    assert any("SQL Server" in b for b in by_ip["10.9.43.12"]["scan_blockers"])
+    assert by_ip["10.9.57.71"]["scan_status"] == "network_only"
+    assert by_ip["10.9.57.71"]["network_cbom_collected"] is True
+    assert d["summary"]["scannable_hosts"] == 0
+    assert d["summary"]["network_only_hosts"] == 1
+    assert d["summary"]["not_scannable_hosts"] == 2
+    assert len(d["nodes"]) == 1
+    assert d["identity_and_cloud"][0]["scan_status"] == "scannable"
+
+
+def test_discovered_inventory_tracks_unreachable_hosts_and_validated_source(api, world):
+    from sqlmodel import Session
+    from backend.new_models import CbomCollectionSource, CbomCollectionJob
+
+    nid = _make_node(api, world)
+    _seed_job_assets(world[0], 1, nid, "discovery", [
+        {"asset_type": "open_port", "target": "10.9.20.15", "location": "10.9.20.15:22", "protocol": "ssh",
+         "facts": {"port": 22, "protocol": "ssh", "os_guess": "linux"}},
+        {"asset_type": "coverage", "target": "10.9.20.99", "location": "10.9.20.99", "name": "no answer",
+         "facts": {"status": "unreachable", "detail": "10.9.20.99 did not answer on any listed port"}},
+    ])
+    with Session(world[0]) as s:
+        s.add(CbomCollectionSource(
+            team_id=1, owner_user_id=1, kind="linux_servers", name="Validated Linux", name_lower="validated linux",
+            node_id=nid, enabled=True, config={"targets": ["10.9.20.15"]}, last_test_status="passed",
+        ))
+        s.add(CbomCollectionJob(
+            team_id=1, node_id=nid, kind="discovery", status="pending",
+            params={"ranges": [{"cidr": "10.9.0.0/16"}]},
+            result={"progress": {"done": 20000, "total": 65534, "at": "2026-12-14T08:26:28Z"}},
+        ))
+        s.commit()
+
+    r = api("GET", "/1/cbom/sources/inventory/discovered")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    by_ip = {h["ip"]: h for h in d["hosts"]}
+    assert by_ip["10.9.20.15"]["scan_status"] == "scannable"
+    assert by_ip["10.9.20.15"]["scan_blockers"] == []
+    assert by_ip["10.9.20.15"]["configured_source"]["name"] == "Validated Linux"
+    assert d["summary"]["scannable_hosts"] == 1
+    assert d["summary"]["unreachable_hosts"] == 1
+    assert d["unreachable_hosts"][0]["ip"] == "10.9.20.99"
+    assert d["discovery_status"]["done"] == 20000
+    assert d["discovery_status"]["remaining"] == 45534
+
 
 
