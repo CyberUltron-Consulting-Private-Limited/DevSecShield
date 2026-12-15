@@ -178,10 +178,10 @@ function getReachabilityBoxClass(reachability: string | null | undefined): strin
 }
 
 function getRiskScoreBoxClass(score: number | null | undefined): string {
-  const s = score ?? 0; // the Risk score filter tiers, 0-10 (#35)
+  const s = score ?? 0; // the CVSS filter tiers, 0-10 (#35)
   if (s >= 9) return "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200";
   if (s >= 7) return "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200";
-  if (s >= 5) return "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200";
+  if (s >= 4) return "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200";
   return "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200";
 }
 
@@ -640,12 +640,12 @@ function SbomResultsView({
     if (score == null) return false;
     if (filter === "critical") return score >= 9;
     if (filter === "high") return score >= 7 && score < 9;
-    if (filter === "medium") return score >= 5 && score < 7;
-    if (filter === "low") return score < 5;
+    if (filter === "medium") return score >= 4 && score < 7;
+    if (filter === "low") return score < 4;
     return true;
   }
   const RISK_SCORE_LABELS: Record<RiskScoreFilter, string> = {
-    all: "Risk score",
+    all: "CVSS",
     critical: "Critical",
     high: "High",
     medium: "Medium",
@@ -1343,7 +1343,7 @@ function SbomResultsView({
                     <TableHead className="min-w-[180px]">Title</TableHead>
                     <TableHead className="min-w-[120px]"><span className="inline-flex items-center gap-1">Dependency <InfoTip id="sbom.res.table.dependency" /></span></TableHead>
                     <TableHead className="min-w-[90px]"><span className="inline-flex items-center gap-1">Impact <InfoTip id="results.table.impact" /></span></TableHead>
-                    <TableHead className="min-w-[90px] text-center"><span className="inline-flex items-center gap-1">Risk score <InfoTip id="sbom.res.table.risk" /></span></TableHead>
+                    <TableHead className="min-w-[90px] text-center"><span className="inline-flex items-center gap-1">CVSS <InfoTip id="sbom.res.table.risk" /></span></TableHead>
                     <TableHead className="min-w-[100px]"><span className="inline-flex items-center gap-1">Status <InfoTip id="results.table.status" /></span></TableHead>
                     <TableHead className="min-w-[100px]"><span className="inline-flex items-center gap-1">Reachability <InfoTip id="sbom.res.table.reachability" /></span></TableHead>
                     <TableHead className="min-w-[90px]"><span className="inline-flex items-center gap-1">License <InfoTip id="sbom.res.table.license" /></span></TableHead>
@@ -1411,7 +1411,7 @@ function SbomResultsView({
                         <TableCell className="text-center">
                           <span
                             className={`inline-flex items-center justify-center min-w-9 px-2 py-1 rounded-md text-xs font-semibold tabular-nums ${getRiskScoreBoxClass(f.risk_score)}`}
-                            title="Risk score"
+                            title="CVSS"
                           >
                             {f.risk_score ?? "—"}
                           </span>

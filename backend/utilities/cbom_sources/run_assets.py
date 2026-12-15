@@ -371,7 +371,7 @@ def _collections(session: Session, team_id: int, run: CbomCollectionRun, job_ids
 
 def enrich_items(session: Session, team_id: int, run: CbomCollectionRun, items: list[dict[str, Any]]) -> None:
     """Add the unified-table fields to a page of ``inventory.public_asset`` items, in place."""
-    from backend.utilities.dashboard.bom_risk_score import cbom_finding_risk_score
+    from backend.utilities.cvss.assess import attach_cvss
 
     ids = [int(i["id"]) for i in items if i.get("id") is not None]
     if not ids:
@@ -401,7 +401,17 @@ def enrich_items(session: Session, team_id: int, run: CbomCollectionRun, items: 
         # judged today, exactly as the item shows it (impact, finding sentence, codes)
         code_row = node_row(row, collection, {"impact": item.get("impact"), "finding": item.get("finding"),
                                               "finding_codes": item.get("finding_codes") or []})
-        item["risk_score"] = 0.0 if coverage else cbom_finding_risk_score(code_row)
+        scored = dict(code_row)
+        if item.get("quantum_vulnerable") is True:
+            scored["quantum_vulnerable"] = True
+        if coverage:
+            item["risk_score"] = 0.0
+            item["cvss"] = {"applicable": False, "score": 0.0, "rating": "None", "kind": "assessment",
+                            "reason": "This row is a part the run could not read. CVSS scores a vulnerability, so there is no score.",
+                            "vector": None, "version": "3.1", "publisher": None, "cve": None,
+                            "note": None, "exploit_maturity": None, "collector_impact": item.get("impact")}
+        else:
+            attach_cvss("cbom", scored, item)
         for key in ("algorithm_name", "algorithm_type", "crypto_strength", "quantum_safe", "description"):
             item[key] = code_row.get(key)
     for item in items:

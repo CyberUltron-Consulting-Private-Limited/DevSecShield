@@ -299,6 +299,22 @@ export interface IACScanMetadata {
   dependency_diagram?: string | null;
 }
 
+/** CVSS v3.1 on a finding. `kind` published is a stored vector; assessment is scored here from the base metrics. */
+export interface CvssView {
+  applicable?: boolean
+  score: number
+  rating: "None" | "Low" | "Medium" | "High" | "Critical" | string
+  vector: string | null
+  version: "3.1" | string
+  kind: "published" | "assessment" | string
+  publisher: "CNA" | "NVD" | "CISA-ADP" | null
+  cve: string | null
+  reason: string | null
+  note: string | null
+  exploit_maturity: "High" | null
+  collector_impact?: string | null
+}
+
 /** SAST finding from backend get_findings_for_scan_type (for table + toggle status) */
 export interface SastFinding {
   id: string
@@ -314,6 +330,7 @@ export interface SastFinding {
   location?: string | null
   snippet?: string | null
   remediation?: RemediationData | null
+  cvss?: CvssView | null
 }
 
 /** IAC finding from backend get_findings_for_scan_type (IAC branch: includes category, resource) */
@@ -333,6 +350,7 @@ export interface IACFinding {
   category?: string | null
   resource?: string | null
   remediation?: RemediationData | null
+  cvss?: CvssView | null
 }
 
 /** SBOM/SCA finding from backend get_findings_for_scan_type (sbom_sca branch) */
@@ -354,6 +372,7 @@ export interface SbomFinding {
   /** the manifest range a guessed version came from: the match is unverified and not counted (review 6032108510 m2) */
   version_guessed_from?: string | null
   remediation?: RemediationData | null
+  cvss?: CvssView | null
 }
 
 /** SBOM/SCA scan metadata from backend get_scan_metadata (sbom_sca branch) */
@@ -2206,6 +2225,7 @@ export interface CbomFinding {
   snippet_note?: string | null
   weak?: boolean
   finding_codes?: string[]
+  cvss?: CvssView | null
 }
 
 /** CBOM scan metadata from backend get_scan_metadata (cbom branch) */
@@ -5687,6 +5707,7 @@ export interface CbomRunAssetItem extends CbomAsset {
     assignment_status?: CbomWaveStatusName | null
     wave?: CbomRemediationItemRef | null
     risk_score?: number | null
+    cvss?: CvssView | null
     algorithm_name?: string | null
     algorithm_type?: string | null
     crypto_strength?: string | null

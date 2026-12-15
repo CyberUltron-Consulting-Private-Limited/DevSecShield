@@ -230,7 +230,7 @@ class CodeRowSummary:
 
     def add_rows(self, rows: Iterable[Any], origin: dict[str, Any] | None = None) -> "CodeRowSummary":
         """``origin`` says where rows without their own ``origin`` came from (a code scan); each top risk carries it."""
-        from backend.utilities.dashboard.bom_risk_score import cbom_finding_risk_score
+        from backend.utilities.cvss.assess import score_finding
 
         for raw in rows:
             if not isinstance(raw, dict):
@@ -278,6 +278,7 @@ class CodeRowSummary:
                 self.owasp[value] += 1
             for value in (row.get("compliance_controls") or {}).values():
                 self.compliance[value] += 1
+            view = score_finding("cbom", row)
             self.top_risks.append({
                 "algorithm_name": row.get("algorithm_name", row.get("title", "Unknown")),
                 "algorithm_type": algo_type,
@@ -285,8 +286,9 @@ class CodeRowSummary:
                 "quantum_safe": row.get("quantum_safe", False),
                 # the engine's verdict: MD5 stored as quantum_safe false + this false is "Broken today" (G-D3-6)
                 "quantum_vulnerable": row.get("quantum_vulnerable"),
-                "impact": row.get("impact") or severity.capitalize(),
-                "risk_score": cbom_finding_risk_score(row),
+                "impact": view["rating"] if view["applicable"] else (row.get("impact") or severity.capitalize()),
+                "risk_score": view["score"] if view["applicable"] else 0.0,
+                "cvss": view,
                 "origin": row.get("origin") or origin,
             })
         return self

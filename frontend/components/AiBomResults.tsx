@@ -196,23 +196,23 @@ const complianceBarChartConfig = {
 
 const riskScoreAreaChartConfig = {
   finding: { label: "Finding" },
-  score: { label: "Risk score", color: "hsl(217 91% 60%)" },
+  score: { label: "CVSS", color: "hsl(217 91% 60%)" },
 } satisfies ChartConfig;
 
 type RiskScoreFilter = "all" | "critical" | "high" | "medium" | "low";
-/** Risk score tiers (0–10 scale, matching SBOM/SAST/list page): Critical ≥9, High 7–9, Medium 5–7, Low <5 */
+/** CVSS tiers (0–10 scale, matching SBOM/SAST/list page): Critical ≥9, High 7–9, Medium 5–7, Low <5 */
 function matchesRiskScoreFilter(score: number | null, filter: RiskScoreFilter): boolean {
   if (filter === "all") return true;
   if (score == null) return false;
   if (filter === "critical") return score >= 9;
   if (filter === "high") return score >= 7 && score < 9;
-  if (filter === "medium") return score >= 5 && score < 7;
-  if (filter === "low") return score < 5;
+  if (filter === "medium") return score >= 4 && score < 7;
+  if (filter === "low") return score < 4;
   return true;
 }
 
 const RISK_SCORE_LABELS: Record<RiskScoreFilter, string> = {
-  all: "Risk score",
+  all: "CVSS",
   critical: "Critical",
   high: "High",
   medium: "Medium",
@@ -618,7 +618,7 @@ export default function AiBomResults({
   const complianceChartHeight = Math.max(280, complianceChartRows.length * 36);
   const hasComplianceData = complianceBarData.length > 0;
 
-  // Risk scores per finding
+  // CVSS scores per finding
   const riskScoresAreaData = useMemo(() => {
     if (!findingsList || findingsList.length === 0) return [];
     return findingsList
@@ -1182,7 +1182,7 @@ export default function AiBomResults({
                       <TrendingUp className="w-4 h-4" />
                       Risk Scores per Finding
                     </CardTitle>
-                    <CardDescription>Risk score by finding (top 24, descending)</CardDescription>
+                    <CardDescription>CVSS by finding (top 24, descending)</CardDescription>
                   </CardHeader>
                   <CardContent>
                     {!hasRiskScoresData ? (
@@ -1205,7 +1205,7 @@ export default function AiBomResults({
                               <ChartTooltipContent
                                 className="gap-2 py-2.5 px-3 min-w-48"
                                 hideIndicator
-                                formatter={(value) => ["Risk score  :  ", value]}
+                                formatter={(value) => ["CVSS  :  ", value]}
                                 labelFormatter={(_, payload) => {
                                   const fullName = (payload?.[0]?.payload as { fullName?: string } | undefined)?.fullName;
                                   return fullName ? <span className="block font-medium text-zinc-900 dark:text-zinc-100">{fullName}</span> : "—";
@@ -1526,7 +1526,7 @@ export default function AiBomResults({
                             (also in the finding's detail panel) from 2xl (staging QA round 2, N6) */}
                         <TableHead className="min-w-[84px] sm:min-w-[180px]">Asset</TableHead>
                         <TableHead className="min-w-[72px]">Impact</TableHead>
-                        <TableHead className="min-w-[72px] text-center">Risk score</TableHead>
+                        <TableHead className="min-w-[72px] text-center">CVSS</TableHead>
                         <TableHead className="min-w-[90px]">Type</TableHead>
                         <TableHead className="min-w-[80px]">Provider</TableHead>
                         <TableHead className="min-w-[100px]">License</TableHead>

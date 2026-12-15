@@ -352,12 +352,12 @@ function IACResultsAgentView({
     if (score == null) return false;
     if (filter === "critical") return score >= 9;
     if (filter === "high") return score >= 7 && score < 9;
-    if (filter === "medium") return score >= 5 && score < 7;
-    if (filter === "low") return score < 5;
+    if (filter === "medium") return score >= 4 && score < 7;
+    if (filter === "low") return score < 4;
     return true;
   }
   const RISK_SCORE_LABELS: Record<RiskScoreFilter, string> = {
-    all: "Risk score",
+    all: "CVSS",
     critical: "Critical",
     high: "High",
     medium: "Medium",
@@ -892,7 +892,7 @@ function IACResultsAgentView({
                 <Card className="border-zinc-200 dark:border-zinc-800">
                   <CardHeader>
                     <CardTitle className="text-base">Average risk scores per category</CardTitle>
-                    <CardDescription>Risk score by category</CardDescription>
+                    <CardDescription>CVSS by category</CardDescription>
                   </CardHeader>
                   <CardContent>
                     {avgRiskData.length === 0 ? (
@@ -1245,10 +1245,10 @@ function IACResultsAgentView({
                             className={`inline-flex items-center justify-center min-w-9 px-2 py-1 rounded-md text-xs font-semibold tabular-nums ${
                               riskScoreNum >= 9 ? "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200" :
                               riskScoreNum >= 7 ? "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200" :
-                              riskScoreNum >= 5 ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200" :
+                              riskScoreNum >= 4 ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200" :
                               "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200"
                             }`}
-                            title="Risk score"
+                            title="CVSS"
                           >
                             {riskScoreNum > 0 ? riskScoreNum : "—"}
                           </span>
@@ -1399,7 +1399,7 @@ function IACResultsAgentView({
                   )}
                   {"risk_score" in selectedVuln && selectedVuln.risk_score != null && (
                     <div>
-                      <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">Risk score</div>
+                      <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">CVSS</div>
                       <span className="text-sm font-medium tabular-nums text-zinc-700 dark:text-zinc-300">{selectedVuln.risk_score}</span>
                     </div>
                   )}

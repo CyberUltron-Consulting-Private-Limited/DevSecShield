@@ -32,16 +32,20 @@ from backend.utilities.dashboard.sbom_rows import (
     unverified_version_rows,
     vulnerability_findings,
 )
-from backend.utilities.dashboard.bom_risk_score import (
-    aibom_finding_risk_score,
-    cbom_finding_risk_score,
-)
 risk_score_for_impact = {
     "critical" : 10.0,
     "high" : 7.5,
     "medium" : 5,
     "low" : 2.5,
 }
+
+
+def finding_cvss_score(scan_type: str, row: dict) -> float:
+    """The CVSS v3.1 number for one finding row. 0 when the row is not a finding."""
+    from backend.utilities.cvss.assess import score_finding
+
+    view = score_finding(scan_type, row if isinstance(row, dict) else {})
+    return float(view["score"]) if view.get("applicable") else 0.0
 
 
 def _to_date_key(d) -> str | None:
@@ -233,7 +237,7 @@ def generate_scan_dashboard(
                             cves_per_vulnerability[str(item_val)] += 1
                     
                     # calculating risk score per finding 
-                    risk_score = risk_score_for_impact.get(str(impact_raw).lower(), 2.0)
+                    risk_score = finding_cvss_score("sast", vulnerability)
                     risk_scores_per_finding[vulnerability.get("title") or "Untitled"] = risk_score
 
                     # calculating policy violations 
@@ -390,7 +394,7 @@ def generate_scan_dashboard(
 
                 # 5. Issues by risk score (area/line chart): finding_title -> risk score
                 impact_lower = str(vuln_impact_raw).lower()
-                risk_score = risk_score_for_impact.get(impact_lower, risk_score_for_impact["low"])
+                risk_score = finding_cvss_score("iac", vulnerability)
                 risk_scores_per_finding[vuln_title] = risk_score
                 sum_of_risk_scores_per_category[vuln_category] += risk_score
 
@@ -550,7 +554,7 @@ def generate_scan_dashboard(
                     imp = (v.get("impact") or "low").lower().strip()
                     if imp in severity_distribution:
                         severity_distribution[imp] += 1
-                    rs = risk_score_for_impact.get(imp, risk_score_for_impact["low"])
+                    rs = finding_cvss_score("mcp", v)
                     nonlocal risk_sum, total_findings_count
                     risk_sum += rs
                     total_findings_count += 1
@@ -703,7 +707,7 @@ def generate_scan_dashboard(
             n_vulns = len(vulns)
             for v in vulns:
                 imp = (v.get("impact") or "low").lower().strip()
-                risk_sum += risk_score_for_impact.get(imp, risk_score_for_impact["low"])
+                risk_sum += finding_cvss_score("llm", v)
             risk_score = round(risk_sum / n_vulns, 1) if n_vulns else 0.0
 
             policy_violations = 0
@@ -879,7 +883,7 @@ def generate_scan_dashboard(
                     total_policy_violations += len(cc)
                 elif isinstance(cc, list):
                     total_policy_violations += len(cc)
-                w = risk_score_for_impact.get(imp, risk_score_for_impact["low"])
+                w = finding_cvss_score("sbom_sca", item)
                 risk_score_weighted_sum += w
                 reachability_risk_sum[reach] += w
                 reachability_risk_count[reach] += 1
@@ -1147,7 +1151,7 @@ def generate_scan_dashboard(
                 if imp not in severity_counts:
                     imp = "low"
                 severity_counts[imp] = severity_counts.get(imp, 0) + 1
-                score = risk_score_for_impact.get(imp, 2.5)
+                score = finding_cvss_score("dast", fd)
                 risk_score_total += score
                 risk_score_n += 1
 
@@ -1423,7 +1427,7 @@ def generate_scan_dashboard(
                     "provider": provider,
                     "license_type": license_type,
                     "impact": impact,
-                    "risk_score": aibom_finding_risk_score(asset),
+                    "risk_score": finding_cvss_score("ai_bom", asset),
                 })
 
             # Compliance Controls panel: AI-BOM findings carry no per-control

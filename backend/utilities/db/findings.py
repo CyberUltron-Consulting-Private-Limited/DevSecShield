@@ -12,6 +12,7 @@ from backend.utilities.dashboard.bom_risk_score import (
     cbom_finding_risk_score,
     sbom_finding_risk_score,
 )
+from backend.utilities.cvss.assess import attach_cvss
 from backend.utilities.dashboard.risk_scale import impact_risk
 from backend.utilities.dashboard.sbom_rows import is_inventory_row
 
@@ -103,7 +104,8 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
                 "cves": finding["finding_data"]["cves"],
                 "remediation": finding.get("remediation", None),
             })
-    
+            attach_cvss("sast", finding.get("finding_data"), findings[-1])
+
     elif scan_type == "iac":
         findings_fetched = get_findings_for_scan_id(scan_id=scan_id)
         for finding in findings_fetched:
@@ -125,7 +127,8 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
                 "resource": finding["finding_data"]["resource"],
                 "remediation": finding.get("remediation", None),
             })
-    
+            attach_cvss("iac", finding.get("finding_data"), findings[-1])
+
     elif scan_type == "sbom_sca":
         findings_fetched = get_findings_for_scan_id(scan_id=scan_id, scan_type="sbom_sca")  # no inventory rows (#46)
         for finding in findings_fetched:
@@ -153,7 +156,8 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
                 "version_guessed_from": fd.get("version_guessed_from") or None,
                 "remediation": finding.get("remediation", None),
             })
-    
+            attach_cvss("sbom_sca", fd, findings[-1])
+
     elif scan_type == "mcp":
         findings_fetched = get_findings_for_scan_id(scan_id=scan_id)
         for finding in findings_fetched:
@@ -172,7 +176,8 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
                 "type": finding["finding_data"]["type"],
                 "remediation": finding.get("remediation", None),
             })
-    
+            attach_cvss("mcp", finding.get("finding_data"), findings[-1])
+
     elif scan_type == "llm":
         findings_fetched = get_findings_for_scan_id(scan_id=scan_id)
         for finding in findings_fetched:
@@ -209,7 +214,8 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
                 "confidence": finding["finding_data"]["confidence"],
                 "remediation": finding.get("remediation", None),
             })
-    
+            attach_cvss("dast", finding.get("finding_data"), findings[-1])
+
     elif scan_type == "cbom":
         from backend.utilities.cbom_sources.cbom_rows import display_row
 
@@ -257,6 +263,7 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
                 "snippet_note": fd.get("snippet_note"),
                 "weak": bool(fd.get("weak")),
             })
+            attach_cvss("cbom", fd, findings[-1])
 
     elif scan_type == "ai_bom":
         from backend.utilities.cbom_sources.cbom_rows import display_row
@@ -297,5 +304,6 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
                 "snippet": fd.get("snippet", ""),
                 "remediation": finding.get("remediation", None),
             })
+            attach_cvss("ai_bom", fd, findings[-1])
 
     return findings

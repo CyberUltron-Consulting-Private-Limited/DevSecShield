@@ -41,7 +41,7 @@ import { ErrorBlock, LoadingBlock } from "@/components/cbom/sources/shared";
 
 import AiRemediationPanel from "./AiRemediationPanel";
 import { aiPanelVisible } from "./aiPanelLogic";
-import { getFindingStatusBadgeClass, getImpactBadgeClass, getRiskScoreBoxClass, getStrengthBadgeClass } from "./badgeClasses";
+import { cvssTitle, getFindingStatusBadgeClass, getImpactBadgeClass, getRiskScoreBoxClass, getStrengthBadgeClass } from "./badgeClasses";
 import { arrowKeysMove, canGo, positionLabel, removedFromView, type DialogNav } from "./dialogNav";
 import {
   FRAME_CLASS,
@@ -102,13 +102,18 @@ function Fact({ label, infoId, children }: { label: string; infoId: InfoTipId; c
   );
 }
 
-function RiskRing({ score }: { score: number | null | undefined }) {
+function RiskRing({ score, kind }: { score: number | null | undefined; kind?: string | null }) {
   const r = 22;
   const c = 2 * Math.PI * r;
   const filled = riskRingFraction(score) * c;
   const text = typeof score === "number" ? score.toFixed(1) : "—";
+  const label = typeof score !== "number"
+    ? "No CVSS score"
+    : kind === "published"
+      ? `Published CVSS ${text} of 10`
+      : `CVSS assessment ${text} of 10, not an NVD score`;
   return (
-    <div className="relative size-14 shrink-0" role="img" aria-label={typeof score === "number" ? `Risk score ${text} of 10` : "No risk score"}
+    <div className="relative size-14 shrink-0" role="img" aria-label={label}
          data-testid="run-finding-ring">
       <svg viewBox="0 0 56 56" className="size-14 -rotate-90" aria-hidden="true">
         <circle cx="28" cy="28" r={r} fill="none" strokeWidth="6" className="stroke-zinc-200 dark:stroke-zinc-800" />
@@ -271,14 +276,16 @@ export function RunFindingDialog({ teamId, runId, subject, jobs, waveOf, onClose
           <Tabs value={tab} onValueChange={(v) => setTab(v as FindingTab)} className={`flex min-h-0 min-w-0 flex-1 flex-col gap-0 ${aiOpen ? AI_BESIDE_CONTENT : ""}`}>
             <DialogHeader className="px-4 sm:px-6 pt-5 pb-0 shrink-0 gap-3 text-left">
               <div className="flex items-start gap-3 pr-8 min-w-0">
-                <RiskRing score={item?.risk_score} />
+                <RiskRing score={item?.risk_score} kind={item?.cvss?.kind} />
                 <div className="min-w-0 flex-1">
                   <DialogTitle className="break-all text-lg leading-snug">{title}</DialogTitle>
                   <DialogDescription className="text-sm text-zinc-500 dark:text-zinc-400">Explanation, fix and provenance of this asset</DialogDescription>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="run-finding-chips">
                     {item && (
-                      <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${IMPACT_CHIP_CLASS[tone]}`} data-testid="run-finding-chip-impact">
-                        {item.impact ?? "Info"}
+                      <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${IMPACT_CHIP_CLASS[tone]}`} data-testid="run-finding-chip-impact" title={cvssTitle(item.cvss)}>
+                        {item.cvss?.applicable
+                          ? `${item.cvss.rating}${item.cvss.kind === "assessment" ? " · assessment" : ""}`
+                          : (item.impact ?? "Info")}
                       </span>
                     )}
                     {priority != null && (
@@ -345,11 +352,13 @@ export function RunFindingDialog({ teamId, runId, subject, jobs, waveOf, onClose
                                 {item.quantum_vulnerable === true ? "Vulnerable" : item.quantum_vulnerable === false ? "Safe" : "Not applicable"}
                               </p>
                             </Fact>
-                            <Fact infoId="cbom.run.f.impact" label="Impact">
-                              {item.impact ? <Badge variant="outline" className={getImpactBadgeClass(item.impact)}>{item.impact}</Badge> : <p className="text-sm">Info</p>}
+                            <Fact infoId="cbom.run.f.impact" label="CVSS rating">
+                              {item.cvss?.applicable
+                                ? <Badge variant="outline" title={cvssTitle(item.cvss)} className={getImpactBadgeClass(item.cvss.rating)}>{item.cvss.rating}</Badge>
+                                : item.impact ? <Badge variant="outline" className={getImpactBadgeClass(item.impact)}>{item.impact}</Badge> : <p className="text-sm">Info</p>}
                             </Fact>
-                            <Fact infoId="cbom.run.f.risk" label="Risk score">
-                              <span className={`inline-flex items-center justify-center min-w-9 px-2 py-1 rounded-md text-xs font-semibold tabular-nums ${typeof item.risk_score === "number" ? getRiskScoreBoxClass(item.risk_score) : ""}`}>
+                            <Fact infoId="cbom.run.f.risk" label="CVSS">
+                              <span title={cvssTitle(item.cvss)} className={`inline-flex items-center justify-center min-w-9 px-2 py-1 rounded-md text-xs font-semibold tabular-nums ${typeof item.risk_score === "number" ? getRiskScoreBoxClass(item.risk_score) : ""}`}>
                                 {typeof item.risk_score === "number" ? item.risk_score.toFixed(1) : "—"}
                               </span>
                             </Fact>
@@ -377,6 +386,21 @@ export function RunFindingDialog({ teamId, runId, subject, jobs, waveOf, onClose
                                   ? <a href={item.ticket_url} target="_blank" rel="noreferrer noopener" className="text-sm text-blue-600 dark:text-blue-400">{item.ticket_key}</a>
                                   : <p className="text-sm">{item.ticket_key}</p>}
                               </Fact>
+                            )}
+                          </div>
+                        )}
+                        {item?.cvss && (item.cvss.reason || item.cvss.note || item.cvss.vector) && (
+                          <div className="rounded-md border border-zinc-200 dark:border-zinc-800 px-3 py-2 text-sm text-zinc-700 dark:text-zinc-300" data-testid="run-finding-cvss">
+                            <p className="font-medium text-zinc-900 dark:text-zinc-100">
+                              {item.cvss.kind === "published"
+                                ? `Published CVSS v3.1${item.cvss.publisher ? ` from ${item.cvss.publisher}` : ""}${item.cvss.cve ? ` · ${item.cvss.cve}` : ""}`
+                                : "CVSS v3.1 assessment"}
+                            </p>
+                            {item.cvss.vector && <p className="mt-1 font-mono text-xs break-all">{item.cvss.vector}</p>}
+                            {item.cvss.reason && <p className="mt-1">{item.cvss.reason}</p>}
+                            {item.cvss.note && <p className="mt-1">{item.cvss.note}</p>}
+                            {item.cvss.kind === "assessment" && (
+                              <p className="mt-1 text-xs text-zinc-500">This number is scored from the CVSS v3.1 base metrics. It is not a score published by NVD, a CVE Numbering Authority, or CISA.</p>
                             )}
                           </div>
                         )}

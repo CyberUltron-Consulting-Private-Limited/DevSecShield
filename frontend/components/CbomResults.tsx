@@ -155,8 +155,8 @@ function matchesRiskScoreFilter(score: number | null, filter: RiskScoreFilter): 
   if (score == null) return false;
   if (filter === "critical") return score >= 9;
   if (filter === "high") return score >= 7 && score < 9;
-  if (filter === "medium") return score >= 5 && score < 7;
-  if (filter === "low") return score < 5;
+  if (filter === "medium") return score >= 4 && score < 7;
+  if (filter === "low") return score < 4;
   return true;
 }
 
