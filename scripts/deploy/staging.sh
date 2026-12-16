@@ -1212,6 +1212,7 @@ cmd_deploy() {
   cmd_check
   estate_backfill
   agility_heal
+  permanent_otp
   last="$(last_passed "${tag}")"
   record_passed "${tag}"
   retain "${tag}" "${previous}" "${last}"
@@ -1238,6 +1239,19 @@ estate_backfill() {
 # (or an estate backfill) leaves classes missing or stale until something computes them, and the first agility request
 # would pay for it (50k assets: about 11 s). `agility_store heal` computes them now, idempotent (0 in steady state),
 # after the estate backfill, the same way: the release's migrate one-shot, a failure warns and keeps the deploy.
+# The configured account's sign-in code (DSS_PERMANENT_OTP_EMAIL / DSS_PERMANENT_OTP_CODE in backend.env).
+# Startup also refreshes it; this runs it again after every staging deploy. Unset variables warn and do not
+# fail the release.
+permanent_otp() {
+  log "permanent sign-in code: python -m backend.utilities.auth.permanent_otp"
+  if compose run --rm --no-deps -T --entrypoint /backend/.venv/bin/python migrate \
+    -m backend.utilities.auth.permanent_otp; then
+    log "permanent sign-in code refreshed"
+  else
+    log "WARNING: permanent sign-in code was not refreshed; set DSS_PERMANENT_OTP_EMAIL and DSS_PERMANENT_OTP_CODE in backend.env"
+  fi
+}
+
 agility_heal() {
   log "agility heal (CB-25): python -m backend.utilities.cbom_sources.agility_store heal"
   if compose run --rm --no-deps -T --entrypoint /backend/.venv/bin/python migrate \
