@@ -21,4 +21,5 @@ if [ -n "${ZS_DOCKER_VOLUME:-}" ] && [ ! -f "$state/node.json" ] && command -v d
   docker rm "$cid" >/dev/null
 fi
 export ZS_STATE_DIR="$state"
+export ZS_NODE_VERSION="${ZS_NODE_VERSION:-1.0.10}"
 exec "$bin"

@@ -212,6 +212,14 @@ cmd_node_artifacts() {
   mkdir -p "${NODE_BUILD_DIR}"
   log "scan-node downloads ${version} (${image}:${version}) in ${NODE_BUILD_DIR}"
   SCAN_NODE_IMAGE="${image}" OUT_DIR="${NODE_BUILD_DIR}" "${REPO_ROOT}/scripts/release/scan_node_image.sh" build "${version}"
+  # The customer download is the compiled zip (binary + installer, no Python source). Drop the docker-save
+  # archive, which contains the .py tree, whenever that zip was built for this version.
+  local compiled="${REPO_ROOT}/dist/scan-node-${version}.zip"
+  if [[ -f "${compiled}" ]]; then
+    cp "${compiled}" "${NODE_BUILD_DIR}/scan-node-${version}.zip"
+    rm -f "${NODE_BUILD_DIR}/scan-node-${version}.tar.gz" "${NODE_BUILD_DIR}/scan-node-${version}.tar.gz.sha256"
+    log "scan-node download is the compiled zip, not the docker-save archive"
+  fi
   # The commit the image reports (scan_node_image.sh labels it; "unknown" for a dirty tree): the manifest's build, which
   # the server compares every node's reported <version>+<commit> with ("Update available" on Scan nodes).
   build="$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "${image}:${version}" 2>/dev/null || true)"
