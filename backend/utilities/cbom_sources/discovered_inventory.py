@@ -1264,67 +1264,129 @@ def sync_discovered_draft_sources(
     }
 
 
+# A reachability click asks the node to run at the hardware pace. These are not the saved
+# team settings. The node spaces new connections 1/rate apart, and the operating system
+# still refuses what it cannot open. No password is invented for a host that has none.
+_REACH_RATE = {
+    "connections_per_second": 100_000,
+    "parallel_per_server": 256,
+    "handshakes_per_endpoint": 200,
+}
+
+
+def _prefix_len(cidr: object) -> int | None:
+    try:
+        return ipaddress.ip_network(str(cidr), strict=False).prefixlen
+    except (TypeError, ValueError):
+        return None
+
+
+def _host_reachability_counts(inv: dict[str, Any]) -> dict[str, Any]:
+    hosts = inv.get("hosts") or []
+    reachable = 0
+    blocked = 0
+    for host in hosts:
+        if host.get("ports"):
+            reachable += 1
+        if host.get("scan_status") != "scannable" and (host.get("scan_blockers") or []):
+            blocked += 1
+    reasons = [
+        {"code": row.get("code"), "label": row.get("label"), "count": row.get("count")}
+        for row in (inv.get("non_reachability_breakdown") or [])
+        if isinstance(row, dict)
+    ]
+    return {
+        "hosts_checked": len(hosts),
+        "hosts_reachable": reachable,
+        "hosts_credential_blocked": blocked,
+        "reason_counts": reasons,
+    }
+
+
 def queue_all_asset_reachability_tests(
     session: Session, team_id: int, user_id: int, now: _dt.datetime
 ) -> dict[str, Any]:
-    """One-click all-asset reachability & protocol verification:
-    1. Syncs disabled draft sources for Windows, AD, Databases, Kubernetes, Linux, and active /24 ranges.
-    2. Queues passwordless TLS/Cert/SSH/RDP-TLS/DB-TLS/LDAPS/K8s-TLS/IKE collect probes on every active /24 subnet
-       (skipping ranges already collected in the last 6h or already queued).
-    3. Queues live auth/connection tests on runnable server/DB/K8s/AD sources (including Linux node_key).
-    (Live cloud IdP tests are executed by the router immediately after commit.)"""
+    """One click rechecks every discovered host and queues the wide sweep again.
+
+    1. Refreshes disabled draft sources. Drafts stay disabled, so a missing login is not billed.
+    2. Queues a passwordless handshake collect on every active /24, including ranges that
+       succeeded in the last 6 hours. A pending collect is replaced. A saved password is
+       never invented: Windows, database, and Kubernetes drafts are not login-tested.
+    3. Queues one discovery sweep per node. A range wider than /24 (the /16) is the sweep.
+       When the team has only /24 ranges, those are the sweep.
+    4. Queues a real login test only where a credential already exists (a secret, the node
+       SSH key, a vault, or an SSH CA). The sample list covers every target on that source.
+    """
     from backend.utilities.cbom_sources import jobs as J
     from backend.utilities.cbom_sources.settings import get_or_create_settings
 
     synced = sync_discovered_draft_sources(session, team_id, user_id, now)
     settings = get_or_create_settings(session, team_id)
     exclusions = J._snapshot_exclusions(settings)
-
-    # Active /24 subnets: queue passwordless protocol/TLS/SSH/Cert/DB-TLS/LDAPS/K8s-TLS/IKE collect jobs
-    open_collect_source_ids = {
-        int(sid)
-        for sid in session.exec(
-            select(CbomCollectionJob.source_id).where(
-                CbomCollectionJob.team_id == team_id,
-                CbomCollectionJob.kind == "collect",
-                CbomCollectionJob.status.in_(("pending", "claimed")),  # type: ignore[attr-defined]
-                CbomCollectionJob.source_id.is_not(None),  # type: ignore[union-attr]
-            )
-        ).all()
-        if sid is not None
-    }
-    cutoff = now - _dt.timedelta(hours=6)
-    recently_collected_ids = {
-        int(sid)
-        for sid in session.exec(
-            select(CbomCollectionJob.source_id).where(
-                CbomCollectionJob.team_id == team_id,
-                CbomCollectionJob.kind == "collect",
-                CbomCollectionJob.status == "success",
-                CbomCollectionJob.finished_at >= cutoff,  # type: ignore[operator]
-                CbomCollectionJob.source_id.is_not(None),  # type: ignore[union-attr]
-            )
-        ).all()
-        if sid is not None
-    }
+    counts = _host_reachability_counts(synced.get("inventory") or {})
 
     network_jobs_queued: list[dict[str, Any]] = []
+    discovery_jobs_queued: list[dict[str, Any]] = []
     if not settings.stop_all_network:
-        for src in synced["active_24_sources"]:
+        for src in synced.get("active_24_sources") or []:
             if not src.enabled or src.node_id is None or src.id is None:
                 continue
-            if src.id in open_collect_source_ids or src.id in recently_collected_ids:
-                continue
+            J.cancel_open_jobs(
+                session, src, now, reason="Replaced by a new reachability check", kinds=("collect",),
+            )
             job = CbomCollectionJob(
                 team_id=team_id, source_id=src.id, node_id=src.node_id, kind="collect",
-                params={"exclusions": exclusions, "conn_v": J.connection_version(src), "source_name": src.name},
+                params={
+                    "exclusions": exclusions, "conn_v": J.connection_version(src), "source_name": src.name,
+                    "rate_limits": dict(_REACH_RATE),
+                },
                 source_version=src.row_version, weight_c=0, created_by_user_id=user_id, created_at=now,
             )
             session.add(job)
             session.flush()
             network_jobs_queued.append({"job_id": job.id, "source_id": src.id, "cidr": (src.config or {}).get("cidr")})
 
-    # Queue test_connection for runnable non-network node sources (enabled sources with secrets, or linux node_key)
+        wide: list[CbomCollectionSource] = []
+        narrow: list[CbomCollectionSource] = []
+        ranges = session.exec(
+            select(CbomCollectionSource).where(
+                CbomCollectionSource.team_id == team_id,
+                CbomCollectionSource.kind == "network_range",
+                CbomCollectionSource.enabled == True,  # noqa: E712
+            )
+        ).all()
+        for src in ranges:
+            if src.node_id is None or src.id is None:
+                continue
+            prefix = _prefix_len((src.config or {}).get("cidr"))
+            if prefix is None:
+                continue
+            (wide if prefix < 24 else narrow).append(src)
+        chosen = wide or narrow
+        by_node: dict[int, list[CbomCollectionSource]] = {}
+        for src in chosen:
+            by_node.setdefault(int(src.node_id), []).append(src)
+        for node_id, items in sorted(by_node.items()):
+            job = CbomCollectionJob(
+                team_id=team_id, node_id=node_id, kind="discovery", created_by_user_id=user_id, created_at=now,
+                params={
+                    "ranges": [
+                        {"source_id": s.id, "cidr": (s.config or {}).get("cidr"),
+                         "mode": (s.config or {}).get("mode", "full")}
+                        for s in items
+                    ],
+                    "exclusions": exclusions,
+                    "rate_limits": dict(_REACH_RATE),
+                },
+            )
+            session.add(job)
+            session.flush()
+            discovery_jobs_queued.append({
+                "job_id": job.id,
+                "node_id": node_id,
+                "ranges": [str((s.config or {}).get("cidr") or "") for s in items],
+            })
+
     all_sources = session.exec(
         select(CbomCollectionSource).where(CbomCollectionSource.team_id == team_id)
     ).all()
@@ -1341,7 +1403,7 @@ def queue_all_asset_reachability_tests(
         has_creds = bool(src.secret_fields) or cfg.get("credential_type") in ("node_key", "vault", "ssh_ca")
         if not (is_node_key_linux or (src.enabled and has_creds)):
             continue
-        job = J.create_test_job(session, src, settings, user_id, now, max_samples=1000)
+        job = J.create_test_job(session, src, settings, user_id, now, max_samples=10_000)
         source_tests_queued.append({"job_id": job.id, "source_id": src.id, "kind": src.kind, "name": src.name})
 
     return {
@@ -1350,9 +1412,12 @@ def queue_all_asset_reachability_tests(
         "created_by_kind": _count_by_kind(synced["created"]),
         "network_subnets_queued": len(network_jobs_queued),
         "network_jobs": network_jobs_queued[:20],
+        "discovery_jobs_queued": len(discovery_jobs_queued),
+        "discovery_jobs": discovery_jobs_queued,
         "server_tests_queued": len(source_tests_queued),
         "server_test_jobs": source_tests_queued,
         "idp_source_ids": idp_source_ids,
+        **counts,
     }
 
 

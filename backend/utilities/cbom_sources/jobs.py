@@ -1020,7 +1020,7 @@ def create_test_job(
     if spec.group == "servers" or source.kind == "appliance":
         parsed = T.parse_targets((source.config or {}).get("targets") or [], allow_empty=True)
         excl = T.parse_exclusions(((source.config or {}).get("exclusions") or []) + params["exclusions"])
-        limit = max(1, min(int(max_samples), 1000))
+        limit = max(1, min(int(max_samples), 10_000))
         params["samples"] = T.sample_targets(parsed, excl, limit)
         if not params["samples"]:
             # every target is on a never-scan list (N10): the node still gets a few of them, refuses each one
@@ -1166,11 +1166,18 @@ def _scope_for(job: CbomCollectionJob, source: CbomCollectionSource | None, sett
     if job.kind == "discovery" or (source is not None and source.kind == "network_range"):
         scope["ports"] = settings.ports or []
         scope["sni_hostnames"] = settings.sni_hostnames or []
-        scope["rate_limits"] = {
+        agreed = {
             "connections_per_second": settings.rate_conn_per_s,
             "parallel_per_server": settings.rate_parallel_per_server,
             "handshakes_per_endpoint": settings.rate_handshakes_per_endpoint,
         }
+        override = (job.params or {}).get("rate_limits")
+        if isinstance(override, dict):
+            for key in agreed:
+                value = override.get(key)
+                if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                    agreed[key] = value
+        scope["rate_limits"] = agreed
         # settings.zeek_span is not sent: no scan node reads a SPAN port (CB-08; the UI no longer offers it)
     return scope
 

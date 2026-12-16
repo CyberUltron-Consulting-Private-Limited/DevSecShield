@@ -195,7 +195,7 @@ export default function DiscoveredInventoryTab({
     onSuccess: (res) => {
       setLastTestAll(res);
       toast.success(
-        `All-asset reachability started: ${res.network_subnets_queued} subnet TLS/SSH/DB probes queued, ${res.server_tests_queued} server test(s), ${res.idp_tests.length} IdP test(s), ${res.draft_sources_created} draft source(s) synced.`
+        `Reachability recheck started: ${res.hosts_checked} host(s), ${res.hosts_reachable} still answering, ${res.hosts_credential_blocked} blocked on a missing login. ${res.network_subnets_queued} subnet handshake(s) and ${res.discovery_jobs_queued} sweep(s) queued.`
       );
       query.refetch();
       queryClient.invalidateQueries({ queryKey: cbomSourcesKeys.all(teamId) });
@@ -368,9 +368,10 @@ export default function DiscoveredInventoryTab({
           data-testid="test-all-result-banner"
         >
           <span>
-            <strong>All-Asset Reachability Queued:</strong> {lastTestAll.network_subnets_queued} active /24 TLS/SSH/Cert/DB-TLS/LDAPS/K8s-TLS probes ·{" "}
-            {lastTestAll.server_tests_queued} server auth test(s) · {lastTestAll.idp_tests.length} IdP test(s) ·{" "}
-            {lastTestAll.draft_sources_created} draft source(s) created ({lastTestAll.draft_sources_updated} updated).
+            <strong>Reachability recheck:</strong> {lastTestAll.hosts_checked} host(s) checked ·{" "}
+            {lastTestAll.hosts_reachable} still answering · {lastTestAll.hosts_credential_blocked} blocked on a missing login ·{" "}
+            {lastTestAll.network_subnets_queued} subnet handshake(s) · {lastTestAll.discovery_jobs_queued} sweep(s) ·{" "}
+            {lastTestAll.server_tests_queued} login test(s) where a credential is saved.
           </span>
           <Button variant="ghost" size="sm" className="h-6 text-xs cursor-pointer" onClick={() => setLastTestAll(null)}>
             Dismiss

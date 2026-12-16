@@ -75,13 +75,13 @@ const TEXT = {
   },
   // src: frontend/components/cbom/sources/NetworkTab.tsx:111 — 1 to 500
   "cbsrc.net.rate_conn": {
-    what: "The most new connections per second each scan node opens, 1 to 500.",
+    what: "The most new connections per second each scan node opens, 1 to 100000.",
     why: "Lower values avoid tripping IDS alerts and connection limits on firewalls.",
     example: "50 for a branch network behind a small firewall.",
   },
-  // src: frontend/components/cbom/sources/NetworkTab.tsx:112 — 1 to 32
+  // src: frontend/components/cbom/sources/NetworkTab.tsx:112 — 1 to 1024
   "cbsrc.net.rate_parallel": {
-    what: "The most connections a node keeps open to one server at a time, 1 to 32.",
+    what: "The most connections a node keeps open to one server at a time, 1 to 1024.",
     why: "Protects small servers from being overloaded by parallel handshakes.",
     example: "4 for older appliances that limit concurrent TLS sessions.",
   },

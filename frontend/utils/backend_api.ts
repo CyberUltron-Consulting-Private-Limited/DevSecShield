@@ -5561,7 +5561,12 @@ export interface CbomTestAllReachabilityResponse {
     draft_sources_updated: number
     created_by_kind: Record<string, number>
     network_subnets_queued: number
+    discovery_jobs_queued: number
     server_tests_queued: number
+    hosts_checked: number
+    hosts_reachable: number
+    hosts_credential_blocked: number
+    reason_counts: { code?: string; label?: string; count?: number }[]
     idp_tests: { source_id: number; status?: string; message?: string }[]
 }
 

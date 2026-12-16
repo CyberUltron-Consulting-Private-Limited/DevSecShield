@@ -117,8 +117,8 @@ const TIMEZONES = [
 ];
 type RateKey = "rate_conn_per_s" | "rate_parallel_per_server" | "rate_handshakes_per_endpoint";
 const RATES: { key: RateKey; label: string; min: number; max: number; testId: string; infoId: InfoTipId }[] = [
-  { key: "rate_conn_per_s", label: "Connections/s per node", min: 1, max: 500, testId: "network-rate-conn", infoId: "cbsrc.net.rate_conn" },
-  { key: "rate_parallel_per_server", label: "Parallel per server", min: 1, max: 32, testId: "network-rate-parallel", infoId: "cbsrc.net.rate_parallel" },
+  { key: "rate_conn_per_s", label: "Connections/s per node", min: 1, max: 100000, testId: "network-rate-conn", infoId: "cbsrc.net.rate_conn" },
+  { key: "rate_parallel_per_server", label: "Parallel per server", min: 1, max: 1024, testId: "network-rate-parallel", infoId: "cbsrc.net.rate_parallel" },
   { key: "rate_handshakes_per_endpoint", label: "Handshakes per endpoint", min: 1, max: 200, testId: "network-rate-handshakes", infoId: "cbsrc.net.rate_handshakes" },
 ];
 const MAX_PORTS = 64;

@@ -411,6 +411,10 @@ def test_inventory_test_all_creates_drafts_for_all_asset_types_and_queues_probes
     assert res["draft_sources_created"] >= 6  # linux, windows, ad, db, k8s, 2 active /24 network ranges
     assert res["network_subnets_queued"] == 2  # 10.9.18.0/24 and 10.9.57.0/24
     assert res["server_tests_queued"] == 1     # linux node_key test queued
+    assert res["hosts_checked"] == 5
+    assert res["hosts_reachable"] == 5
+    assert res["hosts_credential_blocked"] >= 1
+    assert res["discovery_jobs_queued"] == 1
 
     with Session(world[0]) as s:
         sources = s.exec(select(CbomCollectionSource).where(CbomCollectionSource.team_id == 1)).all()
@@ -429,6 +433,29 @@ def test_inventory_test_all_creates_drafts_for_all_asset_types_and_queues_probes
         collect_jobs = s.exec(select(CbomCollectionJob).where(CbomCollectionJob.team_id == 1, CbomCollectionJob.kind == "collect")).all()
         assert len(collect_jobs) == 2
         assert all(j.weight_c == 0 for j in collect_jobs)
+        assert all((j.params or {}).get("rate_limits", {}).get("connections_per_second") == 100_000 for j in collect_jobs)
+        sweeps = s.exec(select(CbomCollectionJob).where(
+            CbomCollectionJob.team_id == 1, CbomCollectionJob.kind == "discovery",
+            CbomCollectionJob.status == "pending",
+        )).all()
+        assert len(sweeps) == 1
+        assert (sweeps[0].params or {}).get("rate_limits", {}).get("parallel_per_server") == 256
+        for job in collect_jobs:
+            job.status = "success"
+            job.finished_at = utcnow()
+            s.add(job)
+        s.commit()
+
+    again = api("POST", "/1/cbom/sources/inventory/test-all")
+    assert again.status_code == 200, again.text
+    assert again.json()["network_subnets_queued"] == 2
+    assert again.json()["discovery_jobs_queued"] == 1
+    with Session(world[0]) as s:
+        live = s.exec(select(CbomCollectionJob).where(
+            CbomCollectionJob.team_id == 1, CbomCollectionJob.kind == "collect",
+            CbomCollectionJob.status == "pending",
+        )).all()
+        assert len(live) == 2
 
     # Every created draft source must serialize cleanly through the public sources API (Servers, K8s & DBs tabs)
     for grp in ("servers", "databases", "kubernetes", "network"):
