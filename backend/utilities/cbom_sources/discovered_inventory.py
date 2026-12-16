@@ -410,29 +410,39 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
     ).all()
     discovery_status: dict[str, Any] | None = None
     for dj in latest_disc:
-        prog = (dj.result or {}).get("progress") if isinstance(dj.result, dict) else None
-        if prog or dj.status in ("claimed", "pending", "success"):
-            done = int((prog or {}).get("done") or 0)
-            total = int((prog or {}).get("total") or 0)
-            cidrs = [
-                str(r.get("cidr"))
-                for r in ((dj.params or {}).get("ranges") or [])
-                if isinstance(r, dict) and r.get("cidr")
-            ]
-            # Prefer a job that already has progress over an empty queued duplicate
-            if discovery_status is None or (done > 0 and discovery_status["done"] == 0):
-                discovery_status = {
-                    "job_id": dj.id,
-                    "status": dj.status,
-                    "done": done,
-                    "total": total,
-                    "remaining": max(total - done, 0) if total else 0,
-                    "pct": round(100.0 * done / total, 1) if total > 0 else 0.0,
-                    "updated_at": (prog or {}).get("at") or iso_z(dj.finished_at or dj.created_at),
-                    "cidrs": cidrs,
-                }
-            if done > 0:
-                break
+        # Newest job wins. A finished sweep stores counts and drops the progress
+        # counter; an older expired job that still has a counter must not replace it.
+        if dj.status not in ("claimed", "pending", "success"):
+            continue
+        result = dj.result if isinstance(dj.result, dict) else {}
+        prog = result.get("progress") if isinstance(result.get("progress"), dict) else None
+        counts = result.get("counts") if isinstance(result.get("counts"), dict) else None
+        if prog:
+            done = int(prog.get("done") or 0)
+            total = int(prog.get("total") or 0)
+            updated = prog.get("at")
+        elif dj.status == "success" and counts:
+            done = int(counts.get("total") or 0)
+            total = done
+            updated = None
+        else:
+            done, total, updated = 0, 0, None
+        cidrs = [
+            str(r.get("cidr"))
+            for r in ((dj.params or {}).get("ranges") or [])
+            if isinstance(r, dict) and r.get("cidr")
+        ]
+        discovery_status = {
+            "job_id": dj.id,
+            "status": dj.status,
+            "done": done,
+            "total": total,
+            "remaining": max(total - done, 0) if total else 0,
+            "pct": round(100.0 * done / total, 1) if total > 0 else 0.0,
+            "updated_at": updated or iso_z(dj.finished_at or dj.created_at),
+            "cidrs": cidrs,
+        }
+        break
 
     node_list: list[dict[str, Any]] = []
     nodes_online = 0
