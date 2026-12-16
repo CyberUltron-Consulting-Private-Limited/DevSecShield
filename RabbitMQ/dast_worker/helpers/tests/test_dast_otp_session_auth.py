@@ -19,6 +19,7 @@ from helpers.agent.session_auth import (
     _bounding_box_actionable,
     _click_locator_resilient,
     _click_xpath_resilient,
+    _cookie_scope_urls,
     _fill_otp_or_pin,
     _wait_for_otp_field,
     build_session_nuclei_template,
@@ -28,6 +29,7 @@ from helpers.agent.session_auth import (
     login_with_otp_form,
     materialize_session_template,
     page_has_logged_in_indicator,
+    _route_looks_like_logout,
     session_from_import,
 )
 from helpers.agent.utils import get_auth_login_template
@@ -3812,6 +3814,23 @@ def test_password_form_autodetect_stateful_tokenlogin_and_double_slash_portal(
         proxy.close()
         srv.shutdown()
         srv.server_close()
+
+
+def test_cookie_scope_keeps_path_scoped_session_and_logout_is_not_success() -> None:
+    """JSESSIONID Path=/csr must be queried with the live page URL, not the bare origin."""
+
+    class _Page:
+        url = "https://bank.example/csr/mpts/app/InstitutionSelection?1"
+
+    urls = _cookie_scope_urls(_Page(), ["https://bank.example"])
+    assert urls[0] == "https://bank.example"
+    assert urls[-1] == _Page.url
+    assert _route_looks_like_logout(
+        "https://bank.example/integratedIssuing-agentPortal//mpts/eis/app/logoutformsubmit"
+    )
+    assert not _route_looks_like_logout(
+        "https://bank.example/csr/mpts/app/InstitutionSelection?1"
+    )
 
 
 

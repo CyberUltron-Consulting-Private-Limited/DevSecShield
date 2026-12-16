@@ -1077,10 +1077,36 @@ def _fill_username_resilient(page: Any, xpath: str, username: str, *, timeout_ms
         page.keyboard.type(username, delay=30)
 
 
+def _cookie_scope_urls(page: Any, urls: list[str]) -> list[str]:
+    """URLs Playwright should use when reading the cookie jar.
+
+    ``context.cookies(urls)`` returns only cookies that would be sent to those
+    URLs. A session cookie with ``Path=/csr`` is invisible when the only URL is
+    the bare origin (path ``/``). The live page URL keeps path-scoped cookies.
+    """
+    scoped: list[str] = []
+    for raw in urls or []:
+        if raw and raw not in scoped:
+            scoped.append(raw)
+    try:
+        current = page.url or ""
+    except Exception:
+        current = ""
+    if current and current not in scoped:
+        scoped.append(current)
+    return scoped
+
+
+def _route_looks_like_logout(url: str) -> bool:
+    """True when the portal ended on a sign-out / authorization-failed page."""
+    path = (urllib.parse.urlparse(url or "").path or "").lower()
+    return "logout" in path
+
+
 def _snapshot_browser_state(context: Any, page: Any, origins: list[str]) -> tuple[str, dict[str, str]]:
     """Capture current target-origin cookies + localStorage snapshot for pre/post Verify diffing."""
     try:
-        pw_cookies = context.cookies(origins)
+        pw_cookies = context.cookies(_cookie_scope_urls(page, origins))
     except Exception:
         pw_cookies = []
     try:
@@ -1843,7 +1869,7 @@ def login_with_otp_form(
                 ):
                     origin = _origin_of(final_url)
 
-                pw_cookies = context.cookies([origin])
+                pw_cookies = context.cookies(_cookie_scope_urls(page, [origin]))
                 ls = page.evaluate("() => Object.assign({}, window.localStorage)") or {}
                 ss = page.evaluate("() => Object.assign({}, window.sessionStorage)") or {}
             finally:
@@ -2237,7 +2263,7 @@ def login_with_password_form(
                 ):
                     origin = _origin_of(final_url)
 
-                pw_cookies = context.cookies(_snapshot_origins())
+                pw_cookies = context.cookies(_cookie_scope_urls(page, _snapshot_origins()))
                 ls = page.evaluate("() => Object.assign({}, window.localStorage)") or {}
                 ss = page.evaluate("() => Object.assign({}, window.sessionStorage)") or {}
 
@@ -2266,6 +2292,11 @@ def login_with_password_form(
                             "Password login failed: portal remained on the login screen "
                             "(check username, password, or login form selectors)."
                         )
+                if _route_looks_like_logout(final_url):
+                    raise DastAuthError(
+                        "Password login failed: the portal ended on a logout page "
+                        "(authorization failed, or the account was signed out)."
+                    )
             finally:
                 browser.close()
     except DastAuthError:
@@ -2826,7 +2857,7 @@ def _verify_session_browser(
                     if final_orig and final_orig not in cookie_origins:
                         cookie_origins = [*cookie_origins, final_orig]
                 try:
-                    refreshed_cookies = context.cookies(cookie_origins)
+                    refreshed_cookies = context.cookies(_cookie_scope_urls(page, cookie_origins))
                 except Exception:
                     refreshed_cookies = []
                 try:
