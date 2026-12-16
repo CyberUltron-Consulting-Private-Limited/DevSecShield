@@ -1389,7 +1389,7 @@ def test_estimate_credits_avoids_otp_burn_and_reraises_auth_ssrf() -> None:
 
     src = inspect.getsource(agent_main.DASTAgent.estimate_credits)
     assert 'auth_type == "otp_form"' in src
-    assert 'auth_type == "session"' in src
+    assert 'auth_type in ("session", "password")' in src
     assert "establish_session(" in src
     assert "discover_authenticated_urls(" in src
     assert "except (DastAuthError, DastSsrfError):" in src
@@ -3610,6 +3610,204 @@ render();
         assert "chola_sid=split_autosubmit_ok" in sess.cookie_header
         assert (sess.post_login_url or "").endswith("/#/dashboard")
         assert verify_clicks["count"] == 0
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_password_form_autodetect_stateful_tokenlogin_and_double_slash_portal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unified password login:
+    1) Auto-detects username/password/submit fields when XPaths are omitted on an Apache-Wicket-style
+       stateful ``/csr/mpts/auth/tokenlogin?0`` form with hidden CSRF token + JSESSIONID cookie.
+    2) Preserves double-slash paths (``/integratedIssuing-agentPortal//mpts/eis/app``) and handles
+       special-character passwords (``:``, ``#``, quotes) safely in both Playwright and YAML templates.
+    3) Fails closed on wrong password and never leaks the password in error messages.
+    """
+    pytest.importorskip("playwright.sync_api")
+    import threading
+    import urllib.parse
+    import yaml
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from helpers.agent.session_auth import discover_authenticated_urls, establish_session
+    from helpers.checks.nuclei.construct_temp import construct_login_template
+
+    special_pw = 'R@nd0m:Pass#1"\' '
+
+    class _PortalHandler(BaseHTTPRequestHandler):
+        def _has_cookie(self, name: str, val: str) -> bool:
+            return f"{name}={val}" in (self.headers.get("Cookie") or "")
+
+        def do_GET(self) -> None:
+            if self.path.startswith("/csr/mpts/auth/tokenlogin"):
+                html = """<!doctype html><html><body>
+                <h2>CSR Token Login</h2>
+                <form method="POST" action="/csr/mpts/auth/tokenlogin?0-1.IFormSubmitListener-loginForm">
+                  <input type="hidden" name="csrf_tok" value="wicket_csrf_99"/>
+                  <input type="text" name="userId" placeholder="User ID"/>
+                  <input type="password" name="password" placeholder="Password"/>
+                  <button type="submit">Log In</button>
+                </form></body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html.encode())
+                return
+
+            if self.path.startswith("/csr/mpts/home"):
+                if not self._has_cookie("JSESSIONID", "csr_sess_ok"):
+                    self.send_response(302)
+                    self.send_header("Location", "/csr/mpts/auth/tokenlogin?1")
+                    self.end_headers()
+                    return
+                html = """<!doctype html><html><body>
+                <h1>CSR Dashboard</h1>
+                <a href="/csr/mpts/customers?2">Customers</a>
+                <a href="/csr/mpts/cards?2">Cards</a>
+                </body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html.encode())
+                return
+
+            if self.path == "/integratedIssuing-agentPortal//mpts/eis/app":
+                if self._has_cookie("AGT_SID", "agt_sess_ok"):
+                    html = """<!doctype html><html><body>
+                    <h1>Agent Portal Home</h1>
+                    <a href="/integratedIssuing-agentPortal//mpts/eis/issuance">Issuance</a>
+                    </body></html>"""
+                else:
+                    html = """<!doctype html><html><body>
+                    <h2>Agent Login</h2>
+                    <form method="POST" action="/integratedIssuing-agentPortal//mpts/eis/login">
+                      <input type="text" id="agt_user" name="uid"/>
+                      <input type="password" id="agt_pass" name="pwd"/>
+                      <button type="submit" id="agt_btn">Sign In</button>
+                    </form></body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html.encode())
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            n = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(n).decode("utf-8", errors="replace")
+            form = urllib.parse.parse_qs(body, keep_blank_values=True)
+            if self.path.startswith("/csr/mpts/auth/tokenlogin"):
+                uid = (form.get("userId") or [""])[0]
+                pw = (form.get("password") or [""])[0]
+                csrf = (form.get("csrf_tok") or [""])[0]
+                if uid == "Infosec" and pw == special_pw and csrf == "wicket_csrf_99":
+                    self.send_response(302)
+                    self.send_header("Set-Cookie", "JSESSIONID=csr_sess_ok; Path=/; HttpOnly")
+                    self.send_header("Location", "/csr/mpts/home?1")
+                    self.end_headers()
+                    return
+                self.send_response(302)
+                self.send_header("Location", "/csr/mpts/auth/tokenlogin?1")
+                self.end_headers()
+                return
+
+            if self.path == "/integratedIssuing-agentPortal//mpts/eis/login":
+                uid = (form.get("uid") or [""])[0]
+                pw = (form.get("pwd") or [""])[0]
+                if uid == "Viman" and pw == special_pw:
+                    self.send_response(302)
+                    self.send_header("Set-Cookie", "AGT_SID=agt_sess_ok; Path=/")
+                    self.send_header("Location", "/integratedIssuing-agentPortal//mpts/eis/app")
+                    self.end_headers()
+                    return
+                self.send_response(302)
+                self.send_header("Location", "/integratedIssuing-agentPortal//mpts/eis/app")
+                self.end_headers()
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _PortalHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    base = f"http://127.0.0.1:{port}"
+    egress = ScanEgress([f"{base}/"])
+    proxy = EgressProxy(egress)
+    try:
+        # 1) Stateful ?0 tokenlogin with BLANK XPaths (auto-detect) and optional indicator omitted
+        csr_auth = AuthRequirements(
+            auth_type="password",
+            login_url=f"{base}/csr/mpts/auth/tokenlogin?0",
+            username="Infosec",
+            password=special_pw,
+        )
+        csr_sess = establish_session(
+            f"{base}/csr/mpts/auth/tokenlogin?0",
+            csr_auth,
+            egress=egress,
+            egress_proxy=proxy.url,
+            timeout_seconds=20,
+        )
+        assert csr_sess is not None and csr_sess.verified
+        assert "JSESSIONID=csr_sess_ok" in csr_sess.cookie_header
+        assert (csr_sess.post_login_url or "").startswith(f"{base}/csr/mpts/home")
+        csr_urls = discover_authenticated_urls(f"{base}/csr/mpts/home?1", csr_sess, egress_proxy=proxy.url, timeout_seconds=15)
+        assert any("/csr/mpts/customers" in u for u in csr_urls)
+
+        # 2) Double-slash portal path with explicit XPaths + optional logged_in_indicator
+        agt_auth = AuthRequirements(
+            auth_type="password",
+            login_url=f"{base}/integratedIssuing-agentPortal//mpts/eis/app",
+            username="Viman",
+            password=special_pw,
+            xpath_of_username_field="//*[@id='agt_user']",
+            xpath_of_password_field="//*[@id='agt_pass']",
+            xpath_of_submit_button="//*[@id='agt_btn']",
+            logged_in_indicator="Agent Portal Home",
+        )
+        agt_sess = establish_session(
+            f"{base}/integratedIssuing-agentPortal//mpts/eis/app",
+            agt_auth,
+            egress=egress,
+            egress_proxy=proxy.url,
+            timeout_seconds=20,
+        )
+        assert agt_sess is not None and agt_sess.verified
+        assert "AGT_SID=agt_sess_ok" in agt_sess.cookie_header
+
+        # 3) Wrong password fails closed and never leaks password
+        bad_pw = "WrongSecretPass:999#!"
+        bad_auth = AuthRequirements(
+            auth_type="password",
+            login_url=f"{base}/csr/mpts/auth/tokenlogin?0",
+            username="Infosec",
+            password=bad_pw,
+        )
+        with pytest.raises(DastAuthError) as exc_info:
+            establish_session(
+                f"{base}/csr/mpts/auth/tokenlogin?0",
+                bad_auth,
+                egress=egress,
+                egress_proxy=proxy.url,
+                timeout_seconds=15,
+            )
+        assert bad_pw not in str(exc_info.value)
+
+        # 4) Legacy YAML builder stays valid YAML even with special characters
+        rendered = construct_login_template(agt_auth)
+        parsed_yaml = yaml.safe_load(rendered)
+        assert isinstance(parsed_yaml, dict)
+        assert parsed_yaml["headless"][0]["steps"][0]["args"]["url"] == agt_auth.login_url
     finally:
         proxy.close()
         srv.shutdown()

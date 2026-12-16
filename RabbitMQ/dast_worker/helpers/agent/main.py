@@ -484,9 +484,9 @@ class DASTAgent():
         return merged
 
     def _run(self):
-        # STEP [ 0.5 ] : ----------------------- Establish & Verify Session (OTP / Session Import) --
+        # STEP [ 0.5 ] : ----------------------- Establish & Verify Session (Password / OTP / Session Import) --
         auth_type = getattr(self.auth_requirements, "auth_type", None) or "password"
-        if auth_type in ("session", "otp_form"):
+        if auth_type in ("password", "session", "otp_form"):
             if self.state_update_writer:
                 self.state_update_writer.write_progress_percentage(5)
             if self.egress:
@@ -648,7 +648,7 @@ class DASTAgent():
 
                 extra_headers = None
                 seed_urls: list[str] = []
-                if auth_type == "session":
+                if auth_type in ("session", "password"):
                     self.egress.set_phase("estimate_auth")
                     self.captured_session = establish_session(
                         self.url,
@@ -657,15 +657,16 @@ class DASTAgent():
                         egress_proxy=self.egress_proxy,
                         timeout_seconds=min(int(self.runtime.nuclei_timeout_seconds), 60),
                     )
-                    extra_headers = self.captured_session.http_headers()
-                    if self.egress_proxy:
-                        seed_urls = discover_authenticated_urls(
-                            self.url,
-                            self.captured_session,
-                            egress_proxy=self.egress_proxy,
-                            max_urls=min(self.max_urls, 50),
-                            timeout_seconds=min(int(self.runtime.nuclei_timeout_seconds), 30),
-                        )
+                    if self.captured_session is not None:
+                        extra_headers = self.captured_session.http_headers()
+                        if self.egress_proxy:
+                            seed_urls = discover_authenticated_urls(
+                                self.url,
+                                self.captured_session,
+                                egress_proxy=self.egress_proxy,
+                                max_urls=min(self.max_urls, 50),
+                                timeout_seconds=min(int(self.runtime.nuclei_timeout_seconds), 30),
+                            )
                 priority_auth_urls = self._collect_priority_auth_urls(seed_urls)
                 crawler = Crawler(
                         url=self.url,

@@ -94,30 +94,6 @@ export function DastAuthFields({
             />
           </div>
           <div className="space-y-1.5">
-            <FieldLabel htmlFor={`${idPrefix}-xpath-user`} infoId="dast.cfg.xpath_user" labelClassName={labelClass} required>
-              XPath of username field
-            </FieldLabel>
-            <Input
-              id={`${idPrefix}-xpath-user`}
-              placeholder="//input[@name='username']"
-              className={inputClass}
-              value={value.xpathUsername}
-              onChange={(e) => set("xpathUsername", e.target.value)}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <FieldLabel htmlFor={`${idPrefix}-xpath-pass`} infoId="dast.cfg.xpath_pass" labelClassName={labelClass} required>
-              XPath of password field
-            </FieldLabel>
-            <Input
-              id={`${idPrefix}-xpath-pass`}
-              placeholder="//input[@name='password']"
-              className={inputClass}
-              value={value.xpathPassword}
-              onChange={(e) => set("xpathPassword", e.target.value)}
-            />
-          </div>
-          <div className="space-y-1.5">
             <FieldLabel htmlFor={`${idPrefix}-username`} infoId="dast.cfg.username" labelClassName={labelClass} required>
               Username
             </FieldLabel>
@@ -145,15 +121,64 @@ export function DastAuthFields({
             />
           </div>
           <div className="space-y-1.5">
-            <FieldLabel htmlFor={`${idPrefix}-xpath-submit`} infoId="dast.cfg.xpath_submit" labelClassName={labelClass} required>
-              XPath of submit button
+            <FieldLabel htmlFor={`${idPrefix}-xpath-user`} infoId="dast.cfg.xpath_user" labelClassName={labelClass}>
+              XPath of username field (optional)
+            </FieldLabel>
+            <Input
+              id={`${idPrefix}-xpath-user`}
+              placeholder="Auto-detected if blank, or e.g. //input[@name='username']"
+              className={inputClass}
+              value={value.xpathUsername}
+              onChange={(e) => set("xpathUsername", e.target.value)}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <FieldLabel htmlFor={`${idPrefix}-xpath-pass`} infoId="dast.cfg.xpath_pass" labelClassName={labelClass}>
+              XPath of password field (optional)
+            </FieldLabel>
+            <Input
+              id={`${idPrefix}-xpath-pass`}
+              placeholder="Auto-detected if blank, or e.g. //input[@type='password']"
+              className={inputClass}
+              value={value.xpathPassword}
+              onChange={(e) => set("xpathPassword", e.target.value)}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <FieldLabel htmlFor={`${idPrefix}-xpath-submit`} infoId="dast.cfg.xpath_submit" labelClassName={labelClass}>
+              XPath of submit button (optional)
             </FieldLabel>
             <Input
               id={`${idPrefix}-xpath-submit`}
-              placeholder="//button[@type='submit']"
+              placeholder="Auto-detected if blank, or e.g. //button[@type='submit']"
               className={inputClass}
               value={value.xpathSubmit}
               onChange={(e) => set("xpathSubmit", e.target.value)}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <FieldLabel htmlFor={`${idPrefix}-pw-check-url`} infoId="dast.cfg.session_check_url" labelClassName={labelClass}>
+              Session check URL (optional)
+            </FieldLabel>
+            <Input
+              id={`${idPrefix}-pw-check-url`}
+              type="url"
+              placeholder="https://example.com/dashboard (defaults to post-login URL)"
+              className={inputClass}
+              value={value.sessionCheckUrl}
+              onChange={(e) => set("sessionCheckUrl", e.target.value)}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <FieldLabel htmlFor={`${idPrefix}-pw-indicator`} infoId="dast.cfg.logged_in_indicator" labelClassName={labelClass}>
+              Logged-in text (optional)
+            </FieldLabel>
+            <Input
+              id={`${idPrefix}-pw-indicator`}
+              placeholder="Optional text that only appears when signed in (e.g. Logout)"
+              className={inputClass}
+              value={value.loggedInIndicator}
+              onChange={(e) => set("loggedInIndicator", e.target.value)}
             />
           </div>
         </div>
