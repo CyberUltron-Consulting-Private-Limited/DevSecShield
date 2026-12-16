@@ -50,6 +50,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(auth_router, "send_verification_email",
                         lambda email, code: sent.setdefault(email, []).append(code))
     monkeypatch.delenv("DSS_DEV_MODE", raising=False)
+    monkeypatch.delenv("DSS_PERMANENT_OTP_EMAIL", raising=False)
+    monkeypatch.delenv("DSS_PERMANENT_OTP_CODE", raising=False)
     monkeypatch.setenv("LOCAL_DEV_VERIFICATION_EMAIL", DEV_EMAIL)
     monkeypatch.setenv("LOCAL_DEV_VERIFICATION_CODE", DEV_CODE)
     return engine, sent
@@ -598,6 +600,33 @@ def test_start_up_purge_removes_retired_fixed_and_expired_codes(world, monkeypat
     assert auth_utils.purge_unusable_verification_codes(engine) == 1
     with Session(engine) as s:
         assert [r.email for r in s.exec(select(VerificationCode)).all()] == ["c@example.test"]
+
+
+def test_permanent_otp_is_restored_at_start_and_keeps_signing_in(client, world, monkeypatch):
+    """DSS_PERMANENT_OTP_* (production and staging env): startup puts the code back after the retired-code purge,
+    sign-in can use it more than once, and password reset still rejects it."""
+    engine, sent = world
+    email = "ansh@zeroshield.ai"
+    user_id = add_user(engine, email, auth_utils.get_hashed_password(PASSWORD))
+    monkeypatch.setenv("DSS_PERMANENT_OTP_EMAIL", email)
+    monkeypatch.setenv("DSS_PERMANENT_OTP_CODE", "123456")
+    now = dt.datetime.now(dt.timezone.utc)
+    with Session(engine) as s:
+        s.add(VerificationCode(email="other@example.test", code="123456", expires_at=now + dt.timedelta(minutes=5)))
+        s.commit()
+    assert auth_utils.purge_unusable_verification_codes(engine) == 1
+    from backend.utilities.auth.permanent_otp import seed_permanent_otp
+    assert seed_permanent_otp(engine)
+    assert auth_utils.purge_unusable_verification_codes(engine) == 0
+    assert send_code(client, sent, email) == "123456"
+    assert login(client, email, PASSWORD, "123456").status_code == 200
+    assert login(client, email, PASSWORD, "123 456").status_code == 200
+    reset = client.post("/reset_password", json={"email": email, "password": "Taken-Over-123", "verification_code": "123456"})
+    assert reset.status_code == 400
+    assert auth_utils.verify_password(PASSWORD, stored(engine, user_id).password)
+    with Session(engine) as s:
+        row = s.exec(select(VerificationCode).where(VerificationCode.email == email)).one()
+        assert row.code == "123456" and row.attempts == 0
 
 
 # ----------------------------------------------------------------------------------------------- tokens
