@@ -404,16 +404,18 @@ def build_discovered_inventory(session: Session, team_id: int) -> dict[str, Any]
 
     latest_disc = session.exec(
         select(CbomCollectionJob)
-        .where(CbomCollectionJob.team_id == team_id, CbomCollectionJob.kind == "discovery")
+        .where(
+            CbomCollectionJob.team_id == team_id,
+            CbomCollectionJob.kind == "discovery",
+            CbomCollectionJob.status.in_(("claimed", "pending", "success")),  # type: ignore[attr-defined]
+        )
         .order_by(CbomCollectionJob.id.desc())  # type: ignore[union-attr]
-        .limit(5)
+        .limit(1)
     ).all()
     discovery_status: dict[str, Any] | None = None
     for dj in latest_disc:
-        # Newest job wins. A finished sweep stores counts and drops the progress
-        # counter; an older expired job that still has a counter must not replace it.
-        if dj.status not in ("claimed", "pending", "success"):
-            continue
+        # The newest live or finished sweep wins. Expired and cancelled jobs are not
+        # in this query, so a leftover progress counter cannot become the banner.
         result = dj.result if isinstance(dj.result, dict) else {}
         prog = result.get("progress") if isinstance(result.get("progress"), dict) else None
         counts = result.get("counts") if isinstance(result.get("counts"), dict) else None

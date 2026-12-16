@@ -380,7 +380,7 @@ export default function DiscoveredInventoryTab({
       )}
 
       {/* Live Scan Node & Sweep Status Banner */}
-      {(offlineNodes.length > 0 || activeJobs.length > 0 || Object.keys(pendingJobs).length > 0 || (disc && disc.total > 0 && disc.remaining > 0)) && (
+      {(offlineNodes.length > 0 || activeJobs.length > 0 || Object.keys(pendingJobs).length > 0 || (disc && disc.total > 0)) && (
         <div
           className={`rounded-lg border px-4 py-3 text-sm flex flex-wrap items-center justify-between gap-3 ${
             offlineNodes.length > 0
@@ -392,7 +392,7 @@ export default function DiscoveredInventoryTab({
           <div className="flex items-start gap-2.5 min-w-0">
             {offlineNodes.length > 0 ? (
               <WifiOff className="h-4 w-4 mt-0.5 shrink-0 text-amber-500" />
-            ) : (
+            ) : disc && disc.status === "success" && disc.remaining === 0 && activeJobs.length === 0 ? null : (
               <Loader2 className="h-4 w-4 mt-0.5 shrink-0 animate-spin text-blue-500" />
             )}
             <div className="space-y-1">
@@ -404,6 +404,17 @@ export default function DiscoveredInventoryTab({
                   </span>{" "}
                   is currently offline
                   {offlineNodes[0]?.last_heartbeat_at ? ` (last heartbeat: ${offlineNodes[0].last_heartbeat_at})` : ""}.
+                </p>
+              ) : disc && disc.status === "success" && disc.remaining === 0 && activeJobs.length === 0 ? (
+                <p className="font-medium">
+                  Latest sweep is finished
+                  {nodes[0]?.name ? (
+                    <>
+                      {" "}
+                      on <span className="font-mono">{nodes.map((n) => n.name).join(", ")}</span>
+                    </>
+                  ) : null}
+                  . Expired sweeps are not shown.
                 </p>
               ) : (
                 <p className="font-medium">
@@ -426,11 +437,23 @@ export default function DiscoveredInventoryTab({
                 disc &&
                 disc.total > 0 && (
                   <p className="text-xs opacity-90">
-                    Sweep job #{disc.job_id} ({disc.status}):{" "}
-                    <strong>
-                      {disc.done.toLocaleString()} / {disc.total.toLocaleString()}
-                    </strong>{" "}
-                    addresses checked ({disc.pct}%) — <strong>{disc.remaining.toLocaleString()}</strong> remaining.
+                    {disc.status === "success" && disc.remaining === 0 ? (
+                      <>
+                        Latest sweep job #{disc.job_id} finished:{" "}
+                        <strong>
+                          {disc.done.toLocaleString()} / {disc.total.toLocaleString()}
+                        </strong>{" "}
+                        addresses checked (100%).
+                      </>
+                    ) : (
+                      <>
+                        Sweep job #{disc.job_id} ({disc.status}):{" "}
+                        <strong>
+                          {disc.done.toLocaleString()} / {disc.total.toLocaleString()}
+                        </strong>{" "}
+                        addresses checked ({disc.pct}%) — <strong>{disc.remaining.toLocaleString()}</strong> remaining.
+                      </>
+                    )}
                   </p>
                 )
               )}

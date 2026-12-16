@@ -384,6 +384,41 @@ def test_discovered_inventory_tracks_unreachable_hosts_and_validated_source(api,
     assert d["discovery_status"]["remaining"] == 45534
 
 
+def test_finished_sweep_hides_older_expired_progress(api, world):
+    """Production shape: job 96 expired at 7060/65535, job 99 success with counts and no progress."""
+    from sqlmodel import Session
+    from backend.new_models import CbomCollectionJob
+
+    nid = _make_node(api, world)
+    now = dt.datetime.utcnow()
+    with Session(world[0]) as s:
+        s.add(CbomCollectionJob(
+            team_id=1, node_id=nid, kind="discovery", status="expired",
+            created_at=now, finished_at=now,
+            result={"progress": {"done": 7060, "total": 65535, "attempt": 1, "at": "2026-12-14T13:27:20Z"}},
+        ))
+        s.add(CbomCollectionJob(
+            team_id=1, node_id=nid, kind="discovery", status="success",
+            created_at=now, finished_at=now,
+            result={"summary": "0 open endpoints", "counts": {"total": 65535, "ok": 65535, "failed": 0, "skipped": 0}},
+        ))
+        s.commit()
+        finished_id = s.exec(
+            select(CbomCollectionJob.id).where(CbomCollectionJob.status == "success")
+        ).one()
+
+    r = api("GET", "/1/cbom/sources/inventory/discovered")
+    assert r.status_code == 200, r.text
+    disc = r.json()["discovery_status"]
+    assert disc["job_id"] == finished_id
+    assert disc["status"] == "success"
+    assert disc["done"] == 65535
+    assert disc["total"] == 65535
+    assert disc["remaining"] == 0
+    assert disc["pct"] == 100.0
+    assert "7060" not in r.text
+
+
 def test_inventory_test_all_creates_drafts_for_all_asset_types_and_queues_probes(api, world):
     from sqlmodel import Session, select
     from backend.new_models import CbomCollectionJob, CbomCollectionSource
