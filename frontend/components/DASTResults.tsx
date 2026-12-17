@@ -107,6 +107,11 @@ export interface DASTFinding {
   suggested_fix?: string | null;
   category?: string | null;
   confidence?: string | null;
+  cwe?: string[] | null;
+  finding_codes?: string[] | null;
+  verification_status?: string | null;
+  affected_urls?: string[] | null;
+  affected_url_count?: number | null;
   remediation?: import('@/utils/backend_api').RemediationData | null;
 }
 
@@ -1489,8 +1494,15 @@ function FindingsTable({
                       {(f.title ?? "").trim() || "Untitled"}
                     </button>
                   </TableCell>
-                  <TableCell className="text-sm text-zinc-600 dark:text-zinc-400 max-w-[200px] truncate" title={f.url ?? undefined}>
-                    {f.url ?? "—"}
+                  <TableCell className="text-sm text-zinc-600 dark:text-zinc-400 max-w-[240px]" title={(f.affected_urls && f.affected_urls.length > 1 ? f.affected_urls.join("\n") : f.url) ?? undefined}>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="truncate">{f.url ?? "—"}</span>
+                      {(f.affected_urls?.length ?? f.affected_url_count ?? 1) > 1 && (
+                        <Badge variant="secondary" className="shrink-0 text-[10px] px-1.5 py-0">
+                          +{(f.affected_urls?.length ?? f.affected_url_count ?? 1) - 1} more
+                        </Badge>
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell className="text-sm text-zinc-600 dark:text-zinc-400 max-w-[200px]" title={desc || undefined}>
                     {descTrunc}
@@ -1597,10 +1609,45 @@ function FindingDetailDialog({
         </DialogHeader>
         <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-6 pb-6">
           <div className="min-w-0 space-y-4 pt-4 pb-4">
-            {(finding.url ?? "").trim() && (
+            {((finding.affected_urls && finding.affected_urls.length > 1) || (finding.url ?? "").trim()) && (
               <div>
-                <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">URL</div>
-                <p className="text-sm font-mono text-zinc-800 dark:text-zinc-200 break-all">{finding.url!.trim()}</p>
+                <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">
+                  {finding.affected_urls && finding.affected_urls.length > 1
+                    ? `Affected URLs (${finding.affected_urls.length})`
+                    : "URL"}
+                </div>
+                {finding.affected_urls && finding.affected_urls.length > 1 ? (
+                  <ul className="space-y-1 text-xs font-mono text-zinc-800 dark:text-zinc-200 max-h-40 overflow-y-auto rounded-md border border-zinc-800 bg-zinc-950/60 p-2.5">
+                    {finding.affected_urls.map((u, idx) => (
+                      <li key={`${u}-${idx}`} className="break-all">
+                        {u}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-sm font-mono text-zinc-800 dark:text-zinc-200 break-all">{finding.url!.trim()}</p>
+                )}
+              </div>
+            )}
+            {((finding.cwe && finding.cwe.length > 0) || finding.verification_status) && (
+              <div className="flex flex-wrap items-center gap-2">
+                {(finding.cwe ?? []).map((code) => (
+                  <Badge key={code} variant="outline" className="font-mono text-xs">
+                    {code}
+                  </Badge>
+                ))}
+                {finding.verification_status && (
+                  <Badge
+                    variant="secondary"
+                    className={`text-xs capitalize ${
+                      finding.verification_status === "confirmed"
+                        ? "bg-emerald-900/40 text-emerald-300 border border-emerald-700/50"
+                        : "bg-zinc-800 text-zinc-300"
+                    }`}
+                  >
+                    {finding.verification_status}
+                  </Badge>
+                )}
               </div>
             )}
             {(finding.description ?? "").trim() && (

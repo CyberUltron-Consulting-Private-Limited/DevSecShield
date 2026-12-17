@@ -1,8 +1,13 @@
+from __future__ import annotations
+
 import re
+import urllib.parse
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
+from pydantic import BaseModel
 from rich.console import Console
+
 from helpers.agent.BaseTest import BaseTest
 from helpers.agent.BaseUtilities import BaseUtilities
 from helpers.enums import (
@@ -12,9 +17,8 @@ from helpers.enums import (
     Impact,
     OWASPTop10,
 )
-from helpers.schema import DASTVulnerability, FinalVulnResponse
-from pydantic import BaseModel
 from helpers.net.egress import EgressRefused, ScanEgress
+from helpers.schema import DASTVulnerability, FinalVulnResponse
 
 console = Console(markup=False)
 
@@ -59,6 +63,10 @@ _NONPROD_HOST = re.compile(
     r"(?:^|[.\-])(?:stg|uat|sandbox|payments-test)[a-z0-9\-]*",
     re.IGNORECASE,
 )
+_NONPROD_TARGET_HOST = re.compile(
+    r"(?:^|[.\-])(?:qar|qa|uat|stg|staging|dev|sandbox|test|preprod|nonprod|payments-test)[a-z0-9\-]*(?:$|[.\-])",
+    re.IGNORECASE,
+)
 _CSP_SOURCE_DIRECTIVES = (
     "script-src",
     "script-src-elem",
@@ -68,6 +76,7 @@ _CSP_SOURCE_DIRECTIVES = (
     "frame-ancestors",
 )
 _UNSAFE_SCRIPT = ("'unsafe-inline'", "'unsafe-eval'", "'wasm-unsafe-eval'")
+_HSTS_MAX_AGE_RE = re.compile(r"max-age\s*=\s*(\d+)", re.IGNORECASE)
 
 
 def _normalized_headers(headers: dict) -> dict[str, str]:
@@ -104,6 +113,33 @@ def _nonprod_hosts(policy: str) -> list[str]:
     return hosts
 
 
+def is_non_production_target(url: str | None, target_environment: str = "auto") -> bool:
+    """Return True when the scanned target is a non-production environment.
+
+    Respects explicit operator selection (``production`` / ``non_production``);
+    in ``auto`` mode inspects the target hostname for QA/UAT/staging/dev tokens.
+    """
+    env = (target_environment or "auto").strip().lower()
+    if env == "production":
+        return False
+    if env == "non_production":
+        return True
+    if not url:
+        return False
+    host = (urllib.parse.urlparse(url).hostname or "").strip().lower()
+    if not host:
+        return False
+    if host in ("localhost", "127.0.0.1") or host.endswith((".local", ".internal", ".test")):
+        return True
+    return bool(_NONPROD_TARGET_HOST.search(host))
+
+
+def _is_https_url(url: str | None) -> bool:
+    if not url:
+        return False
+    return (urllib.parse.urlparse(url).scheme or "").lower() == "https"
+
+
 def _cookie_gaps(set_cookie: str) -> list[str]:
     parts = [part.strip() for part in (set_cookie or "").split(";") if part.strip()]
     if not parts or "=" not in parts[0]:
@@ -126,6 +162,9 @@ def _posture(
     category: DASTVulnerabilityGroup,
     owasp: list[OWASPTop10],
     suggested_fix: str,
+    *,
+    cwe: list[str],
+    finding_code: str,
 ) -> DASTVulnerability:
     return DASTVulnerability(
         title=title,
@@ -136,31 +175,161 @@ def _posture(
         suggested_fix=suggested_fix,
         category=category,
         confidence=DASTConfidence.HIGH,
+        cwe=cwe,
+        finding_codes=[finding_code],
+        verification_status="observed",
     )
 
 
-def deterministic_header_findings(headers: dict) -> list[DASTVulnerability]:
-    """Header issues a scan can prove without an LLM.
+def deterministic_header_findings(
+    headers: dict,
+    *,
+    url: str | None = None,
+    target_environment: str = "auto",
+) -> list[DASTVulnerability]:
+    """100% deterministic HTTP security header evaluation (no LLM pass).
 
-    The model pass still runs. These findings are the ones that pass was missing on
-    https://www.cholaone.com/: no Referrer-Policy, no COOP, CSP script sources that
-    allow inline and eval, and a production policy that trusts staging or sandbox hosts.
+    Follows OWASP ZAP / Burp Suite / Invicti / Palo Alto Cortex DAST rules:
+    - Evaluates exact observed response headers only.
+    - Suppresses X-Frame-Options missing when CSP frame-ancestors is present.
+    - Suppresses "Production CSP trusts non-production hosts" on non-production targets.
+    - Checks HSTS only on HTTPS targets (or when HSTS max-age=0 explicitly disables it).
+    - Attaches CWEs and stable finding codes so CVSS v3.1 scoring is deterministic.
     """
     normalized = _normalized_headers(headers)
     found: list[DASTVulnerability] = []
+
+    policy = normalized.get("content-security-policy") or ""
+    directives = _csp_directives(policy)
+
+    if not policy.strip():
+        found.append(
+            _posture(
+                "Content-Security-Policy header is missing",
+                "The HTTP response does not include a Content-Security-Policy (CSP) header to restrict script and resource origins.",
+                Impact.MEDIUM,
+                DASTVulnerabilityGroup.SECURITY_HEADERS_AND_HARDENING,
+                [OWASPTop10.SECURITY_MISCONFIGURATION],
+                "Add a Content-Security-Policy header restricting default-src and script-src to trusted origins using nonces or hashes instead of 'unsafe-inline' or 'unsafe-eval'.",
+                cwe=["CWE-693"],
+                finding_code="DAST_MISSING_CSP",
+            )
+        )
+    else:
+        script_sources = " ".join(
+            directives.get(name, "") for name in ("script-src", "script-src-elem", "default-src")
+        ).lower()
+        unsafe = [token for token in _UNSAFE_SCRIPT if token in script_sources]
+        if unsafe:
+            found.append(
+                _posture(
+                    "Content-Security-Policy allows unsafe script execution",
+                    "script-src, script-src-elem, or default-src contains " + ", ".join(unsafe) + ".",
+                    Impact.MEDIUM,
+                    DASTVulnerabilityGroup.XSS_AND_CLIENT_SIDE,
+                    [OWASPTop10.INJECTION, OWASPTop10.SECURITY_MISCONFIGURATION],
+                    "Remove 'unsafe-inline', 'unsafe-eval', and 'wasm-unsafe-eval' from script-src, script-src-elem, and default-src. "
+                    "Serve scripts from files and allow each one with a nonce or a hash. "
+                    "Replace eval and new Function with ordinary calls, and apply the same policy on every page.",
+                    cwe=["CWE-693"],
+                    finding_code="DAST_WEAK_CSP",
+                )
+            )
+        nonprod = _nonprod_hosts(policy)
+        if nonprod and not is_non_production_target(url, target_environment):
+            shown = ", ".join(nonprod[:8])
+            found.append(
+                _posture(
+                    "Production Content-Security-Policy trusts non-production hosts",
+                    "connect-src, frame-src, frame-ancestors, or script-src names staging, UAT, or sandbox hosts: " + shown + ".",
+                    Impact.MEDIUM,
+                    DASTVulnerabilityGroup.SECURITY_HEADERS_AND_HARDENING,
+                    [OWASPTop10.SECURITY_MISCONFIGURATION],
+                    "Remove staging, UAT, and sandbox hosts from connect-src, frame-src, frame-ancestors, and script-src. "
+                    "A production response must name only production origins. "
+                    "Keep the non-production hosts in the CSP used by those environments.",
+                    cwe=["CWE-693"],
+                    finding_code="DAST_CSP_NONPROD_HOSTS",
+                )
+            )
+
+    hsts = normalized.get("strict-transport-security")
+    if hsts is not None:
+        m = _HSTS_MAX_AGE_RE.search(hsts)
+        if m is None or int(m.group(1)) <= 0:
+            found.append(
+                _posture(
+                    "Strict-Transport-Security header is weak or disabled",
+                    f"The Strict-Transport-Security header has an invalid or zero max-age ({hsts[:120]}).",
+                    Impact.MEDIUM,
+                    DASTVulnerabilityGroup.SECURITY_HEADERS_AND_HARDENING,
+                    [OWASPTop10.SECURITY_MISCONFIGURATION, OWASPTop10.CRYPTOGRAPHIC_FAILURES],
+                    "Set Strict-Transport-Security: max-age=31536000; includeSubDomains on all HTTPS responses.",
+                    cwe=["CWE-319"],
+                    finding_code="DAST_MISSING_HSTS",
+                )
+            )
+    elif _is_https_url(url):
+        found.append(
+            _posture(
+                "Strict-Transport-Security header is missing",
+                "The HTTPS response does not send a Strict-Transport-Security header to enforce HTTPS connections.",
+                Impact.MEDIUM,
+                DASTVulnerabilityGroup.SECURITY_HEADERS_AND_HARDENING,
+                [OWASPTop10.SECURITY_MISCONFIGURATION, OWASPTop10.CRYPTOGRAPHIC_FAILURES],
+                "Set Strict-Transport-Security: max-age=31536000; includeSubDomains on all HTTPS responses.",
+                cwe=["CWE-319"],
+                finding_code="DAST_MISSING_HSTS",
+            )
+        )
+
+    xfo = (normalized.get("x-frame-options") or "").strip().upper()
+    has_frame_ancestors = "frame-ancestors" in directives and bool(directives["frame-ancestors"].strip())
+    if not has_frame_ancestors and xfo not in ("DENY", "SAMEORIGIN"):
+        found.append(
+            _posture(
+                "Anti-clickjacking header is missing",
+                "The response sets neither X-Frame-Options (DENY/SAMEORIGIN) nor CSP frame-ancestors, leaving the page open to clickjacking.",
+                Impact.LOW,
+                DASTVulnerabilityGroup.SECURITY_HEADERS_AND_HARDENING,
+                [OWASPTop10.SECURITY_MISCONFIGURATION],
+                "Set Content-Security-Policy: frame-ancestors 'none' (or 'self') and X-Frame-Options: DENY (or SAMEORIGIN) on every HTML response.",
+                cwe=["CWE-1021"],
+                finding_code="DAST_MISSING_XFO",
+            )
+        )
+
+    xcto = (normalized.get("x-content-type-options") or "").strip().lower()
+    if xcto != "nosniff":
+        found.append(
+            _posture(
+                "X-Content-Type-Options header is missing",
+                "The response does not set X-Content-Type-Options: nosniff, allowing MIME-type sniffing by browsers.",
+                Impact.LOW,
+                DASTVulnerabilityGroup.SECURITY_HEADERS_AND_HARDENING,
+                [OWASPTop10.SECURITY_MISCONFIGURATION],
+                "Send X-Content-Type-Options: nosniff on every response.",
+                cwe=["CWE-693"],
+                finding_code="DAST_MISSING_XCTO",
+            )
+        )
+
     if "referrer-policy" not in normalized:
         found.append(
             _posture(
                 "Referrer-Policy header is missing",
                 "The response does not set Referrer-Policy, so the browser may send the full URL to other sites.",
-                Impact.MEDIUM,
+                Impact.LOW,
                 DASTVulnerabilityGroup.SECURITY_HEADERS_AND_HARDENING,
                 [OWASPTop10.SECURITY_MISCONFIGURATION],
                 "Send Referrer-Policy: strict-origin-when-cross-origin on every response. "
                 "Set it on the reverse proxy or the application filter so a single action cannot omit it. "
                 "Use no-referrer where the full path must never leave the site.",
+                cwe=["CWE-200"],
+                finding_code="DAST_MISSING_REFERRER_POLICY",
             )
         )
+
     if "cross-origin-opener-policy" not in normalized:
         found.append(
             _posture(
@@ -172,53 +341,31 @@ def deterministic_header_findings(headers: dict) -> list[DASTVulnerability]:
                 "Send Cross-Origin-Opener-Policy: same-origin on every document response, including redirects and error pages. "
                 "That severs the opener relationship, so a popup cannot keep a reference to this window. "
                 "Use same-origin-allow-popups only on the pages that must talk to a trusted popup.",
+                cwe=["CWE-1021"],
+                finding_code="DAST_MISSING_COOP",
             )
         )
-    policy = normalized.get("content-security-policy") or ""
-    directives = _csp_directives(policy)
-    script_sources = " ".join(
-        directives.get(name, "") for name in ("script-src", "script-src-elem", "default-src")
-    ).lower()
-    unsafe = [token for token in _UNSAFE_SCRIPT if token in script_sources]
-    if unsafe:
-        found.append(
-            _posture(
-                "Content-Security-Policy allows unsafe script execution",
-                "script-src, script-src-elem, or default-src contains " + ", ".join(unsafe) + ".",
-                Impact.HIGH,
-                DASTVulnerabilityGroup.XSS_AND_CLIENT_SIDE,
-                [OWASPTop10.INJECTION, OWASPTop10.SECURITY_MISCONFIGURATION],
-                "Remove 'unsafe-inline', 'unsafe-eval', and 'wasm-unsafe-eval' from script-src, script-src-elem, and default-src. "
-                "Serve scripts from files and allow each one with a nonce or a hash. "
-                "Replace eval and new Function with ordinary calls, and apply the same policy on every page.",
-            )
-        )
-    nonprod = _nonprod_hosts(policy)
-    if nonprod:
-        shown = ", ".join(nonprod[:8])
-        found.append(
-            _posture(
-                "Production Content-Security-Policy trusts non-production hosts",
-                "connect-src, frame-src, frame-ancestors, or script-src names staging, UAT, or sandbox hosts: " + shown + ".",
-                Impact.HIGH,
-                DASTVulnerabilityGroup.SECURITY_HEADERS_AND_HARDENING,
-                [OWASPTop10.SECURITY_MISCONFIGURATION],
-                "Remove staging, UAT, and sandbox hosts from connect-src, frame-src, frame-ancestors, and script-src. "
-                "A production response must name only production origins. "
-                "Keep the non-production hosts in the CSP used by those environments.",
-            )
-        )
+
     gaps = _cookie_gaps(normalized.get("set-cookie", ""))
     if gaps:
+        cwe_list: list[str] = []
+        if "Secure" in gaps:
+            cwe_list.append("CWE-614")
+        if "HttpOnly" in gaps:
+            cwe_list.append("CWE-1004")
+        if "SameSite" in gaps:
+            cwe_list.append("CWE-1275")
         found.append(
             _posture(
                 "Session cookie is missing " + ", ".join(gaps),
                 "A Set-Cookie response is missing " + ", ".join(gaps) + ".",
-                Impact.HIGH if "Secure" in gaps or "HttpOnly" in gaps else Impact.MEDIUM,
+                Impact.MEDIUM if "Secure" in gaps or "HttpOnly" in gaps else Impact.LOW,
                 DASTVulnerabilityGroup.SESSION_AND_STATE,
                 [OWASPTop10.IDENTIFICATION_AND_AUTHENTICATION_FAILURES],
                 "Set the " + ", ".join(gaps) + " attribute on every session cookie. "
                 "Secure keeps the cookie off plaintext HTTP, HttpOnly keeps it out of script, and SameSite limits which sites can send it.",
+                cwe=cwe_list or ["CWE-614"],
+                finding_code="DAST_INSECURE_COOKIE",
             )
         )
     return found
@@ -266,10 +413,16 @@ def security_headers_check(
 
 
 class SecurityHeadersCheck(BaseTest, BaseUtilities):
-
-    def __init__(self, url: str, vulnerability_model: type[BaseModel], timeout: int = 15,
-                 egress: ScanEgress | None = None, extra_headers: dict[str, str] | None = None,
-                 known_headers: dict[str, str] | None = None):
+    def __init__(
+        self,
+        url: str,
+        vulnerability_model: type[BaseModel],
+        timeout: int = 15,
+        egress: ScanEgress | None = None,
+        extra_headers: dict[str, str] | None = None,
+        known_headers: dict[str, str] | None = None,
+        target_environment: str = "auto",
+    ):
         if not url:
             raise ValueError("URL is required")
         if not url.startswith("http"):
@@ -280,8 +433,9 @@ class SecurityHeadersCheck(BaseTest, BaseUtilities):
         self.egress = egress
         self.extra_headers = extra_headers
         self.known_headers = known_headers
+        self.target_environment = target_environment
 
-    def run(self) -> type[BaseModel]:
+    def run(self) -> FinalVulnResponse:
         headers = (
             self.known_headers
             if self.known_headers is not None
@@ -289,15 +443,9 @@ class SecurityHeadersCheck(BaseTest, BaseUtilities):
                 self.url, timeout=self.timeout, egress=self.egress, extra_headers=self.extra_headers
             )
         )
-        findings = findings_from_headers(headers)
-        try:
-            output = self.generate_structured_response(
-                prompt=f"Analyze the following findings and generate a vulnerability report: {findings}",
-                system_prompt="You are a security expert and you are tasked with analyzing the security headers of a target URL and generating a vulnerability report.",
-                output_model=self.vulnerability_model,
-            )
-        except Exception as exc:
-            console.print(f"Header model pass failed; keeping deterministic findings: {exc}", style="bold red")
-            output = FinalVulnResponse(vulnerabilities=[])
-        output.vulnerabilities.extend(deterministic_header_findings(headers))
-        return output
+        vulns = deterministic_header_findings(
+            headers,
+            url=self.url,
+            target_environment=self.target_environment,
+        )
+        return FinalVulnResponse(vulnerabilities=vulns)

@@ -76,6 +76,7 @@ def get_scan_metadata_for_type(scan_type: scan_types , start_scan_payload: Start
                 "auth": auth,
                 "scan_speed": start_scan_payload.dast.scan_speed,
                 "max_urls": start_scan_payload.dast.max_urls,
+                "target_environment": start_scan_payload.dast.target_environment,
                 "additional_urls_to_scan": start_scan_payload.dast.additional_urls_to_scan,
                 "exclude_url_patterns": start_scan_payload.dast.exclude_url_patterns,
                 "include_url_patterns": start_scan_payload.dast.include_url_patterns,

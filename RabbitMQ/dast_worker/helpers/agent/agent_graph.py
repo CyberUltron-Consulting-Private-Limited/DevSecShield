@@ -12,6 +12,7 @@ from helpers.agent.session_auth import CapturedSession, materialize_session_temp
 from helpers.checks.nuclei.run_nuclei import run_nuclei
 from helpers.checks.nuclei.yaml_validate import strip_markdown_fences, validate_nuclei_yaml
 from operator import add
+import re
 import tempfile
 from langchain_core.documents import Document
 from IPython.display import Image, display
@@ -19,6 +20,32 @@ from langsmith import traceable
 import os
 
 console = Console(markup=False)
+
+_LOGGED_OUT_PATTERNS = (
+    re.compile(r"<input\b[^>]*\btype\s*=\s*['\"]?password['\"]?", re.IGNORECASE),
+    re.compile(r"\b(?:session\s+(?:expired|timed\s*out|invalid)|please\s+log\s*in\s+again|logged\s+out)\b", re.IGNORECASE),
+)
+
+
+def _documents_look_logged_out(
+    documents: list[Document],
+    captured_session: CapturedSession | None = None,
+) -> bool:
+    """Return True when active-probe output only shows a login or session-expired page.
+
+    Follows Invicti / Burp / OWASP ZAP session-loss detection so active XSS/SQLi probes
+    never report findings against a logout redirect or login screen.
+    """
+    if not documents:
+        return False
+    combined = "\n".join(doc.page_content or "" for doc in documents)
+    if not combined.strip():
+        return False
+    # If the page shows a password input or explicit session-expired notice, the session dropped.
+    for pat in _LOGGED_OUT_PATTERNS:
+        if pat.search(combined):
+            return True
+    return False
 
 class StrategyGenerationOutput(BaseModel):
     strategy : str = Field(description="The strategy to generate a headless nuclei template to exploit the specified vulnerability")
@@ -52,6 +79,7 @@ class OverallState(TypedDict):
     template_validation_reason : str | None = None 
     nuclei_timeout_seconds : int 
     egress_proxy : str | None  # the scan's SOCKS5 egress guard (helpers/net/egress.py); nuclei never runs without it
+    session_lost : bool
 
     vulnerabilities : Annotated[list[DASTVulnerability],add] = []
 
@@ -202,6 +230,17 @@ def _execute_template_impl(state : OverallState, captured_session: CapturedSessi
 
         if captured_session is not None:
             result_documents = captured_session.scrub_documents(result_documents)
+
+        if _documents_look_logged_out(result_documents, captured_session):
+            console.print(
+                "Nuclei active probe returned a login/logout page (session lost); discarding output",
+                style="bold yellow",
+            )
+            return {
+                "vulnerabilities": [],
+                "exploit_retries_left": 0,
+                "session_lost": True,
+            }
 
         # assess document and see if there are any vulnerabilities found
         base_utilities = BaseUtilities(documents=result_documents)

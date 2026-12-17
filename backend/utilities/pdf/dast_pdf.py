@@ -154,6 +154,12 @@ def generate_pdf(scan_data: Any, output_path: Optional[str] = None, *, ctx: Opti
         if isinstance(urls_ex, list):
             overview.append(("URLs excluded", str(len(urls_ex))))
             url_rows.append(["URLs excluded", str(len(urls_ex))])
+        headers_na = metadata.get("headers_not_captured")
+        if isinstance(headers_na, list) and headers_na:
+            url_rows.append(["Headers not captured (NOT_AVAILABLE)", str(len(headers_na))])
+        probes_blocked = metadata.get("active_probes_session_blocked")
+        if isinstance(probes_blocked, list) and probes_blocked:
+            url_rows.append(["Active probes session-blocked", str(len(probes_blocked))])
     if url_rows:
         extra_tables.append(
             (
@@ -216,12 +222,14 @@ def generate_pdf(scan_data: Any, output_path: Optional[str] = None, *, ctx: Opti
         title = (r.get("title") or "Finding").strip() or "Finding"
         cvss = _cvss_label(r)
         url = (r.get("url") or "—").strip() or "—"
+        affected = [str(u).strip() for u in (r.get("affected_urls") or []) if str(u or "").strip()]
+        loc_text = f"{url} (+{len(affected) - 1} more)" if len(affected) > 1 else url
         catalog.append(
             [
                 str(idx),
                 cvss,
                 Paragraph(escape_html(title), styles["table_cell"]),
-                Paragraph(escape_html(url), styles["mono_cell"]),
+                Paragraph(escape_html(loc_text), styles["mono_cell"]),
             ]
         )
     if ctx.has("catalog"):
@@ -251,6 +259,26 @@ def generate_pdf(scan_data: Any, output_path: Optional[str] = None, *, ctx: Opti
             category = (r.get("category") or "—").strip().replace("_", " ") or "—"
             description = _markdown_plain(r.get("description") or "No description available")
             suggested_fix = _markdown_plain(remediation_text(title, r.get("description"), r.get("suggested_fix")))
+            affected = [str(u).strip() for u in (r.get("affected_urls") or []) if str(u or "").strip()]
+            cwes = [str(c).strip() for c in (r.get("cwe") or []) if str(c or "").strip()]
+            verification = (r.get("verification_status") or "").strip()
+
+            detail_rows: List[Tuple[str, str]] = [
+                ("CVSS", cvss),
+                ("Confidence", confidence),
+                ("Category", category),
+            ]
+            if cwes:
+                detail_rows.append(("CWE", ", ".join(cwes)))
+            if verification:
+                detail_rows.append(("Verification", verification.title()))
+            if len(affected) > 1:
+                shown_urls = "; ".join(affected[:10])
+                if len(affected) > 10:
+                    shown_urls += f" (+{len(affected) - 10} more)"
+                detail_rows.append((f"Affected URLs ({len(affected)})", shown_urls[:800]))
+            else:
+                detail_rows.append(("Affected URL", url[:300]))
 
             standards: List[List[str]] = []
             standards.extend(mapping_rows(r.get("owasp_top_10"), label="OWASP Top 10"))
@@ -261,12 +289,7 @@ def generate_pdf(scan_data: Any, output_path: Optional[str] = None, *, ctx: Opti
                     index=idx,
                     title=title,
                     severity=cvss,
-                    detail_rows=[
-                        ("CVSS", cvss),
-                        ("Confidence", confidence),
-                        ("Category", category),
-                        ("Affected URL", url[:300]),
-                    ],
+                    detail_rows=detail_rows,
                     description=description,
                     evidence="",
                     recommended_fix=suggested_fix,

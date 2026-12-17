@@ -3879,12 +3879,15 @@ export interface AuthRequirements {
     xpath_of_mpin_submit_button?: string | null
 }
 
+export type DastTargetEnvironment = "auto" | "production" | "non_production"
+
 /** DAST start payload (matches backend StartDASTScanData). Include and exclude URL patterns are not used together. Auth is required. */
 export interface StartDASTScanData {
     target_url: string
     auth: AuthRequirements
     scan_speed?: "fast" | "medium" | "slow"
     max_urls?: number
+    target_environment?: DastTargetEnvironment
     additional_urls_to_scan?: string[] | null
     exclude_url_patterns?: string[] | null
     include_url_patterns?: string[] | null

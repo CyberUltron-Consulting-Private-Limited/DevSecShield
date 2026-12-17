@@ -265,8 +265,11 @@ def get_scan_metadata(scan_type: scan_types, scan: Scan, regulatory_profile: dic
             "urls_excluded": urls_excluded,
             "auth_verified": _dast_run_meta.get("auth_verified"),
             "egress": _dast_run_meta.get("egress"),
+            "headers_not_captured": _dast_run_meta.get("headers_not_captured"),
+            "active_probes_session_blocked": _dast_run_meta.get("active_probes_session_blocked"),
             # the start options, for "Run again" on a failed DAST scan (frontend utils/dastRerun.ts, X1 M2)
             "max_urls": _meta.get("max_urls"),
+            "target_environment": _meta.get("target_environment"),
             "additional_urls_to_scan": _meta.get("additional_urls_to_scan"),
             "include_url_patterns": _meta.get("include_url_patterns"),
             "exclude_url_patterns": _meta.get("exclude_url_patterns"),

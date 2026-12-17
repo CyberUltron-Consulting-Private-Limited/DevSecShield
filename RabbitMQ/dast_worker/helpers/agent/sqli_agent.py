@@ -66,6 +66,7 @@ class SQLiAgent(BaseUtilities):
         {template}
         """
         self.summary_manager = SQLiSummaryManager()
+        self.last_session_lost = False
     
 
     def run_sqli_agent_graph(self):
@@ -94,8 +95,10 @@ class SQLiAgent(BaseUtilities):
                 "vulnerabilities" : [],
                 "nuclei_timeout_seconds" : self.nuclei_timeout_seconds,
                 "egress_proxy" : self.egress_proxy,
+                "session_lost" : False,
             }
             overall_state : OverallState = graph.invoke(initial_overall_state)
+            self.last_session_lost = bool(overall_state.get("session_lost"))
 
             vulnerabilities : list[DASTVulnerability] = overall_state["vulnerabilities"]
             console.print(f"✅ SQLi Agent Graph completed successfully",style="bold green")

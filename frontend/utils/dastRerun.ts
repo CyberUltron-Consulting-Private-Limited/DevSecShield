@@ -12,6 +12,7 @@ export interface DastRerunPrefill {
   target_url: string | null;
   scan_speed: "fast" | "medium" | "slow" | null;
   max_urls: number | null;
+  target_environment?: "auto" | "production" | "non_production" | null;
   additional_urls: string[];
   pattern_mode: "none" | "include" | "exclude";
   patterns: string[];
@@ -46,6 +47,7 @@ const text = (value: unknown): string => (typeof value === "string" ? value.trim
 const list = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim()) : [];
 const SPEEDS = new Set(["fast", "medium", "slow"]);
+const TARGET_ENVS = new Set(["auto", "production", "non_production"]);
 
 /** The failed scan's settings, or null when it stored none (it never started). Never a password. */
 export function dastRerunPrefill(scan: unknown): DastRerunPrefill | null {
@@ -57,6 +59,7 @@ export function dastRerunPrefill(scan: unknown): DastRerunPrefill | null {
   const exclude = list(meta.exclude_url_patterns);
   const speed = text(meta.scan_speed);
   const max = meta.max_urls;
+  const targetEnv = text(meta.target_environment);
   const rawType = text(auth.auth_type);
   const prefill: DastRerunPrefill = {
     target_url: target,
@@ -71,6 +74,9 @@ export function dastRerunPrefill(scan: unknown): DastRerunPrefill | null {
     username: text(auth.username),
     xpath_submit: text(auth.xpath_of_submit_button),
   };
+  if (TARGET_ENVS.has(targetEnv)) {
+    prefill.target_environment = targetEnv as DastRerunPrefill["target_environment"];
+  }
   if (rawType === "session" || rawType === "otp_form") {
     prefill.auth_type = rawType;
     if (text(auth.auth_header_name)) prefill.auth_header_name = text(auth.auth_header_name);

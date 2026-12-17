@@ -112,6 +112,67 @@ _CODE_VECTOR: dict[str, tuple[str, str]] = {
         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
         "The scanner named a vulnerable library and the offline record has no CVSS v3 vector for that advisory. The metrics are the reasonable worst case for an unspecified memory or logic flaw in a network-facing library: no privileges, no user interaction, and full loss of confidentiality, integrity, and availability. Replace this assessment when the advisory's own vector is stored.",
     ),
+    # Reviewed DAST weakness vectors aligned with OWASP ZAP, Burp Suite, AWS Security Hub, and FIRST CVSS v3.1.
+    "DAST_WEAK_CSP": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N",
+        "No CVE applies to an HTTP response header policy. Content-Security-Policy allows 'unsafe-inline' or 'unsafe-eval' (CWE-693), weakening defense-in-depth against XSS. Attack Complexity is High and User Interaction is Required because exploitation also requires an injection point and a victim session. Confidentiality and integrity impact are Low.",
+    ),
+    "DAST_MISSING_CSP": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N",
+        "No CVE applies to a missing HTTP response header. Absence of Content-Security-Policy (CWE-693) removes browser-side script-origin defense-in-depth. Attack Complexity is High and User Interaction is Required; confidentiality and integrity impact are Low.",
+    ),
+    "DAST_CSP_NONPROD_HOSTS": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N",
+        "No CVE applies to a Content-Security-Policy header. A production CSP allows staging, UAT, or sandbox origins (CWE-693), widening the trusted script/frame surface. Attack Complexity is High and User Interaction is Required; confidentiality and integrity impact are Low.",
+    ),
+    "DAST_MISSING_HSTS": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N",
+        "No CVE applies to a missing HTTP response header. Absence of Strict-Transport-Security on HTTPS (CWE-319) requires an active on-path attacker and user navigation to downgrade a connection. Attack Complexity is High and User Interaction is Required; confidentiality and integrity impact are Low.",
+    ),
+    "DAST_MISSING_REFERRER_POLICY": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
+        "No CVE applies to a missing HTTP response header. Without Referrer-Policy (CWE-200), browsers may include full URLs in cross-origin Referer headers. Attack Complexity is High and User Interaction is Required; only limited confidentiality exposure occurs.",
+    ),
+    "DAST_MISSING_COOP": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
+        "No CVE applies to a missing HTTP response header. Without Cross-Origin-Opener-Policy (CWE-1021), cross-origin popups may retain a window opener reference. Attack Complexity is High and User Interaction is Required; confidentiality impact is Low.",
+    ),
+    "DAST_MISSING_XFO": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:N/I:L/A:N",
+        "No CVE applies to a missing HTTP response header. Absence of X-Frame-Options and CSP frame-ancestors (CWE-1021) permits UI redressing (clickjacking) when a victim visits a crafted page. Attack Complexity is High and User Interaction is Required; integrity impact is Low.",
+    ),
+    "DAST_MISSING_XCTO": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
+        "No CVE applies to a missing HTTP response header. Without X-Content-Type-Options: nosniff (CWE-693), legacy MIME sniffing requires attacker-controlled upload content and user interaction. Confidentiality impact is Low.",
+    ),
+    "DAST_TOKEN_IN_URL": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
+        "No CVE applies to a URL parameter design flaw. Placing an anti-CSRF or session token in a query string (CWE-598) exposes the token to browser history, proxy logs, and Referer headers. Attack Complexity is High and User Interaction is Required because an attacker must obtain the leaked URL while the token is valid; without proven CSRF bypass, confidentiality impact is Low.",
+    ),
+    "DAST_MISSING_FORM_CSRF": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:N/I:L/A:N",
+        "No CVE applies to a passive form observation. A POST form without an apparent anti-CSRF token field (CWE-352) has not been actively exploited; Attack Complexity is High and User Interaction is Required with Low integrity impact.",
+    ),
+    "DAST_INSECURE_COOKIE": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N",
+        "No CVE applies to a Set-Cookie flag omission. Missing Secure, HttpOnly, or SameSite attributes weaken cookie transport/script/cross-site isolation. Attack Complexity is High and User Interaction is Required; confidentiality and integrity impact are Low.",
+    ),
+    "DAST_MIXED_CONTENT": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N",
+        "No CVE applies to mixed HTTP/HTTPS page references (CWE-319). An on-path attacker could tamper with or observe the plaintext subresource when a user loads the page. Attack Complexity is High and User Interaction is Required.",
+    ),
+    "DAST_PASSWORD_OVER_HTTP": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N",
+        "No CVE applies to serving a password form over plaintext HTTP (CWE-319). An on-path attacker can capture submitted credentials (Confidentiality and Integrity High; Attack Complexity High).",
+    ),
+    "DAST_CONFIRMED_XSS": (
+        "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+        "Confirmed cross-site scripting (CWE-79) with active request/response proof. A victim must load the crafted page (User Interaction Required) and script executes in the victim browser context (Scope Changed; Confidentiality and Integrity Low).",
+    ),
+    "DAST_CONFIRMED_SQLI": (
+        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "Confirmed SQL injection (CWE-89) with active request/response proof. Unauthenticated network exploitation compromises database confidentiality, integrity, and availability.",
+    ),
 }
 
 _CWE_VECTOR: dict[str, tuple[str, str]] = {
@@ -162,6 +223,22 @@ _CWE_VECTOR: dict[str, tuple[str, str]] = {
     "CWE-321": (
         "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
         "This finding has no published CVSS vector. A cryptographic key is hard-coded (CWE-321). Attack Vector is Local because the evidence is the file. Privileges Required is None. Confidentiality and integrity are High.",
+    ),
+    "CWE-352": (
+        "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:L/A:N",
+        "This finding has no published CVSS vector. It is Cross-Site Request Forgery (CWE-352). A victim must visit an attacker-controlled page (User Interaction Required); confidentiality and integrity impact for the forged action are Low.",
+    ),
+    "CWE-598": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
+        "This finding has no published CVSS vector. Sensitive information or a token is sent in a URL query string (CWE-598). Attack Complexity is High and User Interaction is Required; confidentiality exposure is Low.",
+    ),
+    "CWE-693": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N",
+        "This finding has no published CVSS vector. It is a defense-in-depth protection mechanism weakness (CWE-693, such as weak or missing CSP). Attack Complexity is High and User Interaction is Required; confidentiality and integrity impact are Low.",
+    ),
+    "CWE-1021": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
+        "This finding has no published CVSS vector. It is an improper restriction of rendered UI layers or cross-origin window isolation (CWE-1021). Attack Complexity is High and User Interaction is Required; impact is Low.",
     ),
 }
 

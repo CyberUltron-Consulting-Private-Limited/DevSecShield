@@ -389,7 +389,7 @@ def test_dast_dashboard_includes_all_twelve_categories_and_extra_categories() ->
 
 
 def test_dast_dashboard_severity_follows_the_cvss_rating_the_table_shows() -> None:
-    """A scanner label of Critical must not count as Critical when CVSS rates the row High."""
+    """A scanner label of Critical must not count as Critical when CVSS rates the row Medium/High."""
     from backend.utilities.dashboard.scan import generate_scan_dashboard
 
     fake_scan = types.SimpleNamespace(
@@ -411,9 +411,112 @@ def test_dast_dashboard_severity_follows_the_cvss_rating_the_table_shows() -> No
     dash = generate_scan_dashboard(scan_type="dast", scan_id=None, scan_object=fake_scan)
     counts = dash["severity_distribution"]
     assert counts["critical"] == 0
-    assert counts["high"] == 1
+    assert counts["medium"] == 1
     assert dash["card_data"]["total_critical_issues"] == 0
-    assert dash["card_data"]["total_high_issues"] == 1
+    assert dash["card_data"]["total_medium_issues"] == 1
+
+
+def test_dast_cvss_calibration_matches_triage_verdict(tmp_path) -> None:
+    """The 4 real deduplicated scan-149 findings (1 Medium Weak CSP + 3 Low) must score 20 · B."""
+    import base64
+    import re
+    import zlib
+    from backend.utilities.dashboard.scan import generate_scan_dashboard
+    from backend.utilities.pdf.dast_pdf import generate_pdf
+
+    urls = [f"https://qar-agentportal.creditpluspinelabs.com/p{i}.action" for i in range(1, 8)]
+    rows = [
+        {
+            "title": "Content-Security-Policy allows unsafe script execution",
+            "url": urls[0],
+            "affected_urls": urls,
+            "affected_url_count": 7,
+            "impact": "Medium",
+            "category": "xss_and_client_side",
+            "confidence": "High",
+            "cwe": ["CWE-693"],
+            "finding_codes": ["DAST_WEAK_CSP"],
+            "verification_status": "observed",
+            "description": "script-src contains 'unsafe-inline', 'unsafe-eval'.",
+            "suggested_fix": "Remove 'unsafe-inline' and 'unsafe-eval'.",
+            "owasp_top_10": {"A05": "A05:2021 - Security Misconfiguration"},
+            "compliance_controls": {"NIST": "NIST 800-53 - SC"},
+        },
+        {
+            "title": "Anti-CSRF or session token exposed in URL query parameters",
+            "url": urls[0],
+            "affected_urls": urls,
+            "affected_url_count": 7,
+            "impact": "Low",
+            "category": "session_and_state",
+            "confidence": "High",
+            "cwe": ["CWE-598"],
+            "finding_codes": ["DAST_TOKEN_IN_URL"],
+            "verification_status": "observed",
+            "description": "Token parameter exposed in action URL query strings.",
+            "suggested_fix": "Send tokens in POST body or headers.",
+            "owasp_top_10": {"A05": "A05:2021 - Security Misconfiguration"},
+            "compliance_controls": {},
+        },
+        {
+            "title": "Referrer-Policy header is missing",
+            "url": urls[0],
+            "affected_urls": urls,
+            "affected_url_count": 7,
+            "impact": "Low",
+            "category": "security_headers_and_hardening",
+            "confidence": "High",
+            "cwe": ["CWE-200"],
+            "finding_codes": ["DAST_MISSING_REFERRER_POLICY"],
+            "verification_status": "observed",
+            "description": "The response does not set Referrer-Policy.",
+            "suggested_fix": "Send Referrer-Policy: strict-origin-when-cross-origin.",
+            "owasp_top_10": {"A05": "A05:2021 - Security Misconfiguration"},
+            "compliance_controls": {},
+        },
+        {
+            "title": "Cross-Origin-Opener-Policy header is missing",
+            "url": urls[0],
+            "affected_urls": urls,
+            "affected_url_count": 7,
+            "impact": "Low",
+            "category": "security_headers_and_hardening",
+            "confidence": "High",
+            "cwe": ["CWE-1021"],
+            "finding_codes": ["DAST_MISSING_COOP"],
+            "verification_status": "observed",
+            "description": "The response does not set Cross-Origin-Opener-Policy.",
+            "suggested_fix": "Send Cross-Origin-Opener-Policy: same-origin.",
+            "owasp_top_10": {"A05": "A05:2021 - Security Misconfiguration"},
+            "compliance_controls": {},
+        },
+    ]
+
+    fake_scan = types.SimpleNamespace(
+        id=1001,
+        scan_status="success",
+        scan_data={"results": rows, "duration_of_scan": 30.0, "metadata": {"urls_included": urls, "urls_excluded": []}},
+    )
+    dash = generate_scan_dashboard(scan_type="dast", scan_id=None, scan_object=fake_scan)
+    assert dash["severity_distribution"] == {"critical": 0, "high": 0, "medium": 1, "low": 3}
+    assert dash["card_data"]["risk_posture"]["score"] == 20
+    assert dash["card_data"]["risk_posture"]["grade"] == "B"
+
+    out_pdf = tmp_path / "triage_aligned.pdf"
+    generate_pdf(fake_scan.scan_data, str(out_pdf))
+    raw = out_pdf.read_bytes()
+    chunks = []
+    for m in re.finditer(rb"stream\r?\n(.*?)endstream", raw, re.DOTALL):
+        body = m.group(1).strip()
+        a85 = body[:-2] if body.endswith(b"~>") else body
+        try:
+            chunks.append(zlib.decompress(base64.a85decode(a85, adobe=False)).decode("latin1", errors="ignore"))
+        except Exception:
+            pass
+    text = "\n".join(chunks).replace(r"\(", "(").replace(r"\)", ")")
+    assert "Affected URLs (7)" in text
+    assert "CWE-693" in text and "CWE-598" in text
+    assert text.find("4.2") < text.find("3.1")
 
 
 def test_dast_pdf_sorts_by_cvss_severity_and_replaces_duplicate_header_remediation(tmp_path) -> None:

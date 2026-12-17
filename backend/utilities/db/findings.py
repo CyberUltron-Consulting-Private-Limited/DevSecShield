@@ -217,6 +217,17 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
                 ),
                 "category": finding["finding_data"]["category"],
                 "confidence": finding["finding_data"]["confidence"],
+                "cwe": finding["finding_data"].get("cwe") or [],
+                "finding_codes": finding["finding_data"].get("finding_codes") or [],
+                "verification_status": finding["finding_data"].get("verification_status") or None,
+                "affected_urls": finding["finding_data"].get("affected_urls") or (
+                    [finding["finding_data"]["url"]] if finding["finding_data"].get("url") else []
+                ),
+                "affected_url_count": finding["finding_data"].get("affected_url_count") or len(
+                    finding["finding_data"].get("affected_urls") or (
+                        [finding["finding_data"]["url"]] if finding["finding_data"].get("url") else []
+                    )
+                ),
                 "remediation": finding.get("remediation", None),
             })
             attach_cvss("dast", finding.get("finding_data"), findings[-1])

@@ -1,6 +1,20 @@
-"""Deterministic header findings that do not depend on a model."""
+"""Deterministic header, passive HTML, index.md filter, dedup, and session-loss tests."""
 
-from helpers.checks.security_headers import deterministic_header_findings
+from pathlib import Path
+from langchain_core.documents import Document
+
+from helpers.agent.agent_graph import _documents_look_logged_out
+from helpers.agent.context import AuthRequirements, StartDASTScanData
+from helpers.agent.main import DASTAgent, deduplicate_findings
+from helpers.agent.session_auth import CapturedSession
+from helpers.checks.page_analysis import analyze_page_html
+from helpers.checks.security_headers import (
+    SecurityHeadersCheck,
+    deterministic_header_findings,
+    is_non_production_target,
+)
+from helpers.general.dir_load import load_dir_to_documents
+from helpers.schema import FinalVulnResponse
 
 
 CHOLA_STYLE = {
@@ -19,7 +33,7 @@ CHOLA_STYLE = {
 
 
 def test_cholaone_headers_the_model_pass_did_not_prove():
-    findings = deterministic_header_findings(CHOLA_STYLE)
+    findings = deterministic_header_findings(CHOLA_STYLE, url="https://www.cholaone.com/")
     titles = {item.title for item in findings}
     categories = {item.category.value for item in findings}
     assert "Referrer-Policy header is missing" in titles
@@ -34,6 +48,11 @@ def test_cholaone_headers_the_model_pass_did_not_prove():
     assert "sandbox.cashfree.com" in nonprod.description
     assert "stgcdgw.chola.murugappa.com" in nonprod.description
     assert "payments-test.cashfree.com" in nonprod.description
+    # Every deterministic header finding carries CWE and stable finding code
+    for item in findings:
+        assert item.cwe, f"missing CWE on {item.title}"
+        assert item.finding_codes, f"missing finding_codes on {item.title}"
+        assert item.verification_status == "observed"
 
 
 def test_locked_down_headers_add_no_findings():
@@ -41,8 +60,144 @@ def test_locked_down_headers_add_no_findings():
         {
             "referrer-policy": "no-referrer",
             "cross-origin-opener-policy": "same-origin",
-            "content-security-policy": "default-src 'self'; script-src 'self'",
+            "content-security-policy": "default-src 'self'; script-src 'self'; frame-ancestors 'none'",
+            "strict-transport-security": "max-age=31536000; includeSubDomains",
+            "x-content-type-options": "nosniff",
             "set-cookie": "sid=redacted; Secure; HttpOnly; SameSite=Lax",
-        }
+        },
+        url="https://app.example.com/",
     )
     assert findings == []
+
+
+def test_nonprod_target_suppresses_production_csp_rule():
+    qa_url = "https://qar-agentportal.creditpluspinelabs.com/integratedIssuing-agentPortal//mpts/eis/app/Home.action"
+    assert is_non_production_target(qa_url, "auto") is True
+    assert is_non_production_target(qa_url, "production") is False
+    assert is_non_production_target("https://portal.creditpluspinelabs.com/", "non_production") is True
+    assert is_non_production_target("https://portal.creditpluspinelabs.com/", "auto") is False
+
+    qa_findings = deterministic_header_findings(CHOLA_STYLE, url=qa_url, target_environment="auto")
+    assert not any("non-production hosts" in f.title for f in qa_findings)
+
+    # Explicit override to production re-enables the rule
+    forced_prod = deterministic_header_findings(CHOLA_STYLE, url=qa_url, target_environment="production")
+    assert any("non-production hosts" in f.title for f in forced_prod)
+
+
+def test_security_headers_check_is_100_percent_deterministic(monkeypatch):
+    check = SecurityHeadersCheck(
+        url="https://qar-agentportal.creditpluspinelabs.com/Home.action",
+        vulnerability_model=FinalVulnResponse,
+        known_headers={
+            "content-security-policy": "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://uat-agent.example.com",
+            "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
+            "x-frame-options": "DENY",
+            "x-content-type-options": "nosniff",
+        },
+        target_environment="auto",
+    )
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("SecurityHeadersCheck must never invoke an LLM")
+
+    monkeypatch.setattr(check, "generate_structured_response", _boom)
+    out = check.run()
+    titles = {v.title for v in out.vulnerabilities}
+    assert titles == {
+        "Content-Security-Policy allows unsafe script execution",
+        "Referrer-Policy header is missing",
+        "Cross-Origin-Opener-Policy header is missing",
+    }
+
+
+def test_dir_load_filters_nuclei_index_md(tmp_path: Path):
+    (tmp_path / "index.md").write_text(
+        "| Hostname/IP | Finding | Severity |\n|---|---|---|\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "stub.md").write_text(
+        "| Hostname/IP | Finding | Severity |\n| --- | --- | --- |\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "real_finding.md").write_text(
+        "### Confirmed Reflected XSS\nPayload reflected unescaped in response body.",
+        encoding="utf-8",
+    )
+    docs = load_dir_to_documents(str(tmp_path))
+    assert len(docs) == 1
+    assert "Confirmed Reflected XSS" in docs[0].page_content
+
+
+def test_passive_html_analysis_detects_token_in_url_without_speculative_xss():
+    html = """
+    <html><body>
+      <label>Viman</label>
+      <a href="javascript:callAjax();" onclick="post('ChangePin.action?struts.token.name=token&token=SECRETVALUE1234567890ABCDEF');">Change PIN</a>
+      <a href="Home.action?struts.token.name=token&token=SECRETVALUE1234567890ABCDEF">Home</a>
+      <script>function ClickHereToPrint(){ var x = document.getElementById('PrintContent').innerHTML; }</script>
+    </body></html>
+    """
+    vulns = analyze_page_html(html, "https://qar-agentportal.creditpluspinelabs.com/Home.action")
+    assert len(vulns) == 1
+    v = vulns[0]
+    assert v.cwe == ["CWE-598"]
+    assert v.finding_codes == ["DAST_TOKEN_IN_URL"]
+    assert v.impact.value == "Low"
+    assert "SECRETVALUE1234567890ABCDEF" not in v.description
+    assert "ChangePin.action" in v.description
+
+
+def test_uncaptured_rendered_headers_never_becomes_missing_headers():
+    ctx = StartDASTScanData(
+        target_url="https://qar-agentportal.creditpluspinelabs.com/Home.action",
+        auth=AuthRequirements(
+            auth_type="password",
+            login_url="https://qar-agentportal.creditpluspinelabs.com/app",
+            username="Viman",
+            password="secret",
+        ),
+    )
+    agent = DASTAgent(dast_context=ctx)
+    url = "https://qar-agentportal.creditpluspinelabs.com/Home.action"
+    agent.captured_session = CapturedSession(
+        origin="https://qar-agentportal.creditpluspinelabs.com",
+        cookie_header="JSESSIONID=abc",
+        rendered_html={url: "<html><body>Home</body></html>"},
+        rendered_headers={},  # Home.action headers were NOT captured
+    )
+    findings = agent._run_headers(url)
+    assert findings == []
+    assert agent.headers_not_captured == [url]
+
+
+def test_deduplicate_findings_merges_site_wide_repeats():
+    rows = [
+        {
+            "title": "Referrer-Policy header is missing",
+            "url": f"https://portal.example/page{i}.action",
+            "category": "security_headers_and_hardening",
+            "confidence": "High",
+            "cwe": ["CWE-200"],
+            "finding_codes": ["DAST_MISSING_REFERRER_POLICY"],
+            "description": "Missing Referrer-Policy",
+            "suggested_fix": "Send Referrer-Policy: strict-origin-when-cross-origin",
+            "owasp_top_10": {"A05": "A05:2021 - Security Misconfiguration"},
+            "compliance_controls": {"NIST": "NIST 800-53 - SC"},
+        }
+        for i in range(1, 8)
+    ]
+    merged = deduplicate_findings(rows)
+    assert len(merged) == 1
+    assert merged[0]["affected_url_count"] == 7
+    assert len(merged[0]["affected_urls"]) == 7
+    assert merged[0]["url"] == "https://portal.example/page1.action"
+
+
+def test_active_probe_session_loss_detector():
+    login_doc = Document(page_content="<form><input type='password' name='pwd'></form>")
+    expired_doc = Document(page_content="<div>Your session expired. Please log in again.</div>")
+    app_doc = Document(page_content="<div>Welcome Viman</div>")
+    assert _documents_look_logged_out([login_doc]) is True
+    assert _documents_look_logged_out([expired_doc]) is True
+    assert _documents_look_logged_out([app_doc]) is False

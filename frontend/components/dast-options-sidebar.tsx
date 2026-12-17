@@ -68,6 +68,7 @@ function buildStartDASTPayload(
   targetUrl: string,
   scanSpeed: "fast" | "medium" | "slow",
   maxUrls: number,
+  targetEnvironment: "auto" | "production" | "non_production",
   auth: AuthRequirements,
   additionalUrls: string[],
   patternMode: UrlPatternMode,
@@ -78,6 +79,7 @@ function buildStartDASTPayload(
     auth,
     scan_speed: scanSpeed,
     max_urls: typeof maxUrls === "number" && maxUrls >= 1 ? maxUrls : 100,
+    target_environment: targetEnvironment,
   };
   if (additionalUrls.length > 0) {
     payload.additional_urls_to_scan = additionalUrls.map((u) => u.trim()).filter(Boolean);
@@ -103,6 +105,7 @@ export function DASTOptionsSidebar({
   const [targetUrl, setTargetUrl] = useState("");
   const [scanSpeed, setScanSpeed] = useState<"fast" | "medium" | "slow">("medium");
   const [maxUrls, setMaxUrls] = useState(100);
+  const [targetEnvironment, setTargetEnvironment] = useState<"auto" | "production" | "non_production">("auto");
   const [authForm, setAuthForm] = useState<DastAuthFormState>(EMPTY_DAST_AUTH_FORM);
   const [additionalUrls, setAdditionalUrls] = useState<string[]>([]);
   const [additionalUrlInput, setAdditionalUrlInput] = useState("");
@@ -127,6 +130,7 @@ export function DASTOptionsSidebar({
     if (p.target_url) setTargetUrl(p.target_url);
     if (p.scan_speed) setScanSpeed(p.scan_speed);
     if (p.max_urls) setMaxUrls(p.max_urls);
+    if (p.target_environment) setTargetEnvironment(p.target_environment);
     setAdditionalUrls(p.additional_urls ?? []);
     setUrlPatternMode(p.pattern_mode ?? "none");
     setUrlPatterns(p.patterns ?? []);
@@ -339,6 +343,7 @@ export function DASTOptionsSidebar({
       targetUrl,
       scanSpeed,
       maxUrls,
+      targetEnvironment,
       buildDastAuthPayload(authForm),
       additionalUrls,
       urlPatternMode,
@@ -464,6 +469,37 @@ export function DASTOptionsSidebar({
                     setMaxUrls(Number.isFinite(parsed) && parsed >= 1 ? parsed : 1);
                   }}
                 />
+              </div>
+
+              <div className="space-y-2 w-full">
+                <label htmlFor="target-environment" className="text-sm font-medium text-zinc-300 block">
+                  Target environment
+                </label>
+                <Select
+                  value={targetEnvironment}
+                  onValueChange={(v) => setTargetEnvironment(v as "auto" | "production" | "non_production")}
+                >
+                  <SelectTrigger
+                    id="target-environment"
+                    className="w-full bg-zinc-800 border-zinc-700 text-white cursor-pointer"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="bg-zinc-800 border-zinc-700 w-[280px]">
+                    <SelectItem value="auto" className="text-white hover:bg-zinc-700 cursor-pointer">
+                      Auto-detect from hostname (Recommended)
+                    </SelectItem>
+                    <SelectItem value="production" className="text-white hover:bg-zinc-700 cursor-pointer">
+                      Production
+                    </SelectItem>
+                    <SelectItem value="non_production" className="text-white hover:bg-zinc-700 cursor-pointer">
+                      Non-production (QA / UAT / Staging)
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-zinc-500">
+                  Suppresses production-only CSP non-prod host alerts when scanning QA, UAT, or staging portals.
+                </p>
               </div>
 
               <Accordion type="single" collapsible defaultValue="auth" className="w-full">

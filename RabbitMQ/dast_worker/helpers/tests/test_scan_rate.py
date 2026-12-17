@@ -164,21 +164,16 @@ def test_dast_agent_fast_runtime_drops_the_legacy_sleep():
 
 
 def test_page_analysis_still_runs_on_json_documents(monkeypatch):
-    from helpers.schema import FinalVulnResponse
-
     check = PageAnalysisCheck(
         url="https://example.com/api/health/",
         auth=_scan_context("fast").auth,
     )
-    called = {"summary": False}
 
-    def _summary(**_kwargs):
-        called["summary"] = True
-        return FinalVulnResponse(vulnerabilities=[])
+    def _boom(**_kwargs):
+        raise AssertionError("PageAnalysisCheck must run deterministically without LLM calls")
 
-    monkeypatch.setattr(check, "generate_map_reduce_summary", _summary)
+    monkeypatch.setattr(check, "generate_map_reduce_summary", _boom)
     result = check.run(documents=[Document(page_content=JSON_HEALTH)])
-    assert called["summary"] is True
     assert result == []
 
 
@@ -321,6 +316,8 @@ def _assert_url_workers(monkeypatch, speed: str, expected_workers: int):
         return []
 
     monkeypatch.setattr("helpers.agent.main.Crawler", FakeCrawler)
+    monkeypatch.setattr("helpers.agent.main.establish_session", lambda *a, **k: None)
+    monkeypatch.setattr("helpers.agent.main.discover_authenticated_urls", lambda *a, **k: [])
     agent = DASTAgent(dast_context=_scan_context(speed))
     monkeypatch.setattr(agent, "_scan_url", fake_scan)
     agent.run()

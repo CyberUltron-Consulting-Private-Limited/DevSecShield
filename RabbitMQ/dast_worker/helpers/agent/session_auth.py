@@ -2213,6 +2213,8 @@ def _collect_rendered_pages(
         except Exception:
             continue
         if key in seen:
+            if key not in rendered_headers and key in document_headers:
+                rendered_headers[key] = document_headers[key]
             continue
         if not _store(page):
             break
@@ -2303,6 +2305,14 @@ def login_with_password_form(
 
                 page.on("response", _remember_document)
                 context.on("page", _watch_popup)
+                # Context-level listeners capture the very first document response of any popup
+                # window (such as Home.action) before context.on("page") fires.
+                try:
+                    context.on("response", _remember_document)
+                    context.on("request", _capture_auth_hdr)
+                    context.on("response", _capture_auth_hdr)
+                except Exception:
+                    pass
 
                 page.goto(auth.login_url, wait_until="domcontentloaded", timeout=timeout_ms)
                 try:

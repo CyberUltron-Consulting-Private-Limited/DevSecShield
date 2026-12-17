@@ -93,6 +93,74 @@ class DastChecksDidNotRun(Exception):
 
 
 
+_CONFIDENCE_RANK = {"high": 3, "medium": 2, "low": 1}
+
+
+def deduplicate_findings(findings: list[dict]) -> list[dict]:
+    """Merge identical site-wide findings across crawled URLs into one row with ``affected_urls``.
+
+    Preserves finding order of first appearance, keeps ``url`` set to the first affected URL
+    for backward compatibility, records ``affected_urls`` and ``affected_url_count``, and
+    unions OWASP / compliance mappings.
+    """
+    merged: list[dict] = []
+    index_by_key: dict[tuple, int] = {}
+    for raw in findings or []:
+        if not isinstance(raw, dict):
+            continue
+        row = dict(raw)
+        codes = tuple(sorted(str(c).strip().upper() for c in (row.get("finding_codes") or []) if str(c).strip()))
+        cwes = tuple(sorted(str(c).strip().upper() for c in (row.get("cwe") or []) if str(c).strip()))
+        title = str(row.get("title") or "").strip().lower()
+        category = str(row.get("category") or "").strip().lower()
+        key = (codes if codes else (title,), category, cwes)
+
+        row_urls: list[str] = []
+        for u in row.get("affected_urls") or []:
+            s = str(u or "").strip()
+            if s and s not in row_urls:
+                row_urls.append(s)
+        primary = str(row.get("url") or "").strip()
+        if primary and primary not in row_urls:
+            row_urls.insert(0, primary)
+
+        if key not in index_by_key:
+            row["affected_urls"] = row_urls
+            row["affected_url_count"] = max(1, len(row_urls))
+            if row_urls and not primary:
+                row["url"] = row_urls[0]
+            index_by_key[key] = len(merged)
+            merged.append(row)
+            continue
+
+        existing = merged[index_by_key[key]]
+        ex_urls = list(existing.get("affected_urls") or [])
+        for u in row_urls:
+            if u not in ex_urls:
+                ex_urls.append(u)
+        existing["affected_urls"] = ex_urls
+        existing["affected_url_count"] = max(1, len(ex_urls))
+
+        # Union OWASP and compliance mappings when dicts
+        for field_name in ("owasp_top_10", "compliance_controls"):
+            if isinstance(existing.get(field_name), dict) and isinstance(row.get(field_name), dict):
+                existing[field_name] = {**existing[field_name], **row[field_name]}
+
+        # Keep higher confidence
+        cur_rank = _CONFIDENCE_RANK.get(str(existing.get("confidence") or "").strip().lower(), 0)
+        new_rank = _CONFIDENCE_RANK.get(str(row.get("confidence") or "").strip().lower(), 0)
+        if new_rank > cur_rank:
+            existing["confidence"] = row.get("confidence")
+
+        # Keep richer description / remediation if current is shorter
+        if len(str(row.get("description") or "")) > len(str(existing.get("description") or "")):
+            existing["description"] = row["description"]
+        if len(str(row.get("suggested_fix") or "")) > len(str(existing.get("suggested_fix") or "")):
+            existing["suggested_fix"] = row["suggested_fix"]
+
+    return merged
+
+
 class DASTAgent():
 
 
@@ -108,6 +176,7 @@ class DASTAgent():
 
         self.url = dast_context.target_url
         self.max_urls = dast_context.max_urls
+        self.target_environment = getattr(dast_context, "target_environment", "auto") or "auto"
         self.additional_urls_to_scan = dast_context.additional_urls_to_scan
         self.include_url_patterns = dast_context.include_url_patterns
         self.exclude_url_patterns = dast_context.exclude_url_patterns
@@ -128,12 +197,17 @@ class DASTAgent():
         self.check_errors: dict[str, dict[str, str]] = {name: {} for name in CHECK_LABELS}
         # url -> fetch failure reason (exception or empty HTML); written from URL worker threads
         self.failed_page_fetches: dict[str, str] = {}
+        # Coverage telemetry (AWS Security Hub NOT_AVAILABLE pattern): never turn missing telemetry into findings
+        self.headers_not_captured: list[str] = []
+        self.active_probes_session_blocked: list[str] = []
         # The scan's network scope, checked again here with the backend's rule and pinned (helpers/net/egress.py):
         # set by run()/estimate_credits(); no scan connection is made without it.
         self.egress: ScanEgress | None = None
         self.egress_proxy: str | None = None
         self.captured_session: CapturedSession | None = None
         self._errors_lock = threading.Lock()
+        self._reauth_lock = threading.Lock()
+        self._reauth_attempts = 0
 
         validate_auth_for_worker(self.auth_requirements)
 
@@ -150,7 +224,18 @@ class DASTAgent():
         try:
             known_headers = None
             if self.captured_session is not None and self.captured_session.rendered_html_for(url):
-                known_headers = self.captured_session.rendered_headers_for(url) or {}
+                known_headers = self.captured_session.rendered_headers_for(url)
+                if known_headers is None:
+                    # Never turn uncaptured response headers into {} (which falsely flags every
+                    # security header as missing). Record NOT_AVAILABLE in scan metadata instead.
+                    with self._errors_lock:
+                        if url not in self.headers_not_captured:
+                            self.headers_not_captured.append(url)
+                    console.print(
+                        f"Skipping header check for {url}: response headers were not captured (NOT_AVAILABLE)",
+                        style="dim yellow",
+                    )
+                    return []
             security_headers_check = SecurityHeadersCheck(
                 url=url,
                 vulnerability_model=FinalVulnResponse,
@@ -158,6 +243,7 @@ class DASTAgent():
                 egress=self.egress,
                 extra_headers=self.captured_session.http_headers() if self.captured_session else None,
                 known_headers=known_headers,
+                target_environment=self.target_environment,
             )
             security_headers_output : type[FinalVulnResponse] = security_headers_check.run()
             parsed = parse_vuln_list(security_headers_output.vulnerabilities)
@@ -218,25 +304,79 @@ class DASTAgent():
             self._record_check_error("page", url, e)
             return []
 
+    def _try_reauth_once(self) -> bool:
+        """Bounded single Playwright re-authentication for password portals when an active probe drops the session."""
+        auth_type = getattr(self.auth_requirements, "auth_type", None) or "password"
+        if auth_type != "password" or not self.egress_proxy:
+            return False
+        with self._reauth_lock:
+            if self._reauth_attempts >= 1:
+                return False
+            self._reauth_attempts += 1
+            try:
+                fresh = establish_session(
+                    self.url,
+                    self.auth_requirements,
+                    egress=self.egress,
+                    egress_proxy=self.egress_proxy,
+                    timeout_seconds=min(int(self.runtime.nuclei_timeout_seconds), 60),
+                    state_update_writer=None,
+                    scan_id=self.scan_id,
+                    team_id=self.team_id,
+                    task_id=self.task_id,
+                    is_cancelled=self.is_cancelled,
+                )
+                if self.captured_session is not None and self.captured_session.rendered_html:
+                    fresh.rendered_html.update(self.captured_session.rendered_html)
+                    fresh.rendered_headers.update(self.captured_session.rendered_headers)
+                self.captured_session = fresh
+                return True
+            except Exception as exc:
+                console.print(
+                    f"Bounded re-auth for active probes failed: {self._scrubbed_error_text(exc)}",
+                    style="dim yellow",
+                )
+                return False
+
+    def _record_probe_session_blocked(self, url: str) -> None:
+        with self._errors_lock:
+            if url not in self.active_probes_session_blocked:
+                self.active_probes_session_blocked.append(url)
+
     def _run_xss(self, url: str, page_content: str, auth_login_template: str) -> list[dict]:
         try:
             if not page_content or not str(page_content).strip():
                 raise RuntimeError("page content unavailable (empty HTML)")
-            xss_agent = XSSAgent(
-                target_url=url,
-                page_content=page_content,
-                auth_login_template=auth_login_template,
-                exploit_retries=self.runtime.exploit_retries,
-                validation_retries=self.runtime.validation_retries,
-                nuclei_timeout_seconds=self.runtime.nuclei_timeout_seconds,
-                egress_proxy=self.egress_proxy,
-                captured_session=self.captured_session,
-            )
-            vulnerabilities : list[DASTVulnerability] = xss_agent.run_xss_agent_graph()
-            parsed = parse_vuln_list(vulnerabilities)
-            console.print(f"XSS check completed for {url}",style="bold green")
-            console.print(f"Number of vulnerabilities found: {len(parsed)}",style="bold green")
-            return self._attach_url(parsed, url)
+            tpl = auth_login_template
+            for attempt in range(2):
+                xss_agent = XSSAgent(
+                    target_url=url,
+                    page_content=page_content,
+                    auth_login_template=tpl,
+                    exploit_retries=self.runtime.exploit_retries,
+                    validation_retries=self.runtime.validation_retries,
+                    nuclei_timeout_seconds=self.runtime.nuclei_timeout_seconds,
+                    egress_proxy=self.egress_proxy,
+                    captured_session=self.captured_session,
+                )
+                vulnerabilities : list[DASTVulnerability] = xss_agent.run_xss_agent_graph()
+                if getattr(xss_agent, "last_session_lost", False):
+                    if attempt == 0 and self._try_reauth_once():
+                        tpl = get_auth_login_template(url, self.auth_requirements, session=self.captured_session)
+                        continue
+                    self._record_probe_session_blocked(url)
+                    return []
+                parsed = parse_vuln_list(vulnerabilities)
+                for row in parsed:
+                    if not row.get("cwe"):
+                        row["cwe"] = ["CWE-79"]
+                    if not row.get("finding_codes"):
+                        row["finding_codes"] = ["DAST_CONFIRMED_XSS"]
+                    row["verification_status"] = "confirmed"
+                console.print(f"XSS check completed for {url}",style="bold green")
+                console.print(f"Number of vulnerabilities found: {len(parsed)}",style="bold green")
+                return self._attach_url(parsed, url)
+            return []
         except Exception as e:
             console.print(
                 f"Error in XSS check for {url}: {self._scrubbed_error_text(e)}",
@@ -249,21 +389,36 @@ class DASTAgent():
         try:
             if not page_content or not str(page_content).strip():
                 raise RuntimeError("page content unavailable (empty HTML)")
-            sqli_agent = SQLiAgent(
-                target_url=url,
-                page_content=page_content,
-                auth_login_template=auth_login_template,
-                exploit_retries=self.runtime.exploit_retries,
-                validation_retries=self.runtime.validation_retries,
-                nuclei_timeout_seconds=self.runtime.nuclei_timeout_seconds,
-                egress_proxy=self.egress_proxy,
-                captured_session=self.captured_session,
-            )
-            vulnerabilities : list[DASTVulnerability] = sqli_agent.run_sqli_agent_graph()
-            parsed = parse_vuln_list(vulnerabilities)
-            console.print(f"SQLi check completed for {url}",style="bold green")
-            console.print(f"Number of vulnerabilities found: {len(parsed)}",style="bold green")
-            return self._attach_url(parsed, url)
+            tpl = auth_login_template
+            for attempt in range(2):
+                sqli_agent = SQLiAgent(
+                    target_url=url,
+                    page_content=page_content,
+                    auth_login_template=tpl,
+                    exploit_retries=self.runtime.exploit_retries,
+                    validation_retries=self.runtime.validation_retries,
+                    nuclei_timeout_seconds=self.runtime.nuclei_timeout_seconds,
+                    egress_proxy=self.egress_proxy,
+                    captured_session=self.captured_session,
+                )
+                vulnerabilities : list[DASTVulnerability] = sqli_agent.run_sqli_agent_graph()
+                if getattr(sqli_agent, "last_session_lost", False):
+                    if attempt == 0 and self._try_reauth_once():
+                        tpl = get_auth_login_template(url, self.auth_requirements, session=self.captured_session)
+                        continue
+                    self._record_probe_session_blocked(url)
+                    return []
+                parsed = parse_vuln_list(vulnerabilities)
+                for row in parsed:
+                    if not row.get("cwe"):
+                        row["cwe"] = ["CWE-89"]
+                    if not row.get("finding_codes"):
+                        row["finding_codes"] = ["DAST_CONFIRMED_SQLI"]
+                    row["verification_status"] = "confirmed"
+                console.print(f"SQLi check completed for {url}",style="bold green")
+                console.print(f"Number of vulnerabilities found: {len(parsed)}",style="bold green")
+                return self._attach_url(parsed, url)
+            return []
         except Exception as e:
             console.print(
                 f"Error in SQLi check for {url}: {self._scrubbed_error_text(e)}",
@@ -642,7 +797,18 @@ class DASTAgent():
                     self._report_progress(completed, len(self.urls))
 
         
-        # STEP [ 4 ] : ----------------------- Return the Vulnerabilities ----------------------------------------
+        # STEP [ 4 ] : ----------------------- Deduplicate & Return the Vulnerabilities ----------------------------------------
+        raw_count = len(self.vulnerabilities)
+        self.vulnerabilities = deduplicate_findings(self.vulnerabilities)
+        if raw_count != len(self.vulnerabilities):
+            console.print(
+                f"Deduplicated {raw_count} per-URL findings into {len(self.vulnerabilities)} unique finding(s)",
+                style="bold yellow1",
+            )
+        if self.headers_not_captured:
+            self.metadata["headers_not_captured"] = list(self.headers_not_captured)
+        if self.active_probes_session_blocked:
+            self.metadata["active_probes_session_blocked"] = list(self.active_probes_session_blocked)
         self._record_egress()
         self._judge_checks()
         if self.state_update_writer:

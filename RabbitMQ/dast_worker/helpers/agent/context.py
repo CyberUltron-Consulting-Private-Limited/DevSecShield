@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 
 DastAuthType = Literal["password", "session", "otp_form"]
 DastOtpSource = Literal["static", "totp", "interactive"]
+DastTargetEnvironment = Literal["auto", "production", "non_production"]
 
 
 class AuthRequirements(BaseModel):
@@ -111,6 +112,7 @@ class StartDASTScanData(BaseModel):
     auth: AuthRequirements
     scan_speed: Literal["fast", "medium", "slow"] = "medium"
     max_urls: int = 100
+    target_environment: DastTargetEnvironment = "auto"
     additional_urls_to_scan: list[str] | None = None  # these urls will be scanned definitely
     exclude_url_patterns: list[str] | None = None  # either exclude urls that match these patterns or include urls that match these patterns
     include_url_patterns: list[str] | None = None  # either exclude urls that match these patterns or include urls that match these patterns

@@ -68,6 +68,7 @@ class XSSAgent(BaseUtilities):
         {template}
         """
         self.summary_manager = XSSSummaryManager()
+        self.last_session_lost = False
     
 
     def run_xss_agent_graph(self):
@@ -96,8 +97,10 @@ class XSSAgent(BaseUtilities):
                 "vulnerabilities" : [],
                 "nuclei_timeout_seconds" : self.nuclei_timeout_seconds,
                 "egress_proxy" : self.egress_proxy,
+                "session_lost" : False,
             }
             overall_state : OverallState = graph.invoke(initial_overall_state)
+            self.last_session_lost = bool(overall_state.get("session_lost"))
 
             vulnerabilities : list[DASTVulnerability] = overall_state["vulnerabilities"]
             console.print(f"✅ XSS Agent Graph completed successfully",style="bold green")
