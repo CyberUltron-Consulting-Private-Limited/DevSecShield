@@ -373,7 +373,7 @@ def test(ctx: JobContext, config: dict, secrets: dict, scope: dict) -> str:
 
     with _ca_file(config) as ca_path:
         ssl_ctx = _ssl_context(ca_path)
-        for target in targets[:5]:
+        for target in targets:
             sample: dict[str, Any] = {"target": target.label, "status": "ready", "reachable": False, "login": False,
                                       "privilege": None, "note": ""}
             skip = ctx.login_gate() if target.ip is not None else None
