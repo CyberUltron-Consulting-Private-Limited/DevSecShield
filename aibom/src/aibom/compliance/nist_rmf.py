@@ -12,12 +12,16 @@ from aibom.compliance.base import (
     PASS,
     CheckResult,
     Requirement,
-    has_license,
+    healthcare_profile,
+    model_components,
+    model_hashed,
+    model_licensed,
     models,
     register_check,
     register_manual,
     serving_services,
     trained_datasets,
+    vendor_accountability,
 )
 from aibom.model.result import ScanResult
 
@@ -30,7 +34,13 @@ def _r(rid: str, title: str, func: str) -> Requirement:
 
 # --- GOVERN ---------------------------------------------------------------- #
 R_GV1 = _r("GV-1", "Govern: AI risk-management policies + accountability", "GOVERN")
-R_GV2 = _r("GV-2", "Govern: serving vendor accountability (BAA-bound)", "GOVERN")
+R_GV2 = Requirement(
+    "GV-2",
+    _FW,
+    "Govern: serving vendor accountability (contract / DPA)",
+    "NIST AI RMF 1.0 GOVERN",
+    healthcare_title="Govern: serving vendor accountability (BAA-bound)",
+)
 R_GV3 = _r("GV-3", "Govern: workforce diversity + competency", "GOVERN")
 R_GV4 = _r("GV-4", "Govern: risk-aware organizational culture", "GOVERN")
 # --- MAP ------------------------------------------------------------------- #
@@ -63,6 +73,8 @@ def _gv2(r: ScanResult, req: Requirement) -> CheckResult:
             for s in serving_services(r, m)
         )
     ]
+    if not healthcare_profile(r):
+        return vendor_accountability(r, ms)
     if bad:
         return FAIL(f"{len(bad)} model(s) lack a BAA-bound serving vendor", bad)
     return PASS(
@@ -132,13 +144,20 @@ def _me2(r: ScanResult, req: Requirement) -> CheckResult:
 
 @register_check(R_ME3)
 def _me3(r: ScanResult, req: Requirement) -> CheckResult:
-    ms = models(r)
+    # every model component of the BOM, weight files included: the denominator of
+    # FREEAI-16-5 / EUAIACT-8 / T10 (QA stg4 q3 N9, the Q3-05 leftover)
+    ms = model_components(r)
     if not ms:
         return NA("no model component")
-    bad = [m.bom_ref for m in ms if not (m.hashes and has_license(m))]
+    bad = [m.bom_ref for m in ms if not (model_hashed(m) and model_licensed(r, m))]
     if bad:
-        return FAIL(f"{len(bad)} model(s) lack integrity hash or license", bad)
-    return PASS("model integrity verified (hash + license)", [m.bom_ref for m in ms])
+        return FAIL(
+            f"{len(bad)} of {len(ms)} model(s) lack integrity hash or license", bad
+        )
+    return PASS(
+        f"model integrity verified (hash + license) for all {len(ms)} model(s)",
+        [m.bom_ref for m in ms],
+    )
 
 
 # Organizational / process subcategories the AI-BOM cannot evidence -> NA.

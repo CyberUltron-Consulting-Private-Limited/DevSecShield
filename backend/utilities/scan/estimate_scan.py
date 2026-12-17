@@ -1,5 +1,6 @@
 import datetime
 import asyncio
+import re
 from typing import Annotated, Literal
 from bson import ObjectId
 from celery.result import AsyncResult
@@ -11,67 +12,171 @@ from backend.utilities.celery.celery_connection import get_celery_app, get_statu
 from rich.console import Console
 from pymongo.database import Database
 import json
-import time
 import uuid
 from backend.new_models import Scan , scan_types
 from backend.utilities.db.schemas import StartScanPayload
 from backend.utilities.scan.format_input import format_input_for_scan
 from backend.utilities.db.metadata import get_scan_metadata_for_type
+from backend.utilities.log_redaction import redact
 from celery import Celery
 console = Console()
 
-_DEBUG_LOG_PATH = "/Users/anshsinghal/Desktop/DevSecShield/.cursor/debug-dd4a33.log"
 # SAST estimation clones repos and builds embeddings; 60s was too tight (prod task ~59.6s).
 ESTIMATION_POLL_INTERVAL_SEC = 2
 ESTIMATION_POLL_MAX_ATTEMPTS = 300  # up to ~600s (multi-engine SBOM / large clones)
 
 
-def _agent_debug_log(location: str, message: str, data: dict, hypothesis_id: str, run_id: str = "pre-fix") -> None:
-    # #region agent log
-    try:
-        payload = {
-            "sessionId": "dd4a33",
-            "runId": run_id,
-            "hypothesisId": hypothesis_id,
-            "location": location,
-            "message": message,
-            "data": data,
-            "timestamp": int(time.time() * 1000),
-        }
-        with open(_DEBUG_LOG_PATH, "a", encoding="utf-8") as f:
-            f.write(json.dumps(payload) + "\n")
-    except Exception:
-        pass
-    # #endregion
+_REMOTE_BRANCH = re.compile(r"Remote branch (\S{1,255}) not found in upstream")
+
+
+def _clone_failure(text: str) -> HTTPException | None:
+    """A repository the worker could not clone ("Clone failed: ..." with git's stderr) is a wrong URL, branch or token,
+    not an outage: say which, so the customer fixes the input instead of retrying (found in the lab UI run: a typo in
+    the branch and a missing repository both came back as "Internal server error. Please try again later.").
+    Only fixed sentences and the branch the customer typed are returned, never git's output (it can name hosts)."""
+    if "clone failed" not in text.lower():
+        return None
+    branch = _REMOTE_BRANCH.search(text)
+    if branch:
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                             detail=f"The branch '{branch.group(1)[:100]}' was not found in the repository. "
+                                    "Check the branch name (leave it empty for main).")
+    lowered = text.lower()
+    if any(token in lowered for token in ("repository not found", "could not read username", "authentication failed",
+                                          "could not be found", "invalid username or", "access denied",
+                                          "requested url returned error: 403",
+                                          "requested url returned error: 404")):
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                             detail="The repository was not found or cannot be read with the given access. Check "
+                                    "the URL; a private repository needs a Personal Access Token with read access.")
+    if any(token in lowered for token in ("could not resolve host", "failed to connect", "timed out",
+                                          "connection refused", "unable to access")):
+        # 400, not 502: a proxy in front of the API may replace a 5xx body, and the customer must see this sentence
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                             detail="The scanner could not reach the repository host. Check that the host is "
+                                    "reachable from the scanner, then try again.")
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                         detail="The repository could not be cloned. Check the URL, the branch and the access token.")
+
+
+_MCP_HTTP_STATUS = re.compile(r"(?:answered HTTP|error '|HTTP/1\.[01]\" ?)\s*([1-5]\d\d)\b")
+_MCP_CHECK = " Check the server URL and the transport (SSE or streamable HTTP)."
+
+
+def _mcp_failure(text: str) -> HTTPException:
+    """Why an MCP server could not be listed, as a 400 the customer can act on (X1, Nov 11: a server URL answering 404
+    gave 500 "Credit estimation failed, please try again later"). The worker says "MCP connection failed: <reason>"
+    (helpers/tools/mcp_agent/mcp_client.py); an older worker's ExceptionGroup text is read for the same facts. Only
+    fixed sentences and the status code are returned, never the server's answer."""
+    lowered = text.lower()
+    if "address not allowed" in lowered:  # #53: the worker's connect-time address rule (DNS changed, or a redirect)
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                             detail="The MCP server URL resolves to, or redirected to, a private or reserved address. "
+                                    "Scans connect to public addresses only.")
+    code = _MCP_HTTP_STATUS.search(text)
+    if code:
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                             detail=f"The MCP server answered HTTP {code.group(1)}, so it could not be listed."
+                                    + _MCP_CHECK)
+    if any(t in lowered for t in ("timeout", "timed out")):
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                             detail="The MCP server did not answer in time (timeout). Check that it is running and "
+                                    "reachable from the internet, then try again.")
+    if any(t in lowered for t in ("unreachable", "connecterror", "connection refused", "name or service not known",
+                                  "nodename nor servname", "temporary failure in name resolution",
+                                  "unsupportedprotocol", "network is unreachable")):
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                             detail="The MCP server could not be reached. Check the server URL and that the server "
+                                    "is reachable from the internet.")
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                         detail="The URL answered, but not as an MCP server (the MCP handshake failed)." + _MCP_CHECK)
+
+
+def _dast_estimation_failure(err: object, text: str) -> HTTPException | None:
+    """Map worker DastAuthError / DastSsrfError (deserialized by Celery as dynamic exception classes) to 400."""
+    exc_name = type(err).__name__ if err is not None else ""
+    lowered = text.lower()
+    if exc_name in ("DastAuthError", "DastSsrfError") or any(
+        token in lowered
+        for token in (
+            "session verification failed",
+            "otp login",
+            "otp verification failed",
+            "address not allowed",
+            "metadata/link-local",
+            "private or reserved address",
+            "target login url could not be reached",
+        )
+    ):
+        first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), text.strip())
+        safe = redact(first_line)[:400] or "DAST authentication or target validation failed."
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=safe)
+    return None
+
+
+def _estimation_failure(task_result, scan_type: str | None = None) -> HTTPException:
+    """Zip-safety rejects and DAST/MCP auth/input errors are 400. Everything else stays a 500."""
+    err = task_result.result
+    text = str(err or "")
+    if scan_type == "dast":
+        dast_err = _dast_estimation_failure(err, text)
+        if dast_err is not None:
+            return dast_err
+    if scan_type == "mcp":
+        both = f"{text} {err!r}"
+        # the new worker's sentence, or an older worker's TaskGroup of httpx errors; anything else stays a 500
+        if any(t in both.lower() for t in ("mcp connection failed", "unhandled errors in a taskgroup",
+                                           "httpstatuserror", "connecttimeout", "connecterror", "readtimeout")):
+            return _mcp_failure(both)
+    lowered = text.lower()
+    if any(
+        token in lowered
+        for token in (
+            "zip bomb",
+            "suspicious compression",
+            "path traversal",
+            "too many files",
+            "uncompressed size exceeds",
+        )
+    ):
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=text)
+    # A corrupt, truncated, encrypted or mislabelled archive is bad input too, not an outage (found by the lab's
+    # hostile-input suite: a truncated zip and a tar.gz renamed .zip both came back as "try again later").
+    if any(token in lowered for token in ("not a zip file", "bad magic number", "truncated file header", "bad crc-32",
+                                          "password required", "is encrypted", "span multiple disks")):
+        reason = text.rsplit(":", 1)[-1].strip() or "unreadable archive"
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                             detail=f"The uploaded file is not a readable zip archive ({reason[:120]})")
+    clone = _clone_failure(text)
+    if clone is not None:
+        return clone
+    # an uploaded AI BOM the import refuses (above its caps, not CycloneDX, not JSON) is refused at the estimate with
+    # the worker's sentence, before any credit is charged (QA staging round 4, q3 N6)
+    if scan_type == "ai_bom" and any(token in lowered for token in (
+            "the uploaded ai bom is too large to import", "is not a cyclonedx json ai bom",
+            "the uploaded file is not valid json")):
+        sentence = text[text.lower().find("the uploaded"):] if "the uploaded" in lowered else text
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=sentence[:600])
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail="Credit estimation failed, please try again later",
+    )
 
 
 async def poll_for_estimated_credits ( 
     task_id: str,
     simple_app: Celery,
+    scan_type: str | None = None,
 ) -> float :
     try:
-        poll_started = time.monotonic()
-        for i in range(ESTIMATION_POLL_MAX_ATTEMPTS):
+        for _attempt in range(ESTIMATION_POLL_MAX_ATTEMPTS):
             task_result = simple_app.AsyncResult(task_id)
             if task_result.state == "FAILURE":
-                raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Credit estimation failed, please try again later")
+                raise _estimation_failure(task_result, scan_type)
             if task_result.state == "SUCCESS":
                 result = task_result.result
                 if result is None or result < 0:
                     raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Credit estimation failed, please try again later")
-                # #region agent log
-                _agent_debug_log(
-                    "estimate_scan.py:poll_for_estimated_credits",
-                    "Credit estimation poll succeeded",
-                    {
-                        "task_id": task_id,
-                        "poll_attempt": i + 1,
-                        "elapsed_sec": round(time.monotonic() - poll_started, 2),
-                        "credits": result,
-                    },
-                    hypothesis_id="A",
-                )
-                # #endregion
                 return result # here the result is a float number that represents the estimated credits consumed for the scan
             await asyncio.sleep(ESTIMATION_POLL_INTERVAL_SEC)
         # Final check: worker may finish between last sleep and timeout raise.
@@ -79,37 +184,14 @@ async def poll_for_estimated_credits (
         if task_result.state == "SUCCESS":
             result = task_result.result
             if result is not None and result >= 0:
-                # #region agent log
-                _agent_debug_log(
-                    "estimate_scan.py:poll_for_estimated_credits",
-                    "Credit estimation succeeded on final poll check",
-                    {
-                        "task_id": task_id,
-                        "elapsed_sec": round(time.monotonic() - poll_started, 2),
-                        "credits": result,
-                    },
-                    hypothesis_id="A",
-                )
-                # #endregion
                 return result
-        # #region agent log
-        _agent_debug_log(
-            "estimate_scan.py:poll_for_estimated_credits",
-            "Credit estimation poll timed out",
-            {
-                "task_id": task_id,
-                "poll_attempts": ESTIMATION_POLL_MAX_ATTEMPTS,
-                "elapsed_sec": round(time.monotonic() - poll_started, 2),
-                "final_state": task_result.state,
-            },
-            hypothesis_id="A",
-        )
-        # #endregion
+        if task_result.state == "FAILURE":
+            raise _estimation_failure(task_result, scan_type)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Credit estimation timed out, please try again later")
     except HTTPException:
         raise
     except Exception as e:
-        console.print(f"Error in polling for result of task: {e}",style="bold red")
+        console.print(f"Error in polling for result of task: {redact(str(e))}", style="bold red", markup=False)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error in polling for result of task, please try again later")
 
 
@@ -162,11 +244,11 @@ async def estimate_credits(
         
         
         # STEP [ 3 ] : =========== poll for results and return esitmated credit consumption for the scan ======================
-        credits_consumed : float = await poll_for_estimated_credits(task_id=task_result.id, simple_app=simple_app)
+        credits_consumed : float = await poll_for_estimated_credits(task_id=task_result.id, simple_app=simple_app, scan_type=scan_type)
         credits_consumed = round(credits_consumed, 2)
         return credits_consumed
     except Exception as e:
-        console.print(f"Error in estimating credits for {scan_type} scan: {e}",style="bold red")
+        console.print(f"Error in estimating credits for {scan_type} scan: {redact(str(e))}", style="bold red", markup=False)
         if isinstance(e,HTTPException):
             raise e
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error in estimating credits for scan , please try again later")

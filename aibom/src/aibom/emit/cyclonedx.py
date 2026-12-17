@@ -21,12 +21,15 @@ itself satisfy FDA / EU AI Act / HIPAA obligations.
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 import uuid
 from typing import Any, NamedTuple
 
 from aibom.emit._disclaimer import ADVISORY_DISCLAIMER as _ADVISORY_DISCLAIMER
+from aibom.emit._disclaimer import disclaimer_of
 from aibom.emit.crypto_oid import algorithm_oid
+from aibom.emit.identity import PINNED_TIMESTAMP, TOOL_NAMES, identity_for
 from aibom.emit.registry import BaseReporter, register_reporter
 from aibom.emit.validate import validate_cyclonedx
 from aibom.model.component import (
@@ -37,17 +40,22 @@ from aibom.model.component import (
 )
 from aibom.model.result import ScanResult
 
-# Tool identity stamped into metadata.tools[].
-TOOL_NAME = "clinithread-aibom"
+# Tool identity stamped into metadata.tools (aibom.emit.identity: the AI BOM name;
+# a CBOM result stamps "DevSecShield CBOM"; the version is the product release).
+TOOL_NAME = TOOL_NAMES["aibom"]
+#: a model property naming the parts of its CycloneDX entry the platform generated
+#: (comma-separated JSON paths, ``modelCard.considerations``), not an author's card
+GENERATED_PROPERTY = "aibom:generated"
+# the package version; emitted BOMs carry identity.product_version()
 TOOL_VERSION = "0.1.0"
 
 # Deterministic namespace for serial-number derivation. Stable across runs so
 # identical inventories yield identical serialNumbers (golden-file friendly).
 _SERIAL_NS = uuid.UUID("6f3c8b1e-2a4d-4f6a-9c0b-7e1d2f3a4b5c")
 
-# Pinned, deterministic timestamp when none is supplied. Keeps emit() pure and
-# golden-file stable; callers can override via aibom.properties or by post-edit.
-_DEFAULT_TIMESTAMP = "2026-06-21T00:00:00Z"
+# Pinned, deterministic timestamp when the host supplies no scan time
+# (ScanResult.generated_at). Keeps the committed goldens byte-stable.
+_DEFAULT_TIMESTAMP = PINNED_TIMESTAMP
 
 # Re-exported from the shared module so all reporters use one disclaimer string;
 # kept importable here for backward compat (cli.py imports it from cyclonedx).
@@ -75,8 +83,19 @@ class BomValidationError(Exception):
 
 
 def _serial_number(result: ScanResult) -> str:
-    """Deterministic ``urn:uuid:`` from sorted component bom-refs (uuid5)."""
+    """The BOM's ``urn:uuid:``: uuid5 of the sorted bom-refs, the scan time the host
+    stamps (``generated_at``) and the host's scan-run id (``document_id``). Two scans
+    of one inventory (two teams, two days, or the same second) are two documents with
+    two serials (QA stg3 Q3-14; review 6184914027 of #549, m4); the same scan renders
+    the same serial every time, and a result with neither (the committed goldens)
+    keeps the content-only serial."""
     seed = "|".join(result.component_bom_refs())
+    stamped = getattr(result, "generated_at", None)
+    if stamped:
+        seed = f"{seed}@{stamped}"
+    run = getattr(result, "document_id", None)
+    if run:
+        seed = f"{seed}#{run}"
     return f"urn:uuid:{uuid.uuid5(_SERIAL_NS, seed)}"
 
 
@@ -171,7 +190,12 @@ def _model_card_dict(card: ModelCard) -> dict[str, Any]:
     if c is not None:
         _add(considerations, "users", list(c.users))
         _add(considerations, "useCases", list(c.use_cases))
-        _add(considerations, "technicalLimitations", list(c.technical_limitations))
+        _add(
+            considerations,
+            "technicalLimitations",
+            list(c.technical_limitations)
+            + [f"Out of scope: {u}" for u in c.out_of_scope],
+        )
         if c.ethical_considerations:
             ethical = []
             for e in c.ethical_considerations:
@@ -227,8 +251,48 @@ def _emit_model(comp: ModelComponent) -> dict[str, Any]:
     merged.update(_model_card_clinical_props(comp.model_card))
     if comp.properties:
         merged.update(comp.properties)
+    cons = comp.model_card.considerations
+    if cons is not None and cons.derived and "considerations" in card_dict:
+        # the platform wrote this block from scan facts, no author did: a re-import
+        # must never read it as documented intended use (QA stg4 q3 N2)
+        merged[GENERATED_PROPERTY] = "modelCard.considerations"
     if merged:
         out["properties"] = _properties_list(merged)
+    evidence = _unidentified_evidence(comp.properties or {})
+    if evidence:
+        out["evidence"] = evidence
+    return out
+
+
+def _unidentified_evidence(props: dict[str, str]) -> dict[str, Any] | None:
+    """CycloneDX 1.6 ``evidence`` for a model the code uses without naming it
+    (``ChatOpenAI()``: ``model:identified`` = ``false``, #498 round 3): the name is a
+    placeholder, so its identity confidence is low, and the call is the evidence."""
+    if props.get("model:identified") != "false":
+        return None
+    call = props.get("discovery:snippet", "")
+    reason = props.get("model:unidentified_reason", "library default model applies")
+    library = props.get("model:default_from_library")
+    value = f"{call}: {reason}" + (
+        f" ({library})" if library and "library default" in reason else ""
+    )
+    out: dict[str, Any] = {
+        "identity": [
+            {
+                "field": "name",
+                "confidence": 0.1,
+                "methods": [
+                    {"technique": "source-code-analysis", "confidence": 0.1,
+                     "value": value}
+                ],
+            }
+        ]
+    }
+    sources = (props.get("discovery:sources") or props.get("discovery:source", ""))
+    locations = [s for s in sources.split(",") if _repo_relative(s)]
+    if locations:
+        # every call site of the unidentified model (review 6062066749 of #498, m1)
+        out["occurrences"] = [{"location": s} for s in locations]
     return out
 
 
@@ -270,8 +334,18 @@ def _emit_dataset(comp: DatasetComponent) -> dict[str, Any]:
 
 def _emit_plain(comp: Any, cdx_type: str) -> dict[str, Any]:
     out = _base_component(comp, cdx_type)
-    if comp.properties:
-        out["properties"] = _properties_list(comp.properties)
+    props = comp.properties or {}
+    # A crypto library row (declared or imported) and a configuration-posture fact (Terraform resource, TLS
+    # setting, ...) say where they were found in the standard place too, like a crypto asset does.
+    occurrences: list[dict[str, Any]] = []
+    if props.get("crypto:role") == "library":
+        occurrences = _occurrences(props)
+    elif "crypto:factId" in props:
+        occurrences = _fact_occurrences(props)
+    if occurrences:
+        out["evidence"] = {"occurrences": occurrences}
+    if props:
+        out["properties"] = _properties_list(props)
     return out
 
 
@@ -330,6 +404,11 @@ _FAMILY_TOKENS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("aes", ("AES",)),
     ("rc4", ("RC4", "ARCFOUR", "ARC4")),
     ("des", ("DES",)),
+    # A keyed construction that names its inner hash (HMAC-SHA256,
+    # PBKDF2-HMAC-SHA512) is that construction, never the bare hash.
+    ("pbkdf2", ("PBKDF2",)),
+    ("hkdf", ("HKDF",)),
+    ("hmac", ("HMAC",)),
     ("md5", ("MD5",)),
     ("sha3", ("SHA3", "SHA-3")),
     ("sha2", ("SHA-224", "SHA224", "SHA-256", "SHA256",
@@ -342,7 +421,6 @@ _FAMILY_TOKENS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("rsa", ("RSA",)),
     ("dsa", ("DSA",)),
     ("dh", ("DIFFIE",)),
-    ("hmac", ("HMAC",)),
     ("poly1305", ("POLY1305",)),
 )
 
@@ -476,6 +554,8 @@ def _synth_algorithm(
     primitive: str,
     key_size: int | None = None,
     curve: str | None = None,
+    *,
+    derived_from: str,
 ) -> str:
     """Add a minimal algorithm crypto-asset to the synthesis sink; return its ref.
 
@@ -483,11 +563,17 @@ def _synth_algorithm(
     NOT already in the source inventory, so the certificate remains self-describing
     (the cbomkit-theia ``certificates``-plugin behavior, clean-room). Deterministic:
     keyed by ``bom_ref`` so repeated resolutions collapse to one component.
+
+    The component is DERIVED (``crypto:derived=true``, ``crypto:derivedFrom=<certificate ref>``): it was not
+    found in source on its own, has no location and carries no finding of its own, so a reader (or a scorer)
+    never counts it as a separate detection.
     """
     if bom_ref not in synth:
         props: dict[str, str] = {
             "crypto:assetType": "algorithm",
             "crypto:primitive": primitive,
+            "crypto:derived": "true",
+            "crypto:derivedFrom": derived_from,
         }
         algo: dict[str, Any] = {"primitive": primitive}
         if key_size is not None:
@@ -608,6 +694,7 @@ def _certificate_properties(
                 "pke",
                 key_size,
                 curve,
+                derived_from=comp_ref,
             )
         certp["subjectPublicKeyRef"] = key_ref
 
@@ -634,7 +721,7 @@ def _signature_ref(
             ref = _find_hash_ref(index, display)
             if ref is None:
                 ref = _synth_algorithm(
-                    synth, f"{comp_ref}-sigalg", display, "hash"
+                    synth, f"{comp_ref}-sigalg", display, "hash", derived_from=comp_ref
                 )
             return ref
     # No standalone digest (Ed25519 / RSASSA-PSS) -> the key algorithm signs.
@@ -780,7 +867,9 @@ def _emit_crypto_asset(
             _add(
                 crypto,
                 "oid",
-                algorithm_oid(
+                # the graph's crypto:oid (cbom.normalize.stamp_algorithm_oids) when the
+                # pipeline stamped it
+                props.get("crypto:oid") or algorithm_oid(
                     comp.name,
                     props.get("crypto:primitive"),
                     key_size,
@@ -790,9 +879,66 @@ def _emit_crypto_asset(
                 ),
             )
         out["cryptoProperties"] = crypto
+    occurrences = _occurrences(props)
+    if occurrences:
+        out["evidence"] = {"occurrences": occurrences}
     if props:
         out["properties"] = _properties_list(props)
     return out
+
+
+_MAX_EVIDENCE_OCCURRENCES = 50
+
+
+def _repo_relative(src: str) -> bool:
+    """A repository-relative source path (never a host path, a URL or a ``..`` escape)."""
+    return bool(src) and not src.startswith(("/", "\\")) and "://" not in src and \
+        ".." not in src.replace("\\", "/").split("/")
+
+
+_SOURCE_WITH_LINE = re.compile(r"^(?P<path>.+?):(?P<line>\d+)$")
+
+
+def _occurrences(props: dict[str, str]) -> list[dict[str, Any]]:
+    """CycloneDX 1.6 ``evidence.occurrences`` (file + line) from the occurrence pass, so other CBOM tools and
+    reviewers read the locations in the standard place.  Only repository-relative source paths (never a host path
+    or URL).  A source recorded as ``path:line`` (Kubernetes, key specs) gives the path as the location and the
+    line as the line; a source whose line is not known (an archive member, a package database) is a location
+    alone."""
+    src = props.get("discovery:source") or ""
+    own = _SOURCE_WITH_LINE.match(src)
+    if own:
+        src = own.group("path")
+    if not _repo_relative(src):
+        return []
+    lines = [int(x) for x in (props.get("crypto:occurrences") or props.get("crypto:line") or "").split(",")
+             if x.strip().isdigit() and int(x) > 0]
+    if not lines and own and int(own.group("line")) > 0:
+        lines = [int(own.group("line"))]
+    out: list[dict[str, Any]] = [{"location": src, "line": n} for n in lines[:_MAX_EVIDENCE_OCCURRENCES]]
+    if not out:
+        return [{"location": src}]
+    # Where else the same usage shows: the constant of another file that spells the algorithm
+    # (``crypto:definedAt``) and the other modules that call the helper using it (``crypto:calledFrom``).
+    for prop, context in (("crypto:definedAt", "value defined here"),
+                          ("crypto:calledFrom", "called from here")):
+        for item in (props.get(prop) or "").split(","):
+            path, _, line = item.strip().rpartition(":")
+            if path and line.isdigit() and int(line) > 0 and _repo_relative(path) and \
+                    len(out) < _MAX_EVIDENCE_OCCURRENCES:
+                out.append({"location": path, "line": int(line), "additionalContext": context})
+    return out
+
+
+def _fact_occurrences(props: dict[str, str]) -> list[dict[str, Any]]:
+    """The file and line a configuration-posture fact was read from (``crypto:factPath`` / ``crypto:factLine``)."""
+    src = props.get("crypto:factPath") or ""
+    line = str(props.get("crypto:factLine") or "")
+    if not _repo_relative(src):
+        return []
+    if not line.isdigit() or int(line) < 1:
+        return [{"location": src}]
+    return [{"location": src, "line": int(line)}]
 
 
 def _emit_component(
@@ -815,26 +961,187 @@ def _emit_component(
 
 
 # --------------------------------------------------------------------------- #
+# AI services (CycloneDX 1.6 ``services[]``)
+# --------------------------------------------------------------------------- #
+
+#: Component kinds rendered as CycloneDX services rather than components.
+SERVICE_KINDS = frozenset({"service", "cloud_service", "endpoint"})
+
+# What crosses an AI inference service boundary: the prompt / input context goes
+# out, the model output comes back. The data classification is not knowable from
+# code, so it is stated as not assessed rather than guessed.
+_AI_DATA_FLOW = {
+    "flow": "bi-directional",
+    "classification": "not-assessed",
+    "description": "Prompts and input context are sent to the service; model "
+    "output is returned.",
+}
+
+
+def _emit_service(comp: Any) -> dict[str, Any]:
+    """Serialize a service / cloud_service / endpoint as a CycloneDX service.
+
+    ``service:endpoint`` -> ``endpoints``; ``service:authenticated`` ->
+    ``authenticated``; ``service:trust_zone`` -> ``trustZone`` and
+    ``x-trust-boundary`` (an external service is across a trust boundary). Facts
+    the scan did not establish are left out, never defaulted.
+    """
+    props = dict(comp.properties or {})
+    out: dict[str, Any] = {"bom-ref": comp.bom_ref}
+    publisher = (comp.publisher or "").strip()
+    if publisher and publisher.lower() != "local":
+        out["provider"] = {"name": publisher}
+    out["name"] = comp.name
+    _add(out, "version", comp.version)
+    endpoint = props.get("service:endpoint")
+    if endpoint:
+        out["endpoints"] = [endpoint]
+    auth = props.get("service:authenticated")
+    if auth in ("true", "false"):
+        out["authenticated"] = auth == "true"
+    zone = props.get("service:trust_zone")
+    if zone in ("external", "local"):
+        out["x-trust-boundary"] = zone == "external"
+        out["trustZone"] = zone
+    if endpoint or comp.kind == "cloud_service":
+        out["data"] = [dict(_AI_DATA_FLOW)]
+    _add(out, "licenses", comp.licenses)
+    if comp.external_references:
+        out["externalReferences"] = [
+            _external_reference(r) for r in comp.external_references
+        ]
+    props.setdefault("aibom:service_kind", comp.kind)
+    out["properties"] = _properties_list(props)
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # Public API
 # --------------------------------------------------------------------------- #
 
 
-def _dependencies(result: ScanResult) -> list[dict[str, Any]]:
-    """Collapse typed edges into CycloneDX ``dependencies[]`` (ref -> dependsOn).
+def _crypto_refs(node: Any) -> list[str]:
+    """Every bom-ref a CycloneDX ``cryptoProperties`` subtree links to (``*Ref``
+    fields, protocol ``cryptoRefArray``, cipher-suite ``algorithms``)."""
+    out: list[str] = []
+    if isinstance(node, dict):
+        for key, val in node.items():
+            if isinstance(val, str) and key.endswith("Ref"):
+                out.append(val)
+            elif key in ("cryptoRefArray", "algorithms") and isinstance(val, list):
+                out.extend(v for v in val if isinstance(v, str))
+            else:
+                out.extend(_crypto_refs(val))
+    elif isinstance(node, list):
+        for item in node:
+            out.extend(_crypto_refs(item))
+    return out
 
-    CycloneDX has a single ``dependsOn`` relation, so every out-edge of a
-    component (``trained_on``, ``depends_on``, ...) becomes a dependsOn target.
+
+def crypto_provides(result: ScanResult) -> list[tuple[str, str]]:
+    """``(library bom-ref, algorithm bom-ref)``: which crypto library "provides"
+    (implements) which algorithm. The one rule for CycloneDX ``dependencies`` and the
+    crypto graph (``normalize._crypto_graph``), so the two never disagree (second
+    review of #491, M-C).
+
+    An algorithm is provided by the library its ``crypto:detectedBy`` names (the API
+    call that fixed it: hashlib's ``scrypt`` is never pyca's, argon2-cffi's Argon2
+    never pyca's); only an algorithm whose detector names no library in the BOM (a
+    literal-only sighting) falls back to every crypto library its file imports
+    (``crypto:libraries``). A library never provides a salt, an IV, a key or a
+    certificate."""
+    libraries = {
+        (c.name or "").lower(): c.bom_ref
+        for c in result.components
+        if c.kind == "framework"
+        and (c.properties or {}).get("crypto:role") == "library"
+    }
+    out: list[tuple[str, str]] = []
+    for c in result.components:
+        props = c.properties or {}
+        if c.kind != "crypto_asset" or props.get("crypto:assetType") != "algorithm":
+            continue
+        named = libraries.get((props.get("crypto:detectedBy") or "").strip().lower())
+        labels = [named] if named else [
+            libraries.get(label.strip().lower())
+            for label in (props.get("crypto:libraries") or "").split(",")
+        ]
+        for lib in labels:
+            if lib and lib != c.bom_ref and (lib, c.bom_ref) not in out:
+                out.append((lib, c.bom_ref))
+    return out
+
+
+def _dependencies(
+    result: ScanResult, components: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
+    """CycloneDX 1.6 ``dependencies[]``: ``dependsOn`` ("uses") and ``provides``
+    ("implements").
+
+    Every typed scanner edge becomes a ``dependsOn`` target (CycloneDX has one
+    dependency relation). For a CBOM the crypto graph is also read off the
+    inventory itself, so the document carries the lineage a reviewer needs:
+    an asset uses what its ``cryptoProperties`` link to (certificate -> signature
+    algorithm, protocol -> cipher suites), a construction uses the primitives it
+    was derived from / built on (Fernet -> AES-128-CBC + HMAC-SHA256, PBKDF2 ->
+    its salt), and a crypto library ``provides`` the algorithms in the files that
+    import it.
     """
-    grouped: dict[str, list[str]] = {}
-    for edge in result.edges:
-        grouped.setdefault(edge.src, [])
-        if edge.dst not in grouped[edge.src]:
-            grouped[edge.src].append(edge.dst)
+    present = {c.bom_ref for c in result.bom_components()}
+    present |= {
+        str(c.get("bom-ref")) for c in components or [] if c.get("bom-ref")
+    }
+    uses: dict[str, list[str]] = {}
+    provides: dict[str, list[str]] = {}
+
+    def add(table: dict[str, list[str]], src: str, dst: str) -> None:
+        if src == dst or src not in present or dst not in present:
+            return
+        bucket = table.setdefault(src, [])
+        if dst not in bucket:
+            bucket.append(dst)
+
+    for edge in result.bom_edges():  # never an edge to a model mention (QA3 N3)
+        uses.setdefault(edge.src, [])
+        if edge.dst not in uses[edge.src]:
+            uses[edge.src].append(edge.dst)
+    for comp in components or []:
+        ref = comp.get("bom-ref")
+        if isinstance(ref, str) and isinstance(comp.get("cryptoProperties"), dict):
+            for target in _crypto_refs(comp["cryptoProperties"]):
+                add(uses, ref, target)
+    crypto = [c for c in result.components if c.kind == "crypto_asset"]
+    by_name_file = {
+        ((c.name or "").lower(), (c.properties or {}).get("discovery:source")):
+        c.bom_ref
+        for c in crypto
+    }
+    for c in crypto:
+        props = c.properties or {}
+        parent = props.get("crypto:derivedFrom")
+        if parent:
+            add(uses, parent, c.bom_ref)
+        prf = props.get("crypto:kdfPrf") or props.get("crypto:innerDigest") or ""
+        digest = re.sub(r"^HMAC-SHA-?(\d+)$", r"SHA-\1", prf.upper())
+        # PBKDF2-HMAC-SHA256 uses the SHA-256 asset of its file
+        if digest != prf.upper():
+            hit = by_name_file.get((digest.lower(), props.get("discovery:source")))
+            if hit:
+                add(uses, c.bom_ref, hit)
+        source = props.get("discovery:source")
+        for used_by in (props.get("crypto:usedBy") or "").split(","):
+            hit = by_name_file.get((used_by.strip().lower(), source))
+            if hit:
+                add(uses, hit, c.bom_ref)
+    for lib, algorithm in crypto_provides(result):
+        add(provides, lib, algorithm)
     deps = []
-    for ref in sorted(grouped):
+    for ref in sorted(set(uses) | set(provides)):
         entry: dict[str, Any] = {"ref": ref}
-        if grouped[ref]:
-            entry["dependsOn"] = sorted(grouped[ref])
+        if uses.get(ref):
+            entry["dependsOn"] = sorted(uses[ref])
+        if provides.get(ref):
+            entry["provides"] = sorted(provides[ref])
         deps.append(entry)
     return deps
 
@@ -846,9 +1153,10 @@ def emit_cyclonedx(result: ScanResult) -> dict[str, Any]:
     ``emit_and_validate`` (or call ``validate_cyclonedx`` yourself) to enforce
     the build-failure rule.
     """
+    identity = identity_for(result)
     metadata: dict[str, Any] = {
-        "timestamp": _DEFAULT_TIMESTAMP,
-        "tools": [{"name": TOOL_NAME, "version": TOOL_VERSION}],
+        "timestamp": identity.timestamp,
+        "tools": identity.cyclonedx_tools(),
         "component": {
             "type": result.subject.type,
             "name": result.subject.name,
@@ -857,16 +1165,49 @@ def emit_cyclonedx(result: ScanResult) -> dict[str, Any]:
     _add(metadata["component"], "version", result.subject.version)
 
     bom_props = dict(result.properties)
-    bom_props.setdefault("regulatory:disclaimer", ADVISORY_DISCLAIMER)
-    metadata["properties"] = _properties_list(bom_props)
+    # configuration mentions (an algorithm named in a label, a comparison, an Enum
+    # member ...; not counted): the count, and one ``crypto:configMention`` property
+    # per listed mention (CycloneDX properties may repeat a name)
+    evidence = bom_props.pop("crypto:configEvidence", None)
+    mentions: list[dict[str, Any]] = []
+    if evidence:
+        with contextlib.suppress(ValueError, TypeError):
+            mentions = [m for m in json.loads(evidence) if isinstance(m, dict)]
+    bom_props.setdefault("regulatory:disclaimer", disclaimer_of(result))
+    metadata["properties"] = _properties_list(bom_props) + [
+        # file:line and the algorithm token only: no source text in a signed,
+        # distributed BOM (review 6063599094); the API and the PDF keep the text
+        {
+            "name": "crypto:configMention",
+            "value": json.dumps(
+                {k: m.get(k) for k in ("location", "line", "algorithm")}, sort_keys=True
+            ),
+        }
+        for m in mentions
+    ] + [
+        # the model names only listed in a catalog / document / test: evidence of the
+        # application's declared catalogue, one property per name, never a model
+        # component (QA3 N3); name, kind of mention and file only, no source text
+        {"name": "aibom:modelMention", "value": json.dumps(m, sort_keys=True)}
+        for m in result.model_mentions()
+    ]
 
     # C9 crypto dependency graph: index the algorithm assets once so certificate/
     # protocol/material assets resolve their *Ref / cryptoRefArray links. Only a
     # certificate naming an algorithm ABSENT from the inventory adds a synthesized
     # asset (kept in ``synth``, appended after the scanned components).
-    index = _algorithm_index(result.components)
+    # a model only named in a catalog / doc / test is not a component (QA3 N3)
+    listed = result.bom_components()
+    index = _algorithm_index(listed)
     synth: dict[str, dict[str, Any]] = {}
-    components = [_emit_component(c, index, synth) for c in result.components]
+    # AI services and endpoints are CycloneDX ``services`` (endpoints, auth, trust
+    # boundary, data flow), not application components.
+    services = [_emit_service(c) for c in listed if c.kind in SERVICE_KINDS]
+    components = [
+        _emit_component(c, index, synth)
+        for c in listed
+        if c.kind not in SERVICE_KINDS
+    ]
     components.extend(synth[ref] for ref in sorted(synth))
 
     bom: dict[str, Any] = {
@@ -877,8 +1218,10 @@ def emit_cyclonedx(result: ScanResult) -> dict[str, Any]:
         "metadata": metadata,
         "components": components,
     }
+    if services:
+        bom["services"] = services
 
-    deps = _dependencies(result)
+    deps = _dependencies(result, components)
     if deps:
         bom["dependencies"] = deps
 
@@ -914,6 +1257,7 @@ __all__ = [
     "CyclonedxReporter",
     "emit_cyclonedx",
     "emit_and_validate",
+    "GENERATED_PROPERTY",
     "TOOL_NAME",
     "TOOL_VERSION",
     "ADVISORY_DISCLAIMER",

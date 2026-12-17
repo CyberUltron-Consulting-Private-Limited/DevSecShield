@@ -116,9 +116,12 @@ def test_chain_edge_links_leaf_to_issuer() -> None:
 
 
 def test_sha1_signed_cert_flagged() -> None:
+    # weak-sha1.crt is SELF-signed: its own SHA-1 signature is never verified -> CERT_SELF_SIGNED (Low), aligned
+    # with the scan node; a CA-issued SHA-1 certificate keeps WEAK_CERTIFICATE_SIGNATURE (unit test above)
     result = _scan()
     cert = _cert_by_source(result, "weak-sha1.crt")
-    assert WEAK_CERTIFICATE_SIGNATURE in _codes_for(result, cert.bom_ref)
+    codes = _codes_for(result, cert.bom_ref)
+    assert "CERT_SELF_SIGNED" in codes and WEAK_CERTIFICATE_SIGNATURE not in codes
 
 
 def test_undersized_key_cert_flagged() -> None:
@@ -131,7 +134,8 @@ def test_self_signed_leaf_flagged() -> None:
     result = _scan()
     cert = _cert_by_source(result, "selfsigned-leaf.crt")
     codes = _codes_for(result, cert.bom_ref)
-    assert SELF_SIGNED_LEAF in codes
+    # integrator decision: CERT_SELF_SIGNED at Low (like the scan node), no longer SELF_SIGNED_LEAF at Medium
+    assert "CERT_SELF_SIGNED" in codes and SELF_SIGNED_LEAF not in codes
     # A self-signed leaf with a strong SHA-256 signature is not a sig weakness.
     assert WEAK_CERTIFICATE_SIGNATURE not in codes
 
@@ -162,11 +166,9 @@ def test_certificate_findings_stack_all_weaknesses() -> None:
         }
     )
     codes = {c for c, _s, _m in certificate_findings(comp)}
-    assert codes == {
-        WEAK_CERTIFICATE_SIGNATURE,
-        WEAK_CERTIFICATE_KEY,
-        SELF_SIGNED_LEAF,
-    }
+    # a SHA-1 SELF-signature is not a weak signature: the leaf is CERT_SELF_SIGNED (Low) instead of
+    # WEAK_CERTIFICATE_SIGNATURE + SELF_SIGNED_LEAF (aligned with the scan node)
+    assert codes == {"CERT_SELF_SIGNED", WEAK_CERTIFICATE_KEY}
     # ...and stacks on top of expiry (a truly broken, expired, self-signed cert).
     expired = _cert_comp(
         **{
@@ -178,6 +180,47 @@ def test_certificate_findings_stack_all_weaknesses() -> None:
     sig = certificate_findings(expired)
     assert exp is not None and exp[0] == EXPIRED_CERTIFICATE
     assert {c for c, _s, _m in sig} == {WEAK_CERTIFICATE_SIGNATURE}
+
+
+def test_self_signed_sha1_is_low_self_signed_not_a_weak_signature() -> None:
+    """Aligned with the scan node (owner: keep, and say so; integrator: align): a self-signed certificate's own SHA-1
+    signature is never verified, so there is no weak-signature finding; it is CERT_SELF_SIGNED at Low with the
+    policy text.  A CA-issued SHA-1 certificate stays High.  An MD5 self-signature stays a weak signature."""
+    from aibom.cbom.weakness import CERT_SELF_SIGNED, WEAK_CERT_SIGNATURE, cert_weakness_findings
+
+    sha1 = {"crypto:signatureAlgorithm": "sha1WithRSAEncryption", "crypto:publicKeyAlgorithm": "rsaEncryption",
+            "crypto:keySize": "2048"}
+    for ca in ("true", "false"):  # a self-signed root and a self-signed leaf
+        own = _cert_comp(**{**sha1, "crypto:selfSigned": "true", "crypto:isCertificateAuthority": ca})
+        found = {c: (s, m) for c, s, m in certificate_findings(own)}
+        assert set(found) == {CERT_SELF_SIGNED}, found
+        severity, text = found[CERT_SELF_SIGNED]
+        assert severity == "note"  # Low
+        assert "deliberately not reported as a weak SHA-1 signature" in text and "SHA-256" in text
+        assert not [c for c, _s, _m in cert_weakness_findings(own, date(2026, 6, 29)) if c == WEAK_CERT_SIGNATURE]
+    issued = _cert_comp(**{**sha1, "crypto:selfSigned": "false"})
+    assert [(c, s) for c, s, _m in certificate_findings(issued)] == [(WEAK_CERTIFICATE_SIGNATURE, "error")]
+    md5_self = _cert_comp(**{**sha1, "crypto:signatureAlgorithm": "md5WithRSAEncryption", "crypto:selfSigned": "true"})
+    assert WEAK_CERTIFICATE_SIGNATURE in {c for c, _s, _m in certificate_findings(md5_self)}
+
+
+def test_every_self_signed_leaf_is_low_cert_self_signed_like_the_scan_node() -> None:
+    """Integrator decision: a self-signed leaf (CA:FALSE) is CERT_SELF_SIGNED at Low whatever its hash (a SHA-256
+    one was Medium SELF_SIGNED_LEAF while a SHA-1 one was Low).  Weak keys and MD5/MD2 signatures keep their own
+    findings and severity."""
+    from aibom.cbom.weakness import CERT_SELF_SIGNED
+
+    leaf = {"crypto:selfSigned": "true", "crypto:isCertificateAuthority": "false",
+            "crypto:publicKeyAlgorithm": "rsaEncryption", "crypto:keySize": "2048"}
+    sha256 = {c: s for c, s, _m in certificate_findings(_cert_comp(**{**leaf, "crypto:signatureAlgorithm":
+                                                                         "sha256WithRSAEncryption"}))}
+    assert sha256 == {CERT_SELF_SIGNED: "note"}
+    md5 = {c: s for c, s, _m in certificate_findings(_cert_comp(**{**leaf, "crypto:signatureAlgorithm":
+                                                                      "md5WithRSAEncryption"}))}
+    assert md5 == {CERT_SELF_SIGNED: "note", WEAK_CERTIFICATE_SIGNATURE: "error"}
+    weak_key = {c: s for c, s, _m in certificate_findings(_cert_comp(**{
+        **leaf, "crypto:keySize": "1024", "crypto:signatureAlgorithm": "sha256WithRSAEncryption"}))}
+    assert weak_key == {CERT_SELF_SIGNED: "note", WEAK_CERTIFICATE_KEY: "error"}
 
 
 def test_certificate_findings_empty_for_strong_ca() -> None:

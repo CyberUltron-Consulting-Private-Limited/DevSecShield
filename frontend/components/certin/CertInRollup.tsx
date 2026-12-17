@@ -6,10 +6,12 @@
  */
 
 import { useMemo, useState } from "react";
+import { useIsMobile } from "@/hooks/use-mobile";
 import {
   Bar,
   BarChart,
   CartesianGrid,
+  LabelList,
   XAxis,
   YAxis,
 } from "recharts";
@@ -22,6 +24,8 @@ import {
 } from "@/components/ui/card";
 import {
   ChartContainer,
+  ChartLegend,
+  ChartLegendContent,
   ChartTooltip,
   ChartTooltipContent,
   type ChartConfig,
@@ -36,6 +40,7 @@ import {
   type CertInRollupData,
 } from "@/components/certin/certinShared";
 import type { RelatedFindingFields } from "@/utils/relatedFindingMatch";
+import { segmentLabel } from "@/components/rbi/RbiCsfRollup";
 
 export type { CertInRollupData } from "@/components/certin/certinShared";
 
@@ -75,6 +80,8 @@ export function CertInRollup({
   }, [rollup]);
 
   const [active, setActive] = useState<string | null>(null);
+  // phones: a narrower label column (labels wrap), so the bars keep most of the card (staging QA N6: ~30 px bars)
+  const narrow = useIsMobile();
 
   if (dims.length === 0) return null;
 
@@ -138,11 +145,11 @@ export function CertInRollup({
             No CERT-In verdicts yet — run an AI BOM, CBOM, or SBOM scan
           </p>
         ) : (
-          <ChartContainer config={cfg} className="aspect-auto h-[280px] w-full">
+          <ChartContainer config={cfg} className="aspect-auto h-[320px] w-full">
             <BarChart
               data={chartData}
               layout="vertical"
-              margin={{ top: 4, right: 16, bottom: 4, left: 8 }}
+              margin={{ top: 4, right: narrow ? 4 : 16, bottom: 4, left: narrow ? 0 : 8 }}
             >
               <CartesianGrid
                 horizontal={false}
@@ -152,12 +159,14 @@ export function CertInRollup({
               <YAxis
                 dataKey="name"
                 type="category"
-                width={220}
+                width={narrow ? 104 : 220}
                 tickLine={false}
                 axisLine={false}
                 className="text-xs"
               />
               <ChartTooltip content={<ChartTooltipContent />} />
+              {/* what each colour means and how many: the bars alone said neither (pre-staging QA round 3, N18) */}
+              <ChartLegend content={<ChartLegendContent className="flex-wrap gap-x-3 gap-y-1 text-xs [&>div]:whitespace-nowrap" />} />
               {(
                 [
                   "pass",
@@ -182,7 +191,10 @@ export function CertInRollup({
                   }
                   cursor="pointer"
                   onClick={(_, idx) => setActive(chartData[idx]?.key ?? null)}
-                />
+                >
+                  <LabelList dataKey={k} position="center" className="fill-white text-[10px] font-medium"
+                             formatter={segmentLabel} />
+                </Bar>
               ))}
             </BarChart>
           </ChartContainer>

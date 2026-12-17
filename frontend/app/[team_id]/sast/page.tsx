@@ -30,14 +30,18 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
+import { RISK_TIER_LABELS, matchesRiskTier, postureOf, postureScore, postureSortValue, riskCellHint, riskCellText, riskScopeNames, riskScopeText, riskTone } from "@/utils/riskPosture";
 import { Plus, MoreVertical, Pencil, Trash2, RefreshCcw, Loader2, Eye, Play, CheckCircle, XCircle, CalendarPlus, CalendarCheck, Search, X, GitBranch, FileArchive, AlertTriangle, TrendingUp, TrendingDown, Bug, Shield, CircleDot, Timer, Clock, Crosshair, Activity, Percent, DollarSign, Check, ChevronDown, ChevronRight, Filter, ArrowUpDown, Info } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
+import { singleFlight } from "@/utils/single_flight";
 import { SastConversation, deleteSastConversation, getSastConversations, renameSastConversation, createSastConversation } from "@/utils/backend_api";
 import type { ScanListDashboardData } from "@/utils/backend_api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
 import { showErrorToast } from "@/utils/error-handler";
 import { formatDateIst as formatDate, formatChartDateIst } from "@/utils/datetime";
+import { fixRateText, fixRateTitle } from "@/utils/fixRate";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -76,10 +80,12 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { IfAllowed } from "@/components/rbac/team-access";
+import { criticalFixedPct } from "@/components/cbom/remediationKpis";
 
-type ScanStatus = "pending" | "started" | "retry" | "failure" | "success" | "not_started";
+type ScanStatus = "pending" | "started" | "retry" | "failure" | "success" | "not_started" | "cancelled";
 
-/** Risk score tiers for filtering: Critical ≥9, High 7–9, Medium 5–7, Low <5 */
+/** Risk score tiers for filtering: on the 0-100 grade bands (utils/riskPosture.ts) */
 type RiskScoreFilter = "all" | "critical" | "high" | "medium" | "low";
 type ScanTypeFilter = "all" | "github" | "gitlab" | "bitbucket" | "zip_file";
 type TableSortBy =
@@ -93,22 +99,14 @@ type TableSortBy =
   | "credits_desc"
   | "credits_asc";
 
+/** The scan's one 0-100 risk score (risk_posture), as its tile, its results page and its PDF; null: no score. The
+ * list's own ``risk_score`` (a weighted sum) is never read as it. */
 function getDisplayRiskScore(c: SastConversation): number | null {
-  if (!c.risk_data || c.risk_score == null) return null;
-  const rd = c.risk_data;
-  const total = rd.total_critical + rd.total_high + rd.total_medium + rd.total_low;
-  if (total === 0) return null;
-  return Math.round(Math.min(10, Math.max(0, (c.risk_score / total / 4) * 10)) * 10) / 10;
+  return postureScore(c);
 }
 
 function matchesRiskScoreFilter(score: number | null, filter: RiskScoreFilter): boolean {
-  if (filter === "all") return true;
-  if (score == null) return false;
-  if (filter === "critical") return score >= 9;
-  if (filter === "high") return score >= 7 && score < 9;
-  if (filter === "medium") return score >= 5 && score < 7;
-  if (filter === "low") return score < 5;
-  return true;
+  return matchesRiskTier(score, filter);
 }
 
 const RISK_SCORE_LABELS: Record<RiskScoreFilter, string> = {
@@ -211,32 +209,16 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
     not_started: { label: "Not Started", color: "hsl(270 50% 60%)" },
   } satisfies ChartConfig;
 
-  // ── Average Risk Score (from backend or derived from riskTotals) ──
-  const { averageRiskScore, totalIssues, criticalCount } = useMemo(() => {
-    if (
-      dashboardData.average_risk_score !== undefined &&
-      dashboardData.total_issues !== undefined &&
-      dashboardData.critical_count !== undefined
-    ) {
-      return {
-        averageRiskScore: dashboardData.average_risk_score,
-        totalIssues: dashboardData.total_issues,
-        criticalCount: dashboardData.critical_count,
-      };
+  // ── Risk score: the one 0-100 score over the team's findings (backend risk_posture), as the rows and the PDFs ──
+  const { totalIssues, criticalCount } = useMemo(() => {
+    if (dashboardData.total_issues !== undefined && dashboardData.critical_count !== undefined) {
+      return { totalIssues: dashboardData.total_issues, criticalCount: dashboardData.critical_count };
     }
     const critical = riskTotals.find((r) => r.severity === "Critical")?.count ?? 0;
-    const high = riskTotals.find((r) => r.severity === "High")?.count ?? 0;
-    const medium = riskTotals.find((r) => r.severity === "Medium")?.count ?? 0;
-    const low = riskTotals.find((r) => r.severity === "Low")?.count ?? 0;
-    const total = critical + high + medium + low;
-    const weighted = total > 0 ? (critical * 4 + high * 3 + medium * 2 + low * 1) / total : 0;
-    const score = Math.min(10, Math.max(0, (weighted / 4) * 10));
-    return {
-      averageRiskScore: Math.round(score * 10) / 10,
-      totalIssues: total,
-      criticalCount: critical,
-    };
-  }, [riskTotals, dashboardData.average_risk_score, dashboardData.total_issues, dashboardData.critical_count]);
+    const total = riskTotals.reduce((acc, r) => acc + (r.count ?? 0), 0);
+    return { totalIssues: total, criticalCount: critical };
+  }, [riskTotals, dashboardData.total_issues, dashboardData.critical_count]);
+  const teamPosture = postureOf(dashboardData);
 
   // ── OWASP by category (from backend or fallback from raw_scan_data) ──
   const owaspByCategory = useMemo(() => {
@@ -340,15 +322,6 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
       .slice(0, 8);
   }, [scansListData, dashboardData.policy_compliance]);
 
-  const overallComplianceScore = useMemo(() => {
-    if (dashboardData.overall_compliance_score !== undefined) {
-      return dashboardData.overall_compliance_score;
-    }
-    if (policyCompliance.length === 0) return 0;
-    const sum = policyCompliance.reduce((acc, p) => acc + p.compliance, 0);
-    return Math.round((sum / policyCompliance.length) * 10) / 10;
-  }, [policyCompliance, dashboardData.overall_compliance_score]);
-
   // ── By language (from backend or fallback from scan_metadata.app_lang) ──
   const byLanguage = useMemo(() => {
     if (dashboardData.by_language && dashboardData.by_language.length > 0) {
@@ -401,7 +374,9 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
         repoUrl: r.repo_url ?? null,
         zipFileUsed: r.zip_file_used,
         issues: r.issues,
-        riskScore: r.risk_score,
+        // the scan's one 0-100 risk score (risk_posture); an older backend's row has none: "—", toned grey (null)
+        riskScore: postureScore(r),
+        riskText: riskCellText(r),
         trend: r.trend,
         language: r.language,
       }));
@@ -427,10 +402,6 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
         const appLang = meta?.app_lang?.toLowerCase() ?? "unknown";
         const displayLang = langDisplay[appLang] ?? appLang.charAt(0).toUpperCase() + appLang.slice(1);
         const total = (rd.total_critical ?? 0) + (rd.total_high ?? 0) + (rd.total_medium ?? 0) + (rd.total_low ?? 0);
-        const weighted = total > 0
-          ? ((rd.total_critical ?? 0) * 4 + (rd.total_high ?? 0) * 3 + (rd.total_medium ?? 0) * 2 + (rd.total_low ?? 0) * 1) / total
-          : 0;
-        const score = Math.min(10, Math.max(0, (weighted / 4) * 10));
         const repoUrl = meta?.repo_url;
         const zipFileUsed = !!meta?.zip_file_used;
         const repoName = repoUrl
@@ -441,12 +412,13 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
           repoUrl: repoUrl ?? null,
           zipFileUsed,
           issues: total,
-          riskScore: Math.round(score * 10) / 10,
+          riskScore: postureScore(s),
+          riskText: riskCellText(s),
           trend: "—" as string,
           language: displayLang,
         };
       })
-      .sort((a, b) => b.riskScore - a.riskScore)
+      .sort((a, b) => (b.riskScore ?? -1) - (a.riskScore ?? -1))
       .slice(0, 5);
   }, [scansListData, dashboardData.top_repos_by_risk]);
 
@@ -470,7 +442,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                 <CircleDot className="h-4 w-4 text-zinc-500 dark:text-zinc-400" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Not Started</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Not Started <InfoTip id="sast.kpi.not_started" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.not_started_scans}</p>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">Idle</p>
               </div>
@@ -484,7 +456,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                 <Timer className="h-4 w-4 text-blue-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Pending</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Pending <InfoTip id="sast.kpi.pending" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.pending_scans}</p>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">Queued</p>
               </div>
@@ -498,7 +470,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                 <Play className="h-4 w-4 text-blue-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Started</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Started <InfoTip id="sast.kpi.started" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.started_scans}</p>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">In progress</p>
               </div>
@@ -512,7 +484,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                 <CheckCircle className="h-4 w-4 text-green-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Success</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Success <InfoTip id="sast.kpi.success" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.success_scans}</p>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">Completed</p>
               </div>
@@ -526,7 +498,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                 <XCircle className="h-4 w-4 text-red-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Failure</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Failure <InfoTip id="sast.kpi.failure" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.failure_scans}</p>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">Failed</p>
               </div>
@@ -540,7 +512,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                 <CalendarPlus className="h-4 w-4 text-amber-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Created today</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Created today <InfoTip id="sast.kpi.created_today" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.scans_created_today}</p>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">New scans</p>
               </div>
@@ -554,9 +526,9 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                 <CalendarCheck className="h-4 w-4 text-amber-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Updated today</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Updated today <InfoTip id="sast.kpi.updated_today" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.scans_updated_today}</p>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">Last 24h</p>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">Since 00:00 UTC</p>
               </div>
             </div>
           </CardContent>
@@ -564,13 +536,14 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
         <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
           <CardContent className="p-0">
             <div className="flex flex-col items-start gap-2">
-              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${averageRiskScore >= 7 ? "bg-red-500/15 dark:bg-red-500/10" : averageRiskScore >= 5 ? "bg-amber-500/15 dark:bg-amber-500/10" : "bg-green-500/15 dark:bg-green-500/10"}`}>
-                <Shield className={`h-4 w-4 ${averageRiskScore >= 7 ? "text-red-500" : averageRiskScore >= 5 ? "text-amber-500" : "text-green-500"}`} />
+              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(teamPosture?.score).box}`}>
+                <Shield className={`h-4 w-4 ${riskTone(teamPosture?.score).icon}`} />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Average Risk Score</p>
-                <p className="text-xl font-bold text-zinc-900 dark:text-white">{averageRiskScore} / 10</p>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">Security posture</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Risk score <InfoTip id="sast.avg_risk" /></p>
+                <p className="text-xl font-bold text-zinc-900 dark:text-white" data-testid="sast-kpi-risk-score">{riskCellText(dashboardData)}</p>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">{riskCellHint(dashboardData) ?? "Security posture"}</p>
+                {riskScopeText(dashboardData) && <p className="text-[11px] text-zinc-500" data-testid="risk-scope" title={riskScopeNames(dashboardData) ?? undefined}>{riskScopeText(dashboardData)}</p>}
               </div>
             </div>
           </CardContent>
@@ -582,7 +555,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
         {/* Radar: Risk severity totals */}
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="items-center pb-2">
-            <CardTitle className="text-base">Risk Severity Distribution</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Risk Severity Distribution <InfoTip id="sast.chart.severity" /></CardTitle>
             <CardDescription>Total findings across all successful scans</CardDescription>
           </CardHeader>
           <CardContent>
@@ -604,8 +577,8 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
         {/* Policy Compliance */}
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Policy Compliance</CardTitle>
-            <CardDescription>Security standards adherence</CardDescription>
+            <CardTitle className="text-base flex items-center gap-1">Policy Compliance <InfoTip id="sast.chart.policy" /></CardTitle>
+            <CardDescription>Share of compliance-control references in findings</CardDescription>
           </CardHeader>
           <CardContent>
             <div className="space-y-4">
@@ -613,26 +586,16 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                 <p className="text-center text-sm text-zinc-500 py-8">No compliance data yet</p>
               ) : (
                 <>
+                  {/* a share of the references, not a pass rate: no pass/fail icons and no overall score (#36) */}
                   {policyCompliance.map((p) => (
                     <div key={p.name} className="flex items-center gap-3">
-                      {p.compliance >= 90 ? (
-                        <CheckCircle className="h-5 w-5 shrink-0 text-green-500" />
-                      ) : p.compliance >= 70 ? (
-                        <AlertTriangle className="h-5 w-5 shrink-0 text-amber-500" />
-                      ) : (
-                        <XCircle className="h-5 w-5 shrink-0 text-red-500" />
-                      )}
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-medium text-zinc-900 dark:text-white">{p.name}</p>
-                        <p className="text-xs text-zinc-500">{p.violations} violations {p.compliance}%</p>
+                        <p className="text-xs text-zinc-500">{p.violations} references · {p.compliance}% of all</p>
                         <Progress value={p.compliance} className="h-2 mt-1" />
                       </div>
                     </div>
                   ))}
-                  <div className="flex justify-between items-center pt-2">
-                    <span className="text-sm text-zinc-600 dark:text-zinc-400">Overall Compliance Score</span>
-                    <span className="text-xl font-bold text-zinc-900 dark:text-white">{overallComplianceScore}%</span>
-                  </div>
                 </>
               )}
             </div>
@@ -642,7 +605,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
         {/* Top Repositories by Risk */}
         <Card className="border-zinc-200 dark:border-zinc-800 flex flex-col min-w-0 overflow-hidden">
           <CardHeader className="pb-2 shrink-0">
-            <CardTitle className="text-base">Top Repositories by Risk</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Top Repositories by Risk <InfoTip id="sast.chart.top_repos" /></CardTitle>
             <CardDescription>Highest vulnerability concentration</CardDescription>
           </CardHeader>
           <CardContent className="min-w-0 overflow-hidden">
@@ -684,9 +647,10 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                           </div>
                         </div>
                         <Badge
-                          className={`shrink-0 font-bold text-xs ${r.riskScore >= 7 ? "bg-red-500" : r.riskScore >= 5 ? "bg-amber-500" : "bg-amber-400"}`}
+                          // the band table every tile uses (riskTone); no score stays grey (review of #512)
+                          className={`shrink-0 font-bold text-xs ${riskTone(r.riskScore).box} ${riskTone(r.riskScore).icon}`}
                         >
-                          {r.riskScore}
+                          {r.riskText}
                         </Badge>
                       </div>
                     ))}
@@ -702,7 +666,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
         {/* Bar: Scans per day */}
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Scans Per Day</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Scans Per Day <InfoTip id="sast.chart.scans_per_day" /></CardTitle>
             <CardDescription>Number of scans created each day</CardDescription>
           </CardHeader>
           <CardContent>
@@ -725,7 +689,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
         {/* Radial: Scan status breakdown */}
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="items-center pb-2">
-            <CardTitle className="text-base">Scan Status Breakdown</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Scan Status Breakdown <InfoTip id="sast.chart.status" /></CardTitle>
             <CardDescription>Distribution of scan outcomes</CardDescription>
           </CardHeader>
           <CardContent>
@@ -756,7 +720,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
         {/* Average Risk Score (radial gauge) */}
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Average Risk Score</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Risk score <InfoTip id="sast.avg_risk" /></CardTitle>
             <CardDescription>Organization security posture</CardDescription>
           </CardHeader>
           <CardContent>
@@ -766,7 +730,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                   <RadialBarChart
                     data={[
                       { name: "ref", value: 100, fill: "hsl(220 13% 91%)" },
-                      { name: "score", value: Math.min(100, Math.max(0, averageRiskScore * 10)), fill: averageRiskScore >= 7 ? "#dc2626" : averageRiskScore >= 5 ? "#ea580c" : "#22c55e" },
+                      { name: "score", value: teamPosture?.score ?? 0, fill: riskTone(teamPosture?.score).fill },
                     ]}
                     innerRadius={60}
                     outerRadius={90}
@@ -777,10 +741,12 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                   </RadialBarChart>
                 </ChartContainer>
               </div>
-              <p className="text-2xl font-bold text-zinc-900 dark:text-white mt-2">{averageRiskScore} out of 10</p>
+              <p className="text-2xl font-bold text-zinc-900 dark:text-white mt-2">{teamPosture ? `${teamPosture.score} of 100 · grade ${teamPosture.grade}` : "—"}</p>
+              {teamPosture && <p className="text-xs text-zinc-500 dark:text-zinc-400">{teamPosture.label}</p>}
               <div className="flex gap-6 mt-4 text-sm text-zinc-600 dark:text-zinc-400">
                 <span>{totalIssues} Total Issues</span>
-                <span>0% Fix Rate</span>
+                {/* findings marked Fixed / all stored findings, from the list dashboard; was a hard-coded 0% (#36) */}
+                <span title={fixRateTitle(dashboardData.fixed_findings, dashboardData.total_findings)}>{fixRateText(dashboardData.fixed_findings, dashboardData.total_findings)} Fix Rate</span>
                 <span>{criticalCount} Critical</span>
               </div>
             </div>
@@ -790,7 +756,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
         {/* Risks Over Time */}
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Risks Over Time</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Risks Over Time <InfoTip id="sast.chart.risks_over_time" /></CardTitle>
             <CardDescription>Vulnerability counts per scan date</CardDescription>
           </CardHeader>
           <CardContent>
@@ -820,7 +786,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
         {/* Vulnerabilities by Category (horizontal bar) */}
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Vulnerabilities by Category</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Vulnerabilities by Category <InfoTip id="sast.chart.by_category" /></CardTitle>
             <CardDescription>OWASP Top 10 classification</CardDescription>
           </CardHeader>
           <CardContent>
@@ -846,7 +812,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
         {/* Vulnerabilities by Language */}
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Vulnerabilities by Language</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Vulnerabilities by Language <InfoTip id="sast.chart.by_language" /></CardTitle>
             <CardDescription>Distribution across programming languages</CardDescription>
           </CardHeader>
           <CardContent>
@@ -873,7 +839,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
         {/* Scan Sources: repos + zip files */}
         <Card className="border-zinc-200 dark:border-zinc-800 flex flex-col">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Scan Sources</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Scan Sources <InfoTip id="sast.chart.sources" /></CardTitle>
             <CardDescription>Repositories and zip uploads scanned</CardDescription>
           </CardHeader>
           <CardContent className="flex-1 flex flex-col gap-4 overflow-hidden justify-items-start">
@@ -922,7 +888,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
       {dashboardData.remediation_metrics && (
         <Card className="border-zinc-200 dark:border-zinc-800 shadow-sm">
           <CardHeader>
-            <CardTitle className="text-xl">Remediation Metrics</CardTitle>
+            <CardTitle className="text-xl flex items-center gap-1">Remediation Metrics <InfoTip id="sast.remed.section" /></CardTitle>
             <CardDescription>Performance and efficiency tracking</CardDescription>
           </CardHeader>
           <CardContent>
@@ -939,7 +905,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                     <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-teal-500/15 dark:bg-teal-500/10">
                       <Clock className="h-5 w-5 text-teal-600 dark:text-teal-400" />
                     </div>
-                    <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Mean Time to Remediate</p>
+                    <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Mean Time to Remediate <InfoTip id="sast.remed.mttr" /></p>
                     <p className="text-2xl font-bold text-zinc-900 dark:text-white">
                       {totalDays < 0.1 && totalDays >= 0 ? "<0.1 days" : `${totalDays.toFixed(1)} days`}
                     </p>
@@ -955,9 +921,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
               {/* Critical Issues Fixed */}
               {(() => {
                 const fixed = dashboardData.remediation_metrics.critical_issues_fixed;
-                const totalCritical = dashboardData.critical_count ?? 0;
-                const total = fixed + totalCritical;
-                const pct = total > 0 ? Math.round((fixed / total) * 100) : 0;
+                const pct = criticalFixedPct(fixed, dashboardData.critical_count ?? 0);
                 const targetPct = 95;
                 const progress = Math.min(100, (pct / targetPct) * 100);
                 const delta = pct >= targetPct ? "+0%" : `+${targetPct - pct}%`;
@@ -966,7 +930,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                     <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-teal-500/15 dark:bg-teal-500/10">
                       <CheckCircle className="h-5 w-5 text-teal-600 dark:text-teal-400" />
                     </div>
-                    <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Critical Issues Fixed</p>
+                    <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Critical Issues Fixed <InfoTip id="sast.remed.critical_fixed" /></p>
                     <p className="text-2xl font-bold text-zinc-900 dark:text-white">{pct}%</p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">Target: {targetPct}%</p>
                     <div className="flex items-center gap-2">
@@ -988,7 +952,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                     <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-teal-500/15 dark:bg-teal-500/10">
                       <Crosshair className="h-5 w-5 text-teal-600 dark:text-teal-400" />
                     </div>
-                    <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400">High Priority Backlog</p>
+                    <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">High Priority Backlog <InfoTip id="sast.remed.backlog" /></p>
                     <p className="text-2xl font-bold text-zinc-900 dark:text-white">{backlog}</p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">Target: {target}</p>
                     <div className="flex items-center gap-2">
@@ -1010,7 +974,7 @@ function ScanListDashboard({ dashboardData, scansListData = [] }: { dashboardDat
                     <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-teal-500/15 dark:bg-teal-500/10">
                       <Activity className="h-5 w-5 text-teal-600 dark:text-teal-400" />
                     </div>
-                    <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Remediation Velocity</p>
+                    <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Remediation Velocity <InfoTip id="sast.remed.velocity" /></p>
                     <p className="text-2xl font-bold text-zinc-900 dark:text-white">{velocity}/week</p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">Target: {target}/week</p>
                     <div className="flex items-center gap-2">
@@ -1075,7 +1039,7 @@ export default function SASTPage() {
     mutationFn: ({ team_id, scan_id }: { team_id: number; scan_id: number }) => deleteSastConversation(team_id, scan_id),
     onSuccess: (data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['sast-conversations', variables.team_id.toString()] });
-      toast.success('Sast conversation deleted successfully');
+      toast.success('SAST scan deleted');
     },
     onError: (error) => { showErrorToast(error); },
   });
@@ -1084,11 +1048,13 @@ export default function SASTPage() {
     mutationFn: renameSastConversation,
     onSuccess: (data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['sast-conversations', variables.team_id.toString()] });
-      toast.success('Sast conversation renamed successfully');
+      toast.success('SAST scan renamed');
     },
     onError: (error) => { showErrorToast(error); },
   });
 
+  // One create per click burst (double-click, Enter twice): isPending disables Create only after a re-render.
+  const [createGuard] = useState(singleFlight);
   const createSastConversationMutation = useMutation({
     mutationFn: ({ team_id, title }: { team_id: number; title: string }) => createSastConversation(team_id, title),
     onSuccess: (scan_id, variables) => {
@@ -1119,9 +1085,10 @@ export default function SASTPage() {
       retry: { variant: "secondary" as const, className: "bg-yellow-500 hover:bg-yellow-600 text-white" },
       failure: { variant: "destructive" as const, className: "" },
       success: { variant: "default" as const, className: "bg-green-500 hover:bg-green-600 text-white" },
+      cancelled: { variant: "outline" as const, className: "text-amber-600 dark:text-amber-400" },
     };
     const config = variants[status];
-    const labels = { not_started: "Not Started", pending: "Pending", started: "Started", retry: "Retry", failure: "Failure", success: "Success" };
+    const labels = { not_started: "Not Started", pending: "Pending", started: "Started", retry: "Retry", failure: "Failure", success: "Success", cancelled: "Cancelled" };
     return <Badge variant={config.variant} className={config.className}>{labels[status]}</Badge>;
   };
 
@@ -1144,7 +1111,8 @@ export default function SASTPage() {
 
   const confirmCreate = () => {
     if (newScanTitle.trim() && team_id) {
-      createSastConversationMutation.mutate({ team_id: parseInt(team_id), title: newScanTitle.trim() });
+      if (!createGuard.tryStart()) return;
+      createSastConversationMutation.mutate({ team_id: parseInt(team_id), title: newScanTitle.trim() }, { onSettled: () => createGuard.done() });
     }
   };
 
@@ -1171,8 +1139,9 @@ export default function SASTPage() {
     .sort((a, b) => {
       if (sortBy === "created_asc") return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
       if (sortBy === "created_desc") return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-      const scoreA = getDisplayRiskScore(a) ?? -1;
-      const scoreB = getDisplayRiskScore(b) ?? -1;
+      // the score, then the uncapped weighted sum: scans the score cannot tell apart (4 Highs vs 1000) still sort
+      const scoreA = postureSortValue(a);
+      const scoreB = postureSortValue(b);
       if (sortBy === "risk_desc") return scoreB - scoreA;
       if (sortBy === "risk_asc") return scoreA - scoreB;
       const covA = a.code_coverage != null ? Number(a.code_coverage) : -1;
@@ -1207,9 +1176,11 @@ export default function SASTPage() {
               <p className="text-zinc-600 dark:text-zinc-400">Manage and view all your SAST scans.</p>
             </div>
             <div className="flex flex-row items-center gap-2">
+              <IfAllowed permission="scan.create">
               <Button className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer" onClick={() => setCreateDialogOpen(true)}>
                 <Plus className="h-4 w-4 mr-2" />New Scan
               </Button>
+              </IfAllowed>
               <Button className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer" onClick={() => queryClient.invalidateQueries({ queryKey: ['sast-conversations', team_id] })}>
                 <RefreshCcw className="h-4 w-4 mr-2" />Refresh
               </Button>
@@ -1251,6 +1222,7 @@ export default function SASTPage() {
                       <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-400" />
                       <Input placeholder="Search by title..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="pl-9 h-9 cursor-text" />
                     </div>
+                    <InfoTip id="scan.filter.search" className="-ml-2" />
                     <Select value={statusFilter} onValueChange={setStatusFilter}>
                       <SelectTrigger className="h-9 min-w-[150px] cursor-pointer"><SelectValue placeholder="Scan status" /></SelectTrigger>
                       <SelectContent>
@@ -1261,8 +1233,10 @@ export default function SASTPage() {
                         <SelectItem value="retry">Retry</SelectItem>
                         <SelectItem value="success">Success</SelectItem>
                         <SelectItem value="failure">Failure</SelectItem>
+                        <SelectItem value="cancelled">Cancelled</SelectItem>
                       </SelectContent>
                     </Select>
+                    <InfoTip id="scan.status" className="-ml-2" />
 
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
@@ -1286,6 +1260,7 @@ export default function SASTPage() {
                           <ChevronDown className="h-3 w-3 opacity-70 shrink-0" />
                         </Button>
                       </DropdownMenuTrigger>
+                      <InfoTip id="sast.filter.risk" className="-ml-2" />
                       <DropdownMenuContent align="start" className="min-w-[180px]">
                         <DropdownMenuLabel className="text-xs font-normal text-zinc-500">Filter by risk score</DropdownMenuLabel>
                         <DropdownMenuSeparator />
@@ -1295,19 +1270,19 @@ export default function SASTPage() {
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("critical")}>
                           {riskScoreFilter === "critical" ? <Check className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4 text-red-500" />}
-                          Critical (≥9)
+                          {RISK_TIER_LABELS.critical}
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("high")}>
                           {riskScoreFilter === "high" ? <Check className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4 text-orange-500" />}
-                          High (7–9)
+                          {RISK_TIER_LABELS.high}
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("medium")}>
                           {riskScoreFilter === "medium" ? <Check className="h-4 w-4" /> : <Shield className="h-4 w-4 text-amber-500" />}
-                          Medium (5–7)
+                          {RISK_TIER_LABELS.medium}
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("low")}>
                           {riskScoreFilter === "low" ? <Check className="h-4 w-4" /> : <Shield className="h-4 w-4 text-blue-500" />}
-                          Low (&lt;5)
+                          {RISK_TIER_LABELS.low}
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
@@ -1334,6 +1309,7 @@ export default function SASTPage() {
                           <ChevronDown className="h-3 w-3 opacity-70 shrink-0" />
                         </Button>
                       </DropdownMenuTrigger>
+                      <InfoTip id="sast.filter.type" className="-ml-2" />
                       <DropdownMenuContent align="start" className="min-w-[160px]">
                         <DropdownMenuLabel className="text-xs font-normal text-zinc-500">Filter by source</DropdownMenuLabel>
                         <DropdownMenuSeparator />
@@ -1376,6 +1352,7 @@ export default function SASTPage() {
                           <ChevronDown className="h-3 w-3 opacity-70 shrink-0" />
                         </Button>
                       </DropdownMenuTrigger>
+                      <InfoTip id="sast.filter.sort" className="-ml-2" />
                       <DropdownMenuContent align="start" className="min-w-[200px]">
                         <DropdownMenuLabel className="text-xs font-normal text-zinc-500">Sort by</DropdownMenuLabel>
                         <DropdownMenuSeparator />
@@ -1430,9 +1407,11 @@ export default function SASTPage() {
                 {conversations.length === 0 ? (
                   <div className="text-center py-12">
                     <p className="text-zinc-600 dark:text-zinc-400 mb-4">No scans yet. Create your first SAST scan to get started.</p>
+                    <IfAllowed permission="scan.create">
                     <Button className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer" onClick={() => setCreateDialogOpen(true)}>
                       <Plus className="h-4 w-4 mr-2" />Create New Scan
                     </Button>
+                    </IfAllowed>
                   </div>
                 ) : filteredConversations.length === 0 ? (
                   <div className="text-center py-12">
@@ -1446,18 +1425,18 @@ export default function SASTPage() {
                         <TableHeader>
                           <TableRow>
                             <TableHead className="w-[160px] min-w-[120px]">Title</TableHead>
-                            <TableHead className="w-[90px]">Language</TableHead>
-                            <TableHead>Created at</TableHead>
-                            <TableHead>Last updated</TableHead>
-                            <TableHead>Scan status</TableHead>
-                            <TableHead className="w-[180px]">Vulnerabilities</TableHead>
-                            <TableHead className="w-[90px]">Risk score</TableHead>
-                            <TableHead className="w-[100px]">Scan type</TableHead>
-                            <TableHead className="w-[160px]">Repo / Source</TableHead>
-                            <TableHead className="w-[100px]">Branch</TableHead>
-                            <TableHead className="w-[90px]">Coverage</TableHead>
-                            <TableHead className="w-[80px]">Credits</TableHead>
-                            <TableHead>Owner</TableHead>
+                            <TableHead className="w-[90px]"><span className="inline-flex items-center gap-1">Language <InfoTip id="sast.table.language" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Created at <InfoTip id="scan.table.created" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Last updated <InfoTip id="scan.table.updated" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Scan status <InfoTip id="scan.status" /></span></TableHead>
+                            <TableHead className="w-[180px]"><span className="inline-flex items-center gap-1">Vulnerabilities <InfoTip id="sast.table.vulns" /></span></TableHead>
+                            <TableHead className="w-[90px]"><span className="inline-flex items-center gap-1">Risk score <InfoTip id="sast.table.risk" /></span></TableHead>
+                            <TableHead className="w-[100px]"><span className="inline-flex items-center gap-1">Scan type <InfoTip id="sast.table.type" /></span></TableHead>
+                            <TableHead className="w-[160px]"><span className="inline-flex items-center gap-1">Repo / Source <InfoTip id="sast.table.source" /></span></TableHead>
+                            <TableHead className="w-[100px]"><span className="inline-flex items-center gap-1">Branch <InfoTip id="scan.table.branch" /></span></TableHead>
+                            <TableHead className="w-[90px]"><span className="inline-flex items-center gap-1">Coverage <InfoTip id="sast.table.coverage" /></span></TableHead>
+                            <TableHead className="w-[80px]"><span className="inline-flex items-center gap-1">Credits <InfoTip id="scan.table.credits" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Owner <InfoTip id="scan.table.owner" /></span></TableHead>
                             <TableHead className="text-right w-[80px]">Actions</TableHead>
                           </TableRow>
                         </TableHeader>
@@ -1560,14 +1539,7 @@ export default function SASTPage() {
                               ) : "—"}
                             </TableCell>
                             <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm tabular-nums">
-                              {conversation.risk_data && conversation.risk_score != null
-                                ? (() => {
-                                    const rd = conversation.risk_data;
-                                    const total = rd.total_critical + rd.total_high + rd.total_medium + rd.total_low;
-                                    if (total === 0) return "—";
-                                    return Math.round(Math.min(10, Math.max(0, (conversation.risk_score / total / 4) * 10)) * 10) / 10;
-                                  })()
-                                : "—"}
+                              {riskCellText(conversation)}
                             </TableCell>
                             <TableCell className="text-sm">
                               {conversation.scan_type != null && conversation.scan_type !== "" ? (
@@ -1645,7 +1617,7 @@ export default function SASTPage() {
                             <TableCell className="text-right">
                               <DropdownMenu>
                                 <DropdownMenuTrigger asChild>
-                                  <Button variant="ghost" size="icon" className="h-8 w-8 cursor-pointer"><MoreVertical className="h-4 w-4" /></Button>
+                                  <Button variant="ghost" size="icon" className="h-8 w-8 cursor-pointer" aria-label={`Actions for ${conversation.title || `scan #${conversation.id}`}`}><MoreVertical className="h-4 w-4" /></Button>
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent align="end">
                                   {(conversation.scan_status?.toLowerCase() ?? "") === "success" && (
@@ -1653,12 +1625,16 @@ export default function SASTPage() {
                                       <Eye className="h-4 w-4 mr-2" />View Results
                                     </DropdownMenuItem>
                                   )}
+                                  <IfAllowed permission="scan.update">
                                   <DropdownMenuItem className="cursor-pointer" onClick={() => handleRename(conversation)}>
-                                    <Pencil className="h-4 w-4 mr-2" />Rename
+                                    <Pencil className="h-4 w-4 mr-2" />Rename scan
                                   </DropdownMenuItem>
+                                  </IfAllowed>
+                                  <IfAllowed permission="scan.update">
                                   <DropdownMenuItem className="cursor-pointer" onClick={() => handleDelete(conversation)} variant="destructive">
-                                    <Trash2 className="h-4 w-4 mr-2" />Delete
+                                    <Trash2 className="h-4 w-4 mr-2" />Delete scan
                                   </DropdownMenuItem>
+                                  </IfAllowed>
                                 </DropdownMenuContent>
                               </DropdownMenu>
                             </TableCell>
@@ -1678,7 +1654,7 @@ export default function SASTPage() {
                                               <GitBranch className="h-4 w-4 text-blue-500" />
                                             </div>
                                             <div>
-                                              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Branch</p>
+                                              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Branch <InfoTip id="scan.table.branch" /></p>
                                               <p className="text-sm font-bold text-zinc-900 dark:text-white truncate max-w-full" title={conversation.branch ?? undefined}>{conversation.branch ?? "—"}</p>
                                             </div>
                                           </div>
@@ -1691,7 +1667,7 @@ export default function SASTPage() {
                                               <Timer className="h-4 w-4 text-teal-500" />
                                             </div>
                                             <div>
-                                              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Duration</p>
+                                              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Duration <InfoTip id="sast.detail.duration" /></p>
                                               <p className="text-sm font-bold text-zinc-900 dark:text-white">{formatDuration(conversation.duration)}</p>
                                             </div>
                                           </div>
@@ -1704,7 +1680,7 @@ export default function SASTPage() {
                                               <Percent className="h-4 w-4 text-sky-500" />
                                             </div>
                                             <div>
-                                              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Coverage</p>
+                                              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Coverage <InfoTip id="sast.table.coverage" /></p>
                                               <p className="text-sm font-bold text-zinc-900 dark:text-white">{conversation.code_coverage != null ? `${Number(conversation.code_coverage).toFixed(1)}%` : "—"}</p>
                                             </div>
                                           </div>
@@ -1714,15 +1690,15 @@ export default function SASTPage() {
                                         <CardContent className="p-0">
                                           {(() => {
                                             const score = getDisplayRiskScore(conversation);
-                                            const isHigh = score != null && score >= 7;
+                                            const tone = riskTone(score); // the band table; no score: grey
                                             return (
                                               <div className="flex flex-col items-start gap-2">
-                                                <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${isHigh ? "bg-red-500/15 dark:bg-red-500/10" : "bg-amber-500/15 dark:bg-amber-500/10"}`}>
-                                                  <Shield className={`h-4 w-4 ${isHigh ? "text-red-500" : "text-amber-500"}`} />
+                                                <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${tone.box}`}>
+                                                  <Shield className={`h-4 w-4 ${tone.icon}`} />
                                                 </div>
                                                 <div>
-                                                  <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Risk Score</p>
-                                                  <p className="text-sm font-bold text-zinc-900 dark:text-white">{score != null ? score : "—"}</p>
+                                                  <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Risk Score <InfoTip id="sast.table.risk" /></p>
+                                                  <p className="text-sm font-bold text-zinc-900 dark:text-white">{riskCellText(conversation)}</p>
                                                 </div>
                                               </div>
                                             );
@@ -1737,7 +1713,7 @@ export default function SASTPage() {
                                                 <GitBranch className="h-4 w-4 text-blue-500" />
                                               </div>
                                               <div className="min-w-0 flex-1 w-full">
-                                                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Repository</p>
+                                                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Repository <InfoTip id="sast.table.source" /></p>
                                                 <a href={conversation.repo_url} target="_blank" rel="noopener noreferrer" className="text-sm font-medium text-blue-600 hover:underline dark:text-blue-400 truncate block">
                                                   {conversation.repo_url}
                                                 </a>
@@ -1756,7 +1732,7 @@ export default function SASTPage() {
                                                   <AlertTriangle className="h-4 w-4 text-red-500" />
                                                 </div>
                                                 <div>
-                                                  <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Policy Violations</p>
+                                                  <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Policy Violations <InfoTip id="sast.detail.policy" /></p>
                                                   <p className="text-sm font-bold text-red-600 dark:text-red-400">{totalPolicy} violations</p>
                                                 </div>
                                               </div>
@@ -1768,7 +1744,7 @@ export default function SASTPage() {
                                   </div>
                                   {/* Top Vulnerabilities — vertical scroll area */}
                                   <div className="flex-1 min-w-0 flex flex-col">
-                                    <h4 className="text-sm font-semibold text-zinc-900 dark:text-white mb-3">Top Vulnerabilities</h4>
+                                    <h4 className="text-sm font-semibold text-zinc-900 dark:text-white mb-3 flex items-center gap-1">Top Vulnerabilities <InfoTip id="sast.detail.top" /></h4>
                                     <Card className="border-zinc-200 dark:border-zinc-800 flex flex-col min-w-0 overflow-hidden flex-1">
                                       <CardContent className="p-0 min-h-0 flex-1">
                                         {conversation.top_vulnerabilities && conversation.top_vulnerabilities.length > 0 ? (
@@ -1847,11 +1823,12 @@ export default function SASTPage() {
       <Dialog open={renameDialogOpen} onOpenChange={setRenameDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Rename Conversation</DialogTitle>
-            <DialogDescription>Enter a new name for this conversation.</DialogDescription>
+            <DialogTitle>Rename scan</DialogTitle>
+            <DialogDescription>Enter a new name for this scan.</DialogDescription>
           </DialogHeader>
-          <div className="py-4">
-            <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Conversation name" onKeyDown={(e) => { if (e.key === "Enter") confirmRename(); }} />
+          <div className="py-4 space-y-2">
+            <FieldLabel htmlFor="rename-scan-title" infoId="scan.rename.title">Scan name</FieldLabel>
+            <Input id="rename-scan-title" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Scan name" onKeyDown={(e) => { if (e.key === "Enter") confirmRename(); }} />
           </div>
           <DialogFooter>
             <Button variant="outline" className="cursor-pointer" onClick={() => { setRenameDialogOpen(false); setNewName(""); }}>Cancel</Button>
@@ -1864,7 +1841,7 @@ export default function SASTPage() {
       <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Delete Conversation</DialogTitle>
+            <DialogTitle>Delete scan</DialogTitle>
             <DialogDescription>Are you sure you want to delete &quot;{selectedConversation?.title}&quot;? This action cannot be undone.</DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -1903,10 +1880,11 @@ export default function SASTPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create New Scan</DialogTitle>
-            <DialogDescription>Enter a title for your new SAST scan conversation.</DialogDescription>
+            <DialogDescription>Enter a title for your new SAST scan.</DialogDescription>
           </DialogHeader>
-          <div className="py-4">
-            <Input value={newScanTitle} onChange={(e) => setNewScanTitle(e.target.value)} placeholder="Scan title" onKeyDown={(e) => { if (e.key === "Enter") confirmCreate(); }} />
+          <div className="py-4 space-y-2">
+            <FieldLabel htmlFor="new-scan-title" infoId="scan.new.title">Scan title</FieldLabel>
+            <Input id="new-scan-title" value={newScanTitle} onChange={(e) => setNewScanTitle(e.target.value)} placeholder="Scan title" onKeyDown={(e) => { if (e.key === "Enter") confirmCreate(); }} />
           </div>
           <DialogFooter>
             <Button variant="outline" className="cursor-pointer" onClick={() => { setCreateDialogOpen(false); setNewScanTitle(""); }}>Cancel</Button>

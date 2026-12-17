@@ -33,7 +33,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { useRouter, useSearchParams, useParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
 import { COMPLIANCE_KEY_TO_LABEL, OWASP_LLM_KEY_TO_LABEL, OWASP_COLORS, COMPLIANCE_COLORS } from "@/lib/owasp-compliance-labels";
 
 const OWASP_LLM_KEYS = Object.values(OWASP_LLM_KEY_TO_LABEL);
@@ -50,6 +50,8 @@ import {
   type ChartConfig,
 } from "@/components/ui/chart";
 import { RadarChart, Radar, PolarGrid, PolarAngleAxis, RadialBarChart, RadialBar, PieChart, Pie, Cell, Bar, BarChart, XAxis, YAxis, CartesianGrid } from "recharts";
+import { RESULTS_HEADER } from "@/components/resultsHeaderLayout";
+import { riskCellHint, riskCellText } from "@/utils/riskPosture";
 
 // LLM Benchmark agent output: list of vulnerabilities (FinalLLMBenchmarkingVulnerabilities.vulnerabilities)
 // Schema: title, description, impact, owasp_top_10_llm, compliance_controls, suggested_fix
@@ -266,6 +268,7 @@ export default function LLMResults({ data, dashboard, findings, scanMetadata, co
   const [activeTab, setActiveTab] = useState<"results" | "ticketing">("results");
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
   const [jiraProjectId, setJiraProjectId] = useState("");
+  const [autoCreateTickets, setAutoCreateTickets] = useState(false);
   const [findingsSearchQuery, setFindingsSearchQuery] = useState("");
   const [filterImpact, setFilterImpact] = useState<string>("all");
   type RiskScoreFilter = "all" | "critical" | "high" | "medium" | "low";
@@ -275,8 +278,8 @@ export default function LLMResults({ data, dashboard, findings, scanMetadata, co
     if (score == null) return false;
     if (filter === "critical") return score >= 9;
     if (filter === "high") return score >= 7 && score < 9;
-    if (filter === "medium") return score >= 5 && score < 7;
-    if (filter === "low") return score < 5;
+    if (filter === "medium") return score >= 4 && score < 7;
+    if (filter === "low") return score < 4;
     return true;
   }
   const RISK_SCORE_LABELS: Record<RiskScoreFilter, string> = {
@@ -314,12 +317,15 @@ export default function LLMResults({ data, dashboard, findings, scanMetadata, co
 
   const jiraFromSettings =
     integrationSettings && typeof integrationSettings === "object" && "jira" in integrationSettings
-      ? (integrationSettings.jira as { jira_project_id?: string } | undefined)
+      ? (integrationSettings.jira as { jira_project_id?: string; auto_create_tickets?: boolean } | undefined)
       : undefined;
   const initialJiraProjectId = jiraFromSettings?.jira_project_id ?? "";
   useEffect(() => {
     setJiraProjectId(initialJiraProjectId);
   }, [initialJiraProjectId]);
+  useEffect(() => {
+    setAutoCreateTickets(jiraFromSettings?.auto_create_tickets === true);
+  }, [jiraFromSettings?.auto_create_tickets]);
 
   const updateIntegrationMutation = useMutation({
     mutationFn: (payload: { integration_settings: ScanTicketingIntegrationSettings }) =>
@@ -411,6 +417,7 @@ export default function LLMResults({ data, dashboard, findings, scanMetadata, co
         ticket_type: "jira",
         summary,
         description,
+        finding_ids: selectedFindings.map((vuln) => vuln.id),
       });
     },
     onMutate: () => {
@@ -441,12 +448,13 @@ export default function LLMResults({ data, dashboard, findings, scanMetadata, co
   if (displayList.length === 0) {
     return (
       <div className="container mx-auto p-6 space-y-6">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-4">
+        <div className={RESULTS_HEADER.row}>
+          <div className={RESULTS_HEADER.lead}>
             {conversationId && (
               <Button
                 variant="outline"
                 size="icon"
+                aria-label="Back"
                 onClick={() => {
                   const backRoute = origin === "list"
                     ? (teamId ? `/${teamId}/llm` : "/home/llm")
@@ -458,7 +466,7 @@ export default function LLMResults({ data, dashboard, findings, scanMetadata, co
                 <ArrowLeft className="h-4 w-4" />
               </Button>
             )}
-            <h1 className="text-3xl font-bold text-zinc-900 dark:text-white">LLM Benchmark Scan Results</h1>
+            <h1 className="min-w-0 break-words text-3xl font-bold text-zinc-900 dark:text-white">LLM Benchmark Scan Results</h1>
           </div>
           {teamId && conversationId != null && (
             <Button
@@ -482,12 +490,13 @@ export default function LLMResults({ data, dashboard, findings, scanMetadata, co
 
   return (
     <div className="container mx-auto p-6 space-y-6">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
+      <div className={RESULTS_HEADER.row}>
+        <div className={RESULTS_HEADER.lead}>
           {conversationId && (
             <Button
               variant="outline"
               size="icon"
+                aria-label="Back"
               onClick={() => {
                 const backRoute = origin === "list"
                   ? (teamId ? `/${teamId}/llm` : "/home/llm")
@@ -501,7 +510,7 @@ export default function LLMResults({ data, dashboard, findings, scanMetadata, co
           )}
           <div className="space-y-2">
             <div className="flex items-center gap-3">
-              <div>
+              <div className={RESULTS_HEADER.title}>
                 <h1 className="text-3xl font-bold text-zinc-900 dark:text-white">LLM Benchmark Scan Results</h1>
                 
               </div>
@@ -524,7 +533,7 @@ export default function LLMResults({ data, dashboard, findings, scanMetadata, co
             )}
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className={RESULTS_HEADER.actions}>
           {onRefresh && (
             <Button variant="outline" size="icon" onClick={onRefresh} className="cursor-pointer" title="Refresh">
               <RefreshCcw className="h-4 w-4" />
@@ -591,10 +600,12 @@ export default function LLMResults({ data, dashboard, findings, scanMetadata, co
         <TicketingIntegrationsSettings
           jiraProjectId={jiraProjectId}
           onJiraProjectIdChange={setJiraProjectId}
+          autoCreateTickets={autoCreateTickets}
+          onAutoCreateTicketsChange={setAutoCreateTickets}
           onSave={() => {
             updateIntegrationMutation.mutate({
               integration_settings: {
-                jira: { jira_project_id: jiraProjectId.trim() || null },
+                jira: { jira_project_id: jiraProjectId.trim() || null, auto_create_tickets: autoCreateTickets },
               },
             });
           }}
@@ -639,7 +650,10 @@ export default function LLMResults({ data, dashboard, findings, scanMetadata, co
               <Activity className="h-4 w-4 text-zinc-500 shrink-0" />
             </CardHeader>
             <CardContent className="px-4 pb-4 pt-0">
-              <p className="text-xl font-semibold tabular-nums truncate">{dashboardData.card_data.risk_score ?? "—"}</p>
+              {/* the scan's one risk score (0-100, grade, words), as its list row and its PDF; card_data.risk_score
+                  keeps its 0-10 value for older clients */}
+              <p className="text-xl font-semibold tabular-nums truncate" data-testid="llm-res-risk-score">{riskCellText(dashboardData.card_data)}</p>
+              {riskCellHint(dashboardData.card_data) && <p className="text-[11px] text-zinc-500 truncate">{riskCellHint(dashboardData.card_data)}</p>}
             </CardContent>
           </Card>
           <Card className="border-zinc-200 dark:border-zinc-800 min-w-0 overflow-hidden py-4 gap-2">

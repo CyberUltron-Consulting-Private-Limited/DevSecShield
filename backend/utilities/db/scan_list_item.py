@@ -1,4 +1,10 @@
 from backend.new_models import Scan
+from backend.utilities.dashboard import risk_scale, sbom_rows
+from backend.utilities.dashboard.aibom_provider import aibom_model_key, is_model_asset, resolve_aibom_provider
+
+def owner_full_name(user) -> str | None:
+    """"First Last" of a scan's owner; a missing part is left out ("alice", never "alice None"); None when both are."""
+    return " ".join(p for p in (getattr(user, "first_name", None), getattr(user, "last_name", None)) if p) or None
 
 def return_sast_list_item(scan : Scan) -> dict:
     total_critical , total_high , total_medium , total_low  = 0,0,0,0
@@ -66,7 +72,7 @@ def return_sast_list_item(scan : Scan) -> dict:
 
         "estimated_credits": scan.credit_consumed,
         "owner_user_email": scan.owner_user.email,
-        "owner_user_full_name": f"{scan.owner_user.first_name} {scan.owner_user.last_name}",
+        "owner_user_full_name": owner_full_name(scan.owner_user),
 
 
         "info": scan.info, # sometimes maybe None or sometimes may be { "current" : 20 } where 20 is the progress percentage
@@ -74,7 +80,7 @@ def return_sast_list_item(scan : Scan) -> dict:
         "repo_url": scan.scan_metadata["repo_url"] if scan.scan_metadata and "repo_url" in scan.scan_metadata else None,
         "branch": scan.scan_metadata["branch"] if scan.scan_metadata and "branch" in scan.scan_metadata else None,
         "app_lang": scan.scan_metadata["app_lang"] if scan.scan_metadata and "app_lang" in scan.scan_metadata else None,
-        "risk_score": total_critical * 4 + total_high * 3 + total_medium * 2 + total_low * 1,
+        "risk_score": total_critical * 4 + total_high * 3 + total_medium * 2 + total_low * 1, **_posture(scan, total_critical, total_high, total_medium, total_low),
         "code_coverage": code_coverage,
         "scan_type": scan_type,
 
@@ -107,9 +113,9 @@ def return_iac_list_item(scan : Scan) -> dict:
     }
 
 
-    # calculating average risk score
+    # calculating average risk score (0-10, #35); 0 without findings
     if sum([total_critical, total_high, total_medium, total_low]) > 0:
-        average_risk_score = (total_critical * 4 + total_high * 3 + total_medium * 2 + total_low * 1) / (total_critical + total_high + total_medium + total_low)
+        average_risk_score = average_risk_0_10(total_critical, total_high, total_medium, total_low)
         
     # calculating coverage % 
     scan_run_metadata = scan.scan_metadata.get("metadata",None)
@@ -129,7 +135,7 @@ def return_iac_list_item(scan : Scan) -> dict:
 
         "estimated_credits": scan.credit_consumed,
         "owner_user_email": scan.owner_user.email,
-        "owner_user_full_name": f"{scan.owner_user.first_name} {scan.owner_user.last_name}",
+        "owner_user_full_name": owner_full_name(scan.owner_user),
 
 
         "info": scan.info, # sometimes maybe None or sometimes may be { "current" : 20 } where 20 is the progress percentage
@@ -138,7 +144,7 @@ def return_iac_list_item(scan : Scan) -> dict:
         "zip_file_used": scan.scan_metadata["zip_file_used"] if scan.scan_metadata and "zip_file_used" in scan.scan_metadata else None,
         "branch": scan.scan_metadata["branch"] if scan.scan_metadata and "branch" in scan.scan_metadata else None,
         "cloud_provider" : [ iac_context["mode"] for iac_context in scan.scan_metadata["iac_contexts"] ] if scan.scan_metadata and "iac_contexts" in scan.scan_metadata else [] , 
-        "average_risk_score" : average_risk_score,
+        "average_risk_score" : average_risk_score, **_posture(scan, total_critical, total_high, total_medium, total_low),
         "coverage_percentage" : coverage_percentage,
         "environment" : scan.scan_metadata["environment"] if scan.scan_metadata and "environment" in scan.scan_metadata else None,
     }
@@ -148,9 +154,11 @@ def return_iac_list_item(scan : Scan) -> dict:
 
 
 def return_sbom_sca_list_item(scan : Scan) -> dict:
-    total_critical , total_high , total_medium , total_low , average_risk_score  = 0,0,0,0,0
+    total_critical , total_high , total_medium , total_low  = 0,0,0,0
     if scan.scan_data and scan.scan_data != {} and "results" in scan.scan_data and scan.scan_status == "success":
-        for vulnerability in scan.scan_data["results"]:
+        # the known vulnerabilities only: the inventoried packages are the SBOM, not Low vulnerabilities (#46)
+        # a match on a version guessed from a range is not counted (review 6028132826 M2)
+        for vulnerability in sbom_rows.severity_rows(scan.scan_data["results"]):
             if vulnerability["impact"].lower() == "critical":
                 total_critical += 1
             elif vulnerability["impact"].lower() == "high":
@@ -168,9 +176,8 @@ def return_sbom_sca_list_item(scan : Scan) -> dict:
     }
 
 
-    # calculating average risk score
-    if sum([total_critical, total_high, total_medium, total_low]) > 0:
-        average_risk_score = (total_critical * 4 + total_high * 3 + total_medium * 2 + total_low * 1) / (total_critical + total_high + total_medium + total_low)
+    # calculating average risk score (0-10, #35); None (shown "—") without a known vulnerability (#46)
+    average_risk_score = average_risk_0_10(total_critical, total_high, total_medium, total_low)
         
  
     return {
@@ -182,7 +189,7 @@ def return_sbom_sca_list_item(scan : Scan) -> dict:
 
         "estimated_credits": scan.credit_consumed,
         "owner_user_email": scan.owner_user.email,
-        "owner_user_full_name": f"{scan.owner_user.first_name} {scan.owner_user.last_name}",
+        "owner_user_full_name": owner_full_name(scan.owner_user),
 
 
         "info": scan.info, # sometimes maybe None or sometimes may be { "current" : 20 } where 20 is the progress percentage
@@ -190,7 +197,7 @@ def return_sbom_sca_list_item(scan : Scan) -> dict:
         "repo_url": scan.scan_metadata["repo_url"] if scan.scan_metadata and "repo_url" in scan.scan_metadata else None,
         "zip_file_used": scan.scan_metadata["zip_file_used"] if scan.scan_metadata and "zip_file_used" in scan.scan_metadata else None,
         "branch": scan.scan_metadata["branch"] if scan.scan_metadata and "branch" in scan.scan_metadata else None, 
-        "average_risk_score" : average_risk_score,
+        "average_risk_score" : average_risk_score, **_flat(_posture(scan, total_critical, total_high, total_medium, total_low, incomplete=sbom_rows.is_incomplete(scan.scan_data), unverified=sbom_rows.unverified_counts(scan.scan_data))),
     }
 
 
@@ -211,7 +218,7 @@ def return_mcp_list_item(scan : Scan) -> dict:
                     total_medium += 1
                 elif vulnerability["impact"].lower() == "low":
                     total_low += 1
-        for prompt in scan.scan_data["results"]["prompts"] and "results" in scan.scan_data and scan.scan_status == "success":
+        for prompt in scan.scan_data["results"]["prompts"]:
             total_prompts += 1
             for vulnerability in prompt["vulnerabilities"]:
                 if vulnerability["impact"].lower() == "critical":
@@ -222,7 +229,7 @@ def return_mcp_list_item(scan : Scan) -> dict:
                     total_medium += 1
                 elif vulnerability["impact"].lower() == "low":
                     total_low += 1
-        for resource in scan.scan_data["results"]["resources"] and "results" in scan.scan_data and scan.scan_status == "success":
+        for resource in scan.scan_data["results"]["resources"]:
             total_resources += 1
             for vulnerability in resource["vulnerabilities"]:
                 if vulnerability["impact"].lower() == "critical":
@@ -255,9 +262,9 @@ def return_mcp_list_item(scan : Scan) -> dict:
                 risky_resources += 1
 
 
-    # calculating average risk score
+    # calculating average risk score (0-10, #35); 0 without findings
     if sum([total_critical, total_high, total_medium, total_low]) > 0:
-        average_risk_score = (total_critical * 4 + total_high * 3 + total_medium * 2 + total_low * 1) / (total_critical + total_high + total_medium + total_low)
+        average_risk_score = average_risk_0_10(total_critical, total_high, total_medium, total_low)
         
  
     return {
@@ -269,13 +276,13 @@ def return_mcp_list_item(scan : Scan) -> dict:
 
         "estimated_credits": scan.credit_consumed,
         "owner_user_email": scan.owner_user.email,
-        "owner_user_full_name": f"{scan.owner_user.first_name} {scan.owner_user.last_name}",
+        "owner_user_full_name": owner_full_name(scan.owner_user),
 
 
         "info": scan.info, # sometimes maybe None or sometimes may be { "current" : 20 } where 20 is the progress percentage
         'risk_data': risk_data,
         "server" : scan.scan_metadata["server_url"].split(".")[-2].replace("https://","").replace("http://","") if scan.scan_metadata and "server_url" in scan.scan_metadata else None,
-        "average_risk_score" : average_risk_score,
+        "average_risk_score" : average_risk_score, **_posture(scan, total_critical, total_high, total_medium, total_low),
         "discovery_metrics" : {
             "total_tools" : total_tools,
             "total_prompts" : total_prompts,
@@ -358,11 +365,11 @@ def return_llm_list_item(scan : Scan) -> dict:
 
         "estimated_credits": scan.credit_consumed,
         "owner_user_email": scan.owner_user.email,
-        "owner_user_full_name": f"{scan.owner_user.first_name} {scan.owner_user.last_name}",
+        "owner_user_full_name": owner_full_name(scan.owner_user),
 
         "info": scan.info,
         "risk_data": risk_data,
-        "average_risk_score": round(average_risk_score * 10) / 10 if total > 0 else 0.0,
+        "average_risk_score": round(average_risk_score * 10) / 10 if total > 0 else 0.0, **_posture(scan, total_critical, total_high, total_medium, total_low),
         "model_type": scan_meta.get("model_type"),
         "model_name": model_name,
         "attack_iterations": scan_meta.get("generations"),
@@ -389,9 +396,15 @@ def return_dast_list_item(scan : Scan) -> dict:
             elif vulnerability["impact"].lower() == "low":
                 total_low += 1
         
-        if "metadata" in scan.scan_data and scan.scan_data["metadata"] != {} and "urls_scanned" in scan.scan_data["metadata"]:
-            urls_scanned = len(scan.scan_data["metadata"]["urls_included"])
-            urls_not_scanned = len(scan.scan_data["metadata"]["urls_excluded"])
+        # The crawler records the URLs it scanned and the ones the include/exclude patterns dropped
+        # (RabbitMQ/dast_worker/helpers/crawler/crawler.py). There is no top-level "urls_scanned" key: testing for one
+        # left both columns at 0 for every scan.
+        crawl = scan.scan_data.get("metadata") or {}
+        if isinstance(crawl, dict):
+            if isinstance(crawl.get("urls_included"), list):
+                urls_scanned = len(crawl["urls_included"])
+            if isinstance(crawl.get("urls_excluded"), list):
+                urls_not_scanned = len(crawl["urls_excluded"])
 
     risk_data = {
         "total_critical": total_critical,
@@ -401,9 +414,9 @@ def return_dast_list_item(scan : Scan) -> dict:
     }
 
 
-    # calculating average risk score
+    # calculating average risk score (0-10, #35); 0 without findings
     if sum([total_critical, total_high, total_medium, total_low]) > 0:
-        average_risk_score = (total_critical * 4 + total_high * 3 + total_medium * 2 + total_low * 1) / (total_critical + total_high + total_medium + total_low)
+        average_risk_score = average_risk_0_10(total_critical, total_high, total_medium, total_low)
         
  
     return {
@@ -415,13 +428,13 @@ def return_dast_list_item(scan : Scan) -> dict:
 
         "estimated_credits": scan.credit_consumed,
         "owner_user_email": scan.owner_user.email,
-        "owner_user_full_name": f"{scan.owner_user.first_name} {scan.owner_user.last_name}",
+        "owner_user_full_name": owner_full_name(scan.owner_user),
 
 
         "info": scan.info, # sometimes maybe None or sometimes may be { "current" : 20 } where 20 is the progress percentage
         'risk_data': risk_data,
         "target_url": scan.scan_metadata["target_url"] if scan.scan_metadata and "target_url" in scan.scan_metadata else None,
-        "average_risk_score" : average_risk_score,
+        "average_risk_score" : average_risk_score, **_posture(scan, total_critical, total_high, total_medium, total_low),
         "urls_scanned": urls_scanned,
         "coverage_percentage": (urls_scanned / (urls_scanned + urls_not_scanned)) * 100 if urls_scanned + urls_not_scanned > 0 else 0,
     }
@@ -429,44 +442,26 @@ def return_dast_list_item(scan : Scan) -> dict:
 
 
 def return_cbom_list_item(scan : Scan) -> dict:
-    total_critical , total_high , total_medium , total_low , average_risk_score  = 0,0,0,0,0
-    total_weak , total_quantum_vulnerable = 0, 0
+    # the same counts as the scan's dashboard and PDF (cbom_metrics): findings only, inventory is informational
+    from backend.utilities.cbom_sources.cbom_metrics import risk_fields, summarize_code_rows
+
+    rows = []
     if scan.scan_data and scan.scan_data != {} and "results" in scan.scan_data and scan.scan_status == "success":
-        for vulnerability in scan.scan_data["results"]:
-            impact_lower = (vulnerability.get("impact") or "").lower()
-            if impact_lower == "critical":
-                total_critical += 1
-            elif impact_lower == "high":
-                total_high += 1
-            elif impact_lower == "medium":
-                total_medium += 1
-            elif impact_lower == "low":
-                total_low += 1
-
-            # Count weak algorithms and quantum-vulnerable
-            strength = (vulnerability.get("crypto_strength") or "").lower()
-            if strength == "weak":
-                total_weak += 1
-            # quantum_safe is tri-state: explicit False => vulnerable;
-            # missing/None => unknown (NOT counted vulnerable), matching the dashboards.
-            if vulnerability.get("quantum_safe") is False:
-                total_quantum_vulnerable += 1
-
+        rows = scan.scan_data["results"] or []
+    summary = summarize_code_rows(rows)
     risk_data = {
-        "total_critical": total_critical,
-        "total_high": total_high,
-        "total_medium": total_medium,
-        "total_low": total_low,
+        "total_critical": summary.severity["critical"],
+        "total_high": summary.severity["high"],
+        "total_medium": summary.severity["medium"],
+        "total_low": summary.severity["low"],
+        "total_informational": summary.informational,
     }
+    # app-wide 0-10 CBOM scale (critical=9, high=7, medium=5, low=2), over findings only
+    average_risk_score = summary.average_risk
+    total_weak = summary.weak
+    total_quantum_vulnerable = summary.quantum["quantum_vulnerable"]
 
-
-    # calculating average risk score (app-wide 0-10 CBOM scale: critical=9, high=7, medium=5, low=2)
-    total_cbom_findings = total_critical + total_high + total_medium + total_low
-    if total_cbom_findings > 0:
-        average_risk_score = (total_critical * 9 + total_high * 7 + total_medium * 5 + total_low * 2) / total_cbom_findings
-
-
-    return {
+    return _cbom_gate(scan, {
         "id": scan.id,
         "title": scan.title,
         "created_at": scan.created_at,
@@ -475,7 +470,7 @@ def return_cbom_list_item(scan : Scan) -> dict:
 
         "estimated_credits": scan.credit_consumed,
         "owner_user_email": scan.owner_user.email,
-        "owner_user_full_name": f"{scan.owner_user.first_name} {scan.owner_user.last_name}",
+        "owner_user_full_name": owner_full_name(scan.owner_user),
 
 
         "info": scan.info,
@@ -485,10 +480,14 @@ def return_cbom_list_item(scan : Scan) -> dict:
         "cbom_file_used": scan.scan_metadata.get("cbom_file_used", False) if scan.scan_metadata else False,
         "branch": scan.scan_metadata["branch"] if scan.scan_metadata and "branch" in scan.scan_metadata else None,
         "average_risk_score" : average_risk_score,
+        # the one D3 risk score (the engine's posture function over these findings): the list shows it, not the
+        # 0-10 average (PR #500 takeover)
+        # a scan that did not succeed has no score: "not_scored", shown "—" (re-review 6064703319)
+        **risk_fields(summary.risk, judged=str(scan.scan_status or "").lower() == "success"),
         "total_weak_algorithms": total_weak,
         "total_quantum_vulnerable": total_quantum_vulnerable,
         "scan_binaries": scan.scan_metadata.get("scan_binaries", False) if scan.scan_metadata else False,
-    }
+    }, rows)
 
 
 
@@ -496,8 +495,11 @@ def return_cbom_list_item(scan : Scan) -> dict:
 def return_ai_bom_list_item(scan : Scan) -> dict:
     total_critical , total_high , total_medium , total_low , average_risk_score  = 0,0,0,0,0
     total_high_risk_assets , total_models = 0, 0
-    model_component_types = {"local_model_file", "huggingface_model", "embedding_model"}
-    if scan.scan_data and scan.scan_data != {} and "results" in scan.scan_data and scan.scan_status == "success":
+    model_keys: set = set()
+    from backend.utilities.pdf.aibom_posture import ai_bom_posture_field, scan_succeeded
+
+    # the status is read as the dashboards read it (review 6065595627 of #498, m5)
+    if scan.scan_data and scan.scan_data != {} and "results" in scan.scan_data and scan_succeeded(scan):
         for asset in scan.scan_data["results"]:
             impact = (asset.get("impact") or "").lower()
             if impact == "critical":
@@ -513,11 +515,12 @@ def return_ai_bom_list_item(scan : Scan) -> dict:
             if impact in ("critical", "high"):
                 total_high_risk_assets += 1
 
-            # Count models by component_type
-            component_type = (asset.get("component_type") or "").lower()
-            if component_type in model_component_types:
-                total_models += 1
+            # Count models as the dashboards do: distinct (provider, name) (a provider-served model is typed
+            # external_provider, QA round 2; #498 round 4: one count rule on the list, the scan and the team views)
+            if is_model_asset(asset):
+                model_keys.add(aibom_model_key(asset, resolve_aibom_provider(asset)))
 
+    total_models = len(model_keys)
     risk_data = {
         "total_critical": total_critical,
         "total_high": total_high,
@@ -545,7 +548,7 @@ def return_ai_bom_list_item(scan : Scan) -> dict:
 
         "estimated_credits": scan.credit_consumed,
         "owner_user_email": scan.owner_user.email,
-        "owner_user_full_name": f"{scan.owner_user.first_name} {scan.owner_user.last_name}",
+        "owner_user_full_name": owner_full_name(scan.owner_user),
 
 
         "info": scan.info,
@@ -556,4 +559,98 @@ def return_ai_bom_list_item(scan : Scan) -> dict:
         "branch": scan.scan_metadata["branch"] if scan.scan_metadata and "branch" in scan.scan_metadata else None,
         "average_risk_score" : average_risk_score,
         "scan_binaries": scan.scan_metadata.get("scan_binaries", False) if scan.scan_metadata else False,
+        # a scanner did not finish: the list marks the scan partial (review 6063929550 of #498, R5-M2)
+        "completeness": _ai_bom_completeness(scan),
+        # the one 0-100 risk score, as the results card, its "Risk by Component" headline and its PDF (Rule P); the
+        # 0-10 average above stays for older clients
+        **ai_bom_posture_field(scan),
     }
+
+
+def _ai_bom_completeness(scan: Scan) -> str | None:
+    """"partial" or "complete" for a successful AI BOM scan, None otherwise."""
+    from backend.utilities.pdf.aibom_posture import partial_ai_bom_scan, scan_succeeded
+
+    if not scan_succeeded(scan) or not isinstance(scan.scan_data, dict):
+        return None
+    return "partial" if partial_ai_bom_scan(scan) else "complete"
+
+
+# Kept at the end of the file so the functions above keep their line numbers (the (i) tips cite them).
+def average_risk_0_10(total_critical: int, total_high: int, total_medium: int, total_low: int) -> float | None:
+    """A scan's Risk score on the app's one 0-10 scale (``risk_scale``, #35); None without findings."""
+    return risk_scale.average_risk({"critical": total_critical, "high": total_high, "medium": total_medium,
+                                    "low": total_low})
+
+
+def _posture(scan: Scan, critical: int, high: int, medium: int, low: int, *, incomplete: bool = False,
+             unverified: dict | None = None) -> dict:
+    """``risk_posture`` and ``risk_posture_status``: the scan's one 0-100 risk score, grade and words
+    (``risk_scale.posture``); no score until the scan succeeded, nor for a finished scan whose result is incomplete.
+    Added next to the older fields, which keep their values."""
+    return risk_scale.posture_field({"critical": critical, "high": high, "medium": medium, "low": low},
+                                    judged=scan.scan_status == "success", incomplete=incomplete, unverified=unverified)
+
+
+def _flat(field: dict) -> dict:
+    """``field`` with the flat ``risk_score`` / ``risk_grade`` / ``risk_label`` the CBOM rows carry (#500), the same
+    values as its ``risk_posture``, null without one (QA round 3, N17: the SBOM list API had only the nested posture)."""
+    p = field.get(risk_scale.POSTURE_KEY) or {}
+    return {**field, "risk_score": p.get("score"), "risk_grade": p.get("grade"), "risk_label": p.get("label")}
+
+
+def _cbom_gate(scan: Scan, row: dict, rows: list) -> dict:
+    """The CBOM row's one risk score, gated on success like every product (review 6064315680 of #505, 4). It only
+    gates (reviews 6065663183 and 6066492618 of #505):
+
+    * a scan that did not succeed (failed, running, cancelled, pending): no score, ``risk_posture`` and the flat
+      ``risk_score`` / ``risk_grade`` / ``risk_label`` (#500) null, ``not_scored``: the page shows "—", never "0 · A";
+    * a successful scan whose row already carries a ``risk_posture_status`` (#500's ``scored``, ``unverified`` with
+      its worst case, ``incomplete``): unchanged;
+    * #500's ``risk_posture`` without a status: unchanged, plus ``scored`` (``not_scored`` for a null posture, never a
+      computed 0 · A next to it);
+    * neither #500 field: ``risk_rollup.cbom_posture_field`` over the rows (test code not scored; unconfirmed
+      settings "unverified").
+
+    Before any of these (review 6108374811 of #505): a successful scan nothing could be judged on (no cryptographic
+    asset inventoried, or only legacy rows without finding data: ``cbom_not_assessed``, the Board Report's rule) is
+    "not_assessed" with the reason, and this DOES override #500's ``scored`` 0 / A: an A is an assurance statement."""
+    if str(scan.scan_status or "").lower() != "success":
+        return {**row, risk_scale.POSTURE_KEY: None, risk_scale.STATUS_KEY: "not_scored",
+                "risk_score": None, "risk_grade": None, "risk_label": None, risk_scale.REASON_KEY: None}
+    return gate_judged(row, rows, cbom_not_assessed(scan.scan_data))
+
+
+def cbom_not_assessed(scan_data: object) -> tuple[str, str] | None:
+    """``(code, reason)`` when a successful CBOM scan cannot be given a risk score, else None: the roll-up's
+    ``scan_not_assessed`` (the predicate the Board Report and the dashboard tile ask of the team), with the sentence
+    a single scan's row, results card and PDF headline print."""
+    from backend.utilities.dashboard.cbom_team_rollup import SCAN_NOT_ASSESSED_REASONS, scan_not_assessed
+
+    code = scan_not_assessed(scan_data)
+    return None if code is None else (code, SCAN_NOT_ASSESSED_REASONS[code])
+
+
+def cbom_card_risk(fields: dict, scan_data: object) -> dict:
+    """A code scan's results card (``risk_fields`` of its summary): unchanged when the scan did not succeed
+    ("not_scored") and when it has a score; "not_assessed" with the reason when it succeeded with nothing to judge,
+    exactly as its list row (``_cbom_gate``)."""
+    if fields.get(risk_scale.STATUS_KEY) == "not_scored":
+        return {**fields, risk_scale.REASON_KEY: None}
+    return gate_judged(fields, [], cbom_not_assessed(scan_data))
+
+
+def gate_judged(out: dict, rows: list, not_assessed: tuple[str, str] | None = None) -> dict:
+    """``_cbom_gate`` for a judged scan or team (the tile uses it too): "not_assessed" first (``(code, reason)``: it
+    replaces any score, #500's ``scored`` 0 / A included), else pass a status through, else compute."""
+    if not_assessed is not None:
+        return {**out, **risk_scale.not_assessed_field(*not_assessed)}
+    out = {**out, risk_scale.REASON_KEY: None}  # the key is on every CBOM row, card and tile; null with a score
+    if out.get(risk_scale.STATUS_KEY):
+        return out
+    if risk_scale.POSTURE_KEY in out:
+        scored = out[risk_scale.POSTURE_KEY] is not None
+        return {**out, risk_scale.STATUS_KEY: "scored" if scored else "not_scored"}
+    from backend.utilities.dashboard.risk_rollup import cbom_posture_field
+
+    return {**out, **cbom_posture_field(rows)}

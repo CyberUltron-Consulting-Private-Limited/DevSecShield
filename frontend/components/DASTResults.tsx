@@ -89,11 +89,13 @@ import { Progress } from "@/components/ui/progress";
 import type { DASTSingleScanDashboard } from "@/utils/backend_api";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toggleFindingState, createTicket, updateScan, type ScanTicketingIntegrationSettings } from "@/utils/backend_api";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
 import { showErrorToast } from "@/utils/error-handler";
 import FindingSelectionMenu from "@/components/finding-selection-menu";
 import TicketingIntegrationsSettings from "@/components/ticketing-integrations-settings";
 import Link from "next/link";
+import { RESULTS_HEADER } from "@/components/resultsHeaderLayout";
+import { postureOf, riskCellHint, riskCellText, riskTone } from "@/utils/riskPosture";
 
 /** DAST finding as returned by backend (get_findings_for_scan_type dast branch) */
 export interface DASTFinding {
@@ -212,6 +214,7 @@ export default function DASTResults({
   const [activeTab, setActiveTab] = useState<"results" | "ticketing">("results");
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set());
   const [jiraProjectId, setJiraProjectId] = useState("");
+  const [autoCreateTickets, setAutoCreateTickets] = useState(false);
 
   const findingsList = Array.isArray(findings) ? (findings as DASTFinding[]) : [];
   const hasFindings = findingsList.length > 0;
@@ -226,13 +229,13 @@ export default function DASTResults({
     if (score == null) return false;
     if (filter === "critical") return score >= 9;
     if (filter === "high") return score >= 7 && score < 9;
-    if (filter === "medium") return score >= 5 && score < 7;
-    if (filter === "low") return score < 5;
+    if (filter === "medium") return score >= 4 && score < 7;
+    if (filter === "low") return score < 4;
     return true;
   }
 
   const RISK_SCORE_LABELS: Record<RiskScoreFilter, string> = {
-    all: "Risk score",
+    all: "CVSS",
     critical: "Critical",
     high: "High",
     medium: "Medium",
@@ -286,12 +289,15 @@ export default function DASTResults({
 
   const jiraFromSettings =
     integrationSettings && typeof integrationSettings === "object" && "jira" in integrationSettings
-      ? (integrationSettings.jira as { jira_project_id?: string } | undefined)
+      ? (integrationSettings.jira as { jira_project_id?: string; auto_create_tickets?: boolean } | undefined)
       : undefined;
   const initialJiraProjectId = jiraFromSettings?.jira_project_id ?? "";
   useEffect(() => {
     setJiraProjectId(initialJiraProjectId);
   }, [initialJiraProjectId]);
+  useEffect(() => {
+    setAutoCreateTickets(jiraFromSettings?.auto_create_tickets === true);
+  }, [jiraFromSettings?.auto_create_tickets]);
 
   const hasTicketingTab = !!teamId && !!scanId && onIntegrationSettingsUpdated != null;
 
@@ -370,7 +376,12 @@ export default function DASTResults({
             `[${(f.impact ?? "").trim() || "—"}] ${(f.title ?? "").trim() || "Untitled"}\nURL: ${f.url ?? "—"}\n${(f.description ?? "").trim().slice(0, 300)}`
         )
         .join("\n\n---\n\n");
-      await createTicket(tid, "dast", scanId, { ticket_type: "jira", summary, description });
+      await createTicket(tid, "dast", scanId, {
+        ticket_type: "jira",
+        summary,
+        description,
+        finding_ids: selected.map((f) => f.id),
+      });
     },
     onMutate: () => {
       const toastId = toast.loading("Creating Jira ticket(s)...");
@@ -607,8 +618,8 @@ export default function DASTResults({
     <div className="min-h-screen bg-white dark:bg-zinc-900">
       <div className="container mx-auto p-6 space-y-6">
         {/* Page title – SAST-style layout */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-4">
+        <div className={RESULTS_HEADER.row}>
+          <div className={RESULTS_HEADER.lead}>
             <Button
               variant="outline"
               size="icon"
@@ -618,7 +629,7 @@ export default function DASTResults({
             >
               <ArrowLeft className="h-4 w-4" />
             </Button>
-            <div>
+            <div className={RESULTS_HEADER.title}>
               <h1 className="text-3xl font-bold text-zinc-900 dark:text-white">DAST Scan Results</h1>
               <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
               Findings and security metrics
@@ -626,7 +637,7 @@ export default function DASTResults({
             </div>
           </div>
           {teamId && scanId && (
-            <div className="flex items-center gap-2">
+            <div className={RESULTS_HEADER.actions}>
               {onDownloadReport && (
                 <Button
                   variant="outline"
@@ -689,9 +700,16 @@ export default function DASTResults({
           <TicketingIntegrationsSettings
             jiraProjectId={jiraProjectId}
             onJiraProjectIdChange={setJiraProjectId}
+            autoCreateTickets={autoCreateTickets}
+            onAutoCreateTicketsChange={setAutoCreateTickets}
             onSave={() => {
               updateIntegrationMutation.mutate({
-                integration_settings: { jira: { jira_project_id: jiraProjectId.trim() || null } },
+                integration_settings: {
+                  jira: {
+                    jira_project_id: jiraProjectId.trim() || null,
+                    auto_create_tickets: autoCreateTickets,
+                  },
+                },
               });
             }}
             isSaving={updateIntegrationMutation.isPending}
@@ -749,15 +767,13 @@ export default function DASTResults({
           <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
             <CardContent className="p-0">
               <div className="flex flex-col items-start gap-2">
-                <div
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
-                    card.average_risk_score >= 7 ? "bg-red-500/15" : card.average_risk_score >= 5 ? "bg-amber-500/15" : "bg-green-500/15"
-                  }`}
-                >
-                  <Activity className={`h-4 w-4 ${card.average_risk_score >= 7 ? "text-red-500" : card.average_risk_score >= 5 ? "text-amber-500" : "text-green-500"}`} />
+                <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(postureOf(card)?.score).box}`}>
+                  <Activity className={`h-4 w-4 ${riskTone(postureOf(card)?.score).icon}`} />
                 </div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Avg risk score</p>
-                <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.average_risk_score.toFixed(1)}</p>
+                {/* the scan's one risk score (0-100, grade, words), as its list row and its PDF */}
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Risk score</p>
+                <p className="text-xl font-bold text-zinc-900 dark:text-white" data-testid="dast-res-risk-score">{riskCellText(card)}</p>
+                {riskCellHint(card) && <p className="text-[11px] text-zinc-500">{riskCellHint(card)}</p>}
               </div>
             </CardContent>
           </Card>
@@ -885,7 +901,7 @@ export default function DASTResults({
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Vulnerability Category Issues Distribution</CardTitle>
-            <CardDescription>Five categories</CardDescription>
+            <CardDescription>Issue count by category</CardDescription>
           </CardHeader>
           <CardContent>
             {vulnCategoryBarData.every((d) => d.count === 0) ? (
@@ -904,7 +920,7 @@ export default function DASTResults({
           </CardContent>
         </Card>
 
-        {/* Risk scores per category (area/line) */}
+        {/* CVSS scores per category (area/line) */}
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Risk Scores per Category</CardTitle>
@@ -1229,7 +1245,7 @@ function FindingsTable({
               <TableHead className="min-w-[200px]">URL</TableHead>
               <TableHead className="min-w-[200px]">Description</TableHead>
               <TableHead className="min-w-[90px]">Impact</TableHead>
-              <TableHead className="min-w-[90px] text-center">Risk score</TableHead>
+              <TableHead className="min-w-[90px] text-center">CVSS</TableHead>
               <TableHead className="min-w-[100px]">Status</TableHead>
               <TableHead className="min-w-[120px]">Category</TableHead>
               <TableHead className="min-w-[90px]">Confidence</TableHead>
@@ -1283,9 +1299,9 @@ function FindingsTable({
                   <TableCell className="text-center">
                     <span
                       className={`inline-flex items-center justify-center min-w-9 px-2 py-1 rounded-md text-xs font-semibold tabular-nums ${
-                        riskScore >= 7 ? "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200" :
-                        riskScore >= 5 ? "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200" :
-                        riskScore >= 3 ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200" :
+                        riskScore >= 9 ? "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200" :
+                        riskScore >= 7 ? "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200" :
+                        riskScore >= 4 ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200" :
                         "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200"
                       }`}
                     >
@@ -1409,7 +1425,7 @@ function FindingDetailDialog({
               </Badge>
             </div>
             <div>
-              <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">Risk score</div>
+              <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">CVSS</div>
               <span className="text-sm font-medium tabular-nums">{finding.risk_score ?? "—"}</span>
             </div>
             <div>

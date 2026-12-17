@@ -1,8 +1,23 @@
 import datetime
 from collections import defaultdict
 
-from backend.get_db import get_db , get_mongo_client_db
+from backend.get_db import get_db, get_mongo_client_db
+from backend.utilities.dast.severity import dast_severity_counts
 from rich.console import Console
+
+
+def cicd_integration_id_filter(integration_id: int) -> dict:
+    """Match both int (SAST) and str (legacy DAST) cicd_logs keys."""
+    return {"ci_cd_integration_id": {"$in": [integration_id, str(integration_id)]}}
+
+
+def dast_results_for_chart(scan_data: dict | None) -> list[dict]:
+    counts = dast_severity_counts(scan_data)
+    vulns: list[dict] = []
+    for label in ("Critical", "High", "Medium", "Low"):
+        vulns.extend([{"impact": label}] * int(counts.get(label.lower(), 0)))
+    return [{"vulnerabilities": vulns}] if vulns else []
+
 
 console = Console()
 
@@ -138,16 +153,15 @@ def get_cicd_vuln_chart_data(results_list: list[tuple[list[dict] | dict, datetim
         if date_key not in vulns_over_time_chart_data:
             vulns_over_time_chart_data[date_key] = {"Critical": 0, "High": 0, "Medium": 0, "Low": 0}
         for finding in result:
-            for vuln in finding.get("vulnerabilities", []):
-                impact = (vuln.get("impact") or "").strip()
-                if impact == "Critical":
-                    vulns_over_time_chart_data[date_key]["Critical"] += 1
-                elif impact == "High":
-                    vulns_over_time_chart_data[date_key]["High"] += 1
-                elif impact == "Medium":
-                    vulns_over_time_chart_data[date_key]["Medium"] += 1
-                elif impact == "Low":
-                    vulns_over_time_chart_data[date_key]["Low"] += 1
+            nested = finding.get("vulnerabilities")
+            # SAST rows nest findings under vulnerabilities. CBOM rows carry impact
+            # on the asset itself.
+            sources = nested if isinstance(nested, list) and nested else [finding]
+            for vuln in sources:
+                impact = _normalize_impact(vuln.get("impact") or "")
+                if impact is None:
+                    continue
+                vulns_over_time_chart_data[date_key][impact] += 1
     return vulns_over_time_chart_data
 
     # mock_data = {
@@ -213,7 +227,9 @@ def get_cicd_list_dashboard_data(integration_ids : list[int]) -> dict:
 
         results_list = []
         for integration_id in integration_ids:
-            cicd_logs = cicd_logs_collection.find({"ci_cd_integration_id": integration_id, "status": {"$in": ["pending", "started" , "success"]}})
+            cicd_logs = cicd_logs_collection.find(
+                {**cicd_integration_id_filter(integration_id), "status": {"$in": ["pending", "started", "success"]}}
+            )
             for log in cicd_logs:
                 if not log["results"] or log["results"] is None or len(log["results"]) == 0:
                     continue

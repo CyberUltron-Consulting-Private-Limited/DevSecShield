@@ -9,8 +9,9 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getAIBOMScanData } from "@/utils/backend_api";
 import { useParams } from "next/navigation";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
 import { Mode } from "@/app/[team_id]/sast/[scan_id]/page";
+import { ReadOnlyGate } from "@/components/rbac/team-access";
 
 export default function AIBOMScanPage() {
   const [mode, setMode] = useState<Mode>("unknown");
@@ -74,8 +75,8 @@ export default function AIBOMScanPage() {
   const isInProgress = scan_status === "pending" || scan_status === "started";
 
   return (
-    <div className="flex h-screen">
-      <div className="flex-1 bg-white dark:bg-zinc-900 overflow-auto">
+    <div className="flex flex-col md:flex-row h-screen overflow-y-auto md:overflow-hidden">
+      <div className="flex-1 min-h-[75vh] md:min-h-0 min-w-0 bg-white dark:bg-zinc-900 overflow-auto">
         <div className="mx-auto">
           <ChatWindow
             query={query}
@@ -83,6 +84,7 @@ export default function AIBOMScanPage() {
           />
         </div>
       </div>
+      <ReadOnlyGate permission="scan.run" className="contents">
       <AiBomOptionsSidebar
         query={query}
         mode={mode}
@@ -94,6 +96,7 @@ export default function AIBOMScanPage() {
         branch={branch}
         setBranch={setBranch}
       />
+      </ReadOnlyGate>
     </div>
   );
 }

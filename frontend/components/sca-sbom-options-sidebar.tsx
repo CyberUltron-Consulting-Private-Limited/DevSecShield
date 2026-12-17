@@ -4,7 +4,7 @@ import { Dispatch, SetStateAction, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
-import { Label } from "@/components/ui/label";
+import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
 import { Input } from "@/components/ui/input";
 import {
   ScanIcon,
@@ -25,16 +25,23 @@ import { RepositoryCard } from "@/components/repository-card";
 import { useMutation, useQueryClient, UseQueryResult } from "@tanstack/react-query";
 import {
   SCASBOMConversationResponse,
-  getSBOMExportResults,
   reinitializeSBOMScanWithPayload,
   estimateCreditsForScan,
   startScan,
   type StartScanPayload,
   type RepoMode,
 } from "@/utils/backend_api";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
+import { useExportPdf } from "@/components/reports/ExportPdfDialog";
 import { useParams, useRouter } from "next/navigation";
 import { handleApiError } from "@/utils/error-handler";
+import { refreshCreditBalance } from "@/utils/creditBalance";
+import { stateAfterError } from "@/utils/scanErrorRecovery";
+import { ScanRequestError } from "@/components/scan-request-error";
+import { scanFailureMessage } from "@/utils/scanFailure";
+import { refreshCredits } from "@/utils/creditRefresh";
+import { RerunNotice, RunAgainButton, useRerunPrefill } from "@/components/scan-run-again";
+import { CancelledScanPanel, CancelScanButton } from "@/components/scan-cancel";
 
 export type Mode = RepoMode | "unknown";
 
@@ -66,7 +73,7 @@ export function SCASBOMOptionsSidebar({
     setBranch(branch);
   }, [mode, repo_url, PAT, branch]);
 
-  const [optionsSidebarState, setOptionsSidebarState] = useState<"ready" | "scanning" | "error" | "done">("ready");
+  const [optionsSidebarState, setOptionsSidebarState] = useState<"ready" | "scanning" | "error" | "done" | "cancelled">("ready");
   const [error_message, setErrorMessage] = useState<string | null>(null);
   const [estimatedCredits, setEstimatedCredits] = useState<number | null>(null);
   /** Reset on mount so user must run estimate every time they come to this page (like SAST). */
@@ -125,6 +132,13 @@ export function SCASBOMOptionsSidebar({
     return undefined;
   };
 
+  // a scan opened by "Run again" on a failed scan: its settings, except an uploaded file and an access token
+  const rerun = useRerunPrefill("sbom_sca", scan_id, (p) => {
+    if (p.repo_url) setRepoUrl(p.repo_url);
+    if (p.mode) setMode(p.mode);
+    if (p.branch) setBranch(p.branch);
+  });
+
   const estimateCreditsMutation = useMutation({
     mutationFn: () =>
       estimateCreditsForScan(team_id, "sbom_sca", scan_id, buildStartScanPayloadString(), getUploadedFileForApi()),
@@ -134,12 +148,11 @@ export function SCASBOMOptionsSidebar({
       if (data.credits_required !== -1) {
         toast.success(`This scan will use ${data.credits_required} credits`);
       } else {
-        toast.error("Invalid Input from user");
+        toast.error("These settings cannot be scanned. Check them and estimate again.");
       }
     },
     onError: (err) => {
       setErrorMessage(handleApiError(err).message);
-      setOptionsSidebarState("error");
     },
   });
 
@@ -154,7 +167,12 @@ export function SCASBOMOptionsSidebar({
     },
     onError: (err) => {
       setErrorMessage(handleApiError(err).message);
-      setOptionsSidebarState("error");
+      setOptionsSidebarState("ready");
+    },
+    // the start charges credits (a refusal still shows the server's balance): one GET /teams (#13)
+    onSettled: () => {
+      refreshCredits(queryClient);
+      return refreshCreditBalance(queryClient);
     },
   });
 
@@ -182,12 +200,14 @@ export function SCASBOMOptionsSidebar({
   useEffect(() => {
     setEstimationProcessDone(false);
     setEstimatedCredits(null);
+    setErrorMessage(null);
   }, [mode, repo_url, PAT, uploaded_file, uploaded_sbom_file]);
 
   const displayCredits = estimatedCredits;
   const creditsInvalid = estimatedCredits === -1;
   const canRunScan = estimationProcessDone && !creditsInvalid;
 
+  const failureMessage = scanFailureMessage(query.data);
   useEffect(() => {
     if (query.data?.scan_status === "success") {
       setOptionsSidebarState("done");
@@ -197,10 +217,12 @@ export function SCASBOMOptionsSidebar({
       setOptionsSidebarState("scanning");
       setErrorMessage(null);
     }
+    if (query.data?.scan_status === "cancelled") {
+      setOptionsSidebarState("cancelled");
+      setErrorMessage(null);
+    }
     if (query.data?.scan_status === "failure") {
-      const msg =
-        (query.data?.scan_metadata as { error_message?: string } | undefined)?.error_message ??
-        "The scan failed.";
+      const msg = failureMessage;
       setErrorMessage(msg);
       setOptionsSidebarState("error");
     }
@@ -208,24 +230,15 @@ export function SCASBOMOptionsSidebar({
       setOptionsSidebarState("ready");
       setErrorMessage(null);
     }
-  }, [query.data?.scan_status, query.data?.scan_metadata]);
+  }, [query.data?.scan_status, query.data?.scan_metadata, failureMessage]);
 
-  const exportMutation = useMutation({
-    mutationFn: () => getSBOMExportResults(team_id, scan_id),
-    onSuccess: (data) => {
-      const blob = new Blob([data], { type: "application/pdf" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${query.data?.title ?? "sbom_sca"}_scan_report.pdf`;
-      a.click();
-      URL.revokeObjectURL(url);
-      setOptionsSidebarState("done");
-    },
-    onError: (err) => {
-      setErrorMessage(handleApiError(err).message);
-      setOptionsSidebarState("error");
-    },
+  // The PDF report: its options in a dialog that shows a refused build itself (never this sidebar's error view) and
+  // says the outcome once (components/reports/ExportPdfDialog.tsx). The file keeps its name.
+  const pdf = useExportPdf({
+    teamId: team_id,
+    target: { family: "scan", type: "sbom_sca", scanId: scan_id },
+    fileName: () => `${query.data?.title ?? "sbom_sca"}_scan_report.pdf`,
+    successText: "SCA + SBOM report downloaded",
   });
 
   const reinitializeScanMutation = useMutation({
@@ -243,6 +256,11 @@ export function SCASBOMOptionsSidebar({
     onError: (err) => {
       setErrorMessage(handleApiError(err).message);
       setOptionsSidebarState("error");
+    },
+    // a re-run can move credits (PR #57 charges the price difference): the balance shows what the server did
+    onSettled: () => {
+      refreshCredits(queryClient);
+      return refreshCreditBalance(queryClient);
     },
   });
 
@@ -275,7 +293,7 @@ export function SCASBOMOptionsSidebar({
   };
 
   return (
-    <ScrollArea className="w-96 h-screen bg-neutral-900/70 border-l border-zinc-800">
+    <ScrollArea className="w-full md:w-96 shrink-0 md:h-screen bg-neutral-900/70 border-t md:border-t-0 md:border-l border-zinc-800">
       <div className="p-6">
         <div className="flex items-center gap-2 flex-row mb-2">
           <h2 className="text-xl font-bold text-white">SCA + SBOM Configuration</h2>
@@ -291,6 +309,7 @@ export function SCASBOMOptionsSidebar({
       {optionsSidebarState === "ready" && (
         <>
           <div className="p-6 pb-8">
+            {rerun && <div className="mb-4"><RerunNotice prefill={rerun} /></div>}
             <Accordion type="single" collapsible className="w-full">
               <AccordionItem value="repository" className="border-zinc-700 border rounded-lg px-3 data-[state=open]:border-blue-500/50">
                 <AccordionTrigger className="text-zinc-300 hover:text-white cursor-pointer py-4 hover:no-underline [&[data-state=open]>svg]:rotate-180">
@@ -300,6 +319,10 @@ export function SCASBOMOptionsSidebar({
                   </div>
                 </AccordionTrigger>
                 <AccordionContent className="pb-5 pt-0">
+                  <p className="text-xs text-zinc-500 mb-3 flex items-center gap-1">
+                    Builds the SBOM from your code, then checks every package for known vulnerabilities.
+                    <InfoTip id="sbom.cfg.repository" />
+                  </p>
                   <RepositoryCard
                     uploadedFile={uploaded_file}
                     setUploadedFile={onZipChange}
@@ -328,8 +351,9 @@ export function SCASBOMOptionsSidebar({
                   <p className="text-xs text-zinc-500 mb-3">
                     Upload an existing SBOM file (e.g. JSON). This will clear any repository or zip selection.
                   </p>
-                  <Label className="text-zinc-300 text-sm">SBOM file</Label>
+                  <FieldLabel htmlFor="sbom-file-upload" infoId="sbom.cfg.sbom_file" labelClassName="text-zinc-300 text-sm">SBOM file</FieldLabel>
                   <Input
+                    id="sbom-file-upload"
                     type="file"
                     accept=".json,application/json"
                     className="bg-zinc-800 h-fit p-2 border-zinc-700 text-white file:mr-2 file:rounded file:border-0 file:bg-blue-600 file:cursor-pointer file:px-3 file:py-1 file:text-sm file:text-white mt-1"
@@ -346,7 +370,7 @@ export function SCASBOMOptionsSidebar({
           <Separator className="bg-zinc-800" />
 
           <div className="p-6">
-            <h3 className="text-sm font-semibold text-zinc-200 mb-2">Estimate scan credits</h3>
+            <h3 className="text-sm font-semibold text-zinc-200 mb-2 flex items-center gap-1">Estimate scan credits <InfoTip id="sbom.cfg.estimate" /></h3>
             <Button
               variant="ghost"
               size="sm"
@@ -363,10 +387,11 @@ export function SCASBOMOptionsSidebar({
                 <>Estimate credits required</>
               )}
             </Button>
+            {optionsSidebarState === "ready" && <ScanRequestError message={error_message} />}
             {displayCredits != null && (
               <p className="text-sm text-zinc-300 mt-3">
                 {creditsInvalid ? (
-                  <span className="font-semibold text-amber-400">Invalid Input from user</span>
+                  <span className="font-semibold text-amber-400">These settings cannot be scanned. Check them and estimate again.</span>
                 ) : (
                   <>Credits required: <span className="font-semibold text-blue-400">{displayCredits}</span></>
                 )}
@@ -377,7 +402,7 @@ export function SCASBOMOptionsSidebar({
           <Separator className="bg-zinc-800" />
 
           <div className="p-6">
-            <h3 className="text-sm font-semibold text-zinc-200 mb-2">Run scan</h3>
+            <h3 className="text-sm font-semibold text-zinc-200 mb-2 flex items-center gap-1">Run scan <InfoTip id="scan.cfg.run" /></h3>
             {canRunScan ? (
               <div className="space-y-2">
                 <Button
@@ -413,6 +438,9 @@ export function SCASBOMOptionsSidebar({
         <div className="p-6 flex flex-col items-center justify-center min-h-[400px]">
           <Loader2 className="h-8 w-8 text-blue-500 animate-spin mb-4" />
           <p className="text-zinc-300 text-center">Scan has started, this might take a while</p>
+          <div className="w-full mt-4">
+            <CancelScanButton type="sbom_sca" teamId={team_id} scanId={scan_id} scan={query.data} />
+          </div>
         </div>
       )}
 
@@ -434,29 +462,46 @@ export function SCASBOMOptionsSidebar({
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => exportMutation.mutate()}
+              onClick={pdf.open}
+              disabled={pdf.pending}
+              data-testid="sidebar-download-report"
               className="w-full h-8 px-2 bg-zinc-700 hover:bg-zinc-600 text-white cursor-pointer hover:text-white"
             >
-              <Download className="size-4" />
-              <span className="ml-1">Download Scan Report</span>
+              {pdf.pending ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
+              <span className="ml-1">{pdf.pending ? "Building report..." : "Download Scan Report"}</span>
             </Button>
+            {pdf.dialog}
           </div>
         </div>
+      )}
+
+      {optionsSidebarState === "cancelled" && (
+        <CancelledScanPanel type="sbom_sca" teamId={team_id} scan={query.data} />
       )}
 
       {optionsSidebarState === "error" && (
         <div className="p-6 flex flex-col items-center justify-center min-h-[200px] space-y-4">
           <p className="text-red-400 text-center">
-            {error_message ?? "An error occurred during the scan. Please try again."}
+            {query.data?.scan_status === "failure" ? scanFailureMessage(query.data) : (error_message ?? "The request failed. Try again.")}
           </p>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => window.location.reload()}
-            className="w-full h-8 px-2 bg-zinc-700 hover:bg-zinc-600 text-white cursor-pointer hover:text-white"
-          >
-            <span>Try Again</span>
-          </Button>
+          {query.data?.scan_status === "failure" ? (
+            <RunAgainButton type="sbom_sca" teamId={team_id} scan={query.data} />
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="scan-try-again"
+              onClick={() => {
+                // back to the view that matches the scan, with the form still filled in (no reload)
+                setErrorMessage(null);
+                setOptionsSidebarState(stateAfterError(query.data?.scan_status, true));
+                void query.refetch();
+              }}
+              className="w-full h-8 px-2 bg-zinc-700 hover:bg-zinc-600 text-white cursor-pointer hover:text-white"
+            >
+              <span>Try again</span>
+            </Button>
+          )}
         </div>
       )}
 

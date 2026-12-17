@@ -4,82 +4,28 @@ import { useState, useMemo } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Copy, Check } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { apiBaseURL } from "@/utils/interceptors";
+import { CBOM_GATE_NOTE, bambooScript, isCbom } from "@/components/cicd/ciTemplates";
 
 interface BambooIntegrationGuideProps {
-  apiKey: string;
+  scanType?: string;
 }
 
-export function BambooGuide({ apiKey }: BambooIntegrationGuideProps) {
+export function BambooGuide({ scanType = "sast" }: BambooIntegrationGuideProps) {
   const [copied, setCopied] = useState(false);
+  const kind = (scanType || "sast").toLowerCase();
+  const label = kind.toUpperCase();
+  const endpoint = `${apiBaseURL}/cicd/${kind}/scan`;
 
-  // Generate script content based on selections (full content for copying)
-  const scriptContent = useMemo(() => {
-    // Escape $ to prevent template literal interpolation
-    const dollar = '$';
-    const bambooVar = 'bamboo';
-    return `# Compress the project files excluding unnecessary ones
-zip -r project.zip . -x "*.git*" "*/node_modules/*" "*/vendor/*" "*.zip"
+  // Generate script content based on selections (components/cicd/ciTemplates.ts; a CBOM script ends with the policy
+  // gate). The key is read from the Bamboo variable, never written into the script, so the copied and the displayed
+  // scripts are the same.
+  const scriptContent = useMemo(() => bambooScript({ kind, endpoint }), [endpoint, kind]);
 
-# Call the API for SAST scan
-RESPONSE=$(curl -X POST \\
-  -H "cicd-api-key: ${dollar}{${bambooVar}.cicd_api_key}" \\
-  -F "zip_file=@project.zip" \\
-  https://devsecshieldapi.zeroshield.ai/cicd/sast/scan)
-
-# Parse JSON response
-VULNS=$(echo "$RESPONSE" | grep -o '"vulnerabilities":[0-9]*' | grep -o '[0-9]*' || echo "0")
-
-echo "Vulnerabilities found during SAST: $VULNS"
-
-# Check for error in response
-if echo "$RESPONSE" | grep -q '"error"'; then
-  ERROR=$(echo "$RESPONSE" | grep -o '"error":"[^"]*"' | cut -d'"' -f4)
-  echo "Error: $ERROR"
-  exit 1
-fi
-
-echo "$RESPONSE"`;
-  }, []);
-
-  // Generate masked script content for display
-  const displayedScriptContent = useMemo(() => {
-    // Helper function to mask API key
-    const maskApiKey = (key: string) => {
-      if (key.length <= 8) {
-        return "•".repeat(key.length);
-      }
-      const start = key.substring(0, 4);
-      const end = key.substring(key.length - 4);
-      return `${start}${"•".repeat(12)}${end}`;
-    };
-    const maskedKey = maskApiKey(apiKey);
-    const dollar = '$';
-    const bambooVar = 'bamboo';
-    return `# Compress the project files excluding unnecessary ones
-zip -r project.zip . -x "*.git*" "*/node_modules/*" "*/vendor/*" "*.zip"
-
-# Call the API for SAST scan
-RESPONSE=$(curl -X POST \\
-  -H "cicd-api-key: ${dollar}{${bambooVar}.cicd_api_key}" \\
-  -F "zip_file=@project.zip" \\
-  https://devsecshieldapi.zeroshield.ai/cicd/sast/scan)
-
-# Parse JSON response
-VULNS=$(echo "$RESPONSE" | grep -o '"vulnerabilities":[0-9]*' | grep -o '[0-9]*' || echo "0")
-
-echo "Vulnerabilities found during SAST: $VULNS"
-
-# Check for error in response
-if echo "$RESPONSE" | grep -q '"error"'; then
-  ERROR=$(echo "$RESPONSE" | grep -o '"error":"[^"]*"' | cut -d'"' -f4)
-  echo "Error: $ERROR"
-  exit 1
-fi
-
-echo "$RESPONSE"`;
-  }, [apiKey]);
+  // Displayed script (it holds no key)
+  const displayedScriptContent = scriptContent;
 
   const copyToClipboard = async () => {
     try {
@@ -102,7 +48,7 @@ echo "$RESPONSE"`;
           Atlassian Bamboo Integration
         </h3>
         <p className="text-sm text-zinc-600 dark:text-zinc-400 mb-6">
-          Follow these steps to integrate DevSecShield SAST scanning into your Atlassian Bamboo plan.
+          Follow these steps to integrate DevSecShield {label} scanning into your Atlassian Bamboo plan.
         </p>
       </div>
 
@@ -141,12 +87,12 @@ echo "$RESPONSE"`;
             <li>
               <strong>Add a Job</strong>
               <br />
-              <span className="text-zinc-600 dark:text-zinc-400">Add a job under the Security Scans stage named <strong>SAST Scan</strong>.</span>
+              <span className="text-zinc-600 dark:text-zinc-400">Add a job under the Security Scans stage named <strong>{label} Scan</strong>.</span>
             </li>
             <li>
-              <strong>Configure the SAST Scan Job</strong>
+              <strong>Configure the {label} Scan Job</strong>
               <ol className="list-decimal list-inside ml-4 mt-2 space-y-2 text-xs">
-                <li>Go to the SAST Scan job</li>
+                <li>Go to the {label} Scan job</li>
                 <li>Add a new task and select the task type as <strong>Script</strong></li>
                 <li>Follow the script configuration steps below</li>
               </ol>
@@ -155,7 +101,7 @@ echo "$RESPONSE"`;
               <strong>Script Configuration</strong>
               <ol className="list-decimal list-inside ml-4 mt-2 space-y-2 text-xs">
                 <li>
-                  <strong>Task Description:</strong> Enter a recognizable description like "SAST Scan"
+                  <strong>Task Description:</strong> Enter a recognizable description like "{label} Scan"
                 </li>
                 <li>
                   <strong>Interpreter:</strong> Choose <code className="bg-zinc-100 dark:bg-zinc-800 px-1 py-0.5 rounded text-xs font-mono">Shell</code> for Linux
@@ -179,7 +125,7 @@ echo "$RESPONSE"`;
                       Variable: <span className="text-blue-600 dark:text-blue-400">cicd_api_key</span>
                     </p>
                     <p className="text-xs font-mono text-zinc-900 dark:text-zinc-100 mt-1">
-                      Value: <span className="text-zinc-500">{apiKey.substring(0, 20)}...</span>
+                      Value: <span className="text-zinc-500">the API key DevSecShield showed once when this integration was created or its key was last rotated (rotate it on this page if you no longer have it)</span>
                     </p>
                     <p className="text-xs font-mono text-zinc-900 dark:text-zinc-100 mt-1">
                       Type: <span className="text-blue-600 dark:text-blue-400">Password</span> (to hide the value)
@@ -194,7 +140,7 @@ echo "$RESPONSE"`;
             <li>
               <strong>Run the Plan</strong>
               <br />
-              <span className="text-zinc-600 dark:text-zinc-400">After completing the configuration, manually run the plan and check the logs in Atlassian Bamboo for details of the found vulnerabilities. Detailed information on the scan will be available in the DevSecShield dashboard.</span>
+              <span className="text-zinc-600 dark:text-zinc-400">After completing the configuration, manually run the plan and check the logs in Atlassian Bamboo for details of the found vulnerabilities. Detailed information on the scan will be available in the DevSecShield dashboard.{isCbom(kind) && <> {CBOM_GATE_NOTE}</>}</span>
             </li>
           </ol>
         </CardContent>
@@ -204,7 +150,7 @@ echo "$RESPONSE"`;
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
           <div>
-            <CardTitle className="text-base">SAST Scan Script</CardTitle>
+            <CardTitle className="text-base">{label} Scan Script</CardTitle>
             <CardDescription>
               Copy this script to use in your Bamboo Script task
             </CardDescription>

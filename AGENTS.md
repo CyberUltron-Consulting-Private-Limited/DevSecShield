@@ -74,8 +74,8 @@
   `_detect_libraries`'s import-root lookbehind is `(?<![a-z0-9_./])` so a generic root (the Python `crypto`
   key) can't match across a `.`/`/` path boundary (was mislabeling `javax.crypto` as PyCryptodome).
 - C3 lane (JS/TS + C/C++ + Rust + .NET detection): also extends `detect.py`, NOT a new scanner (the
-  parallel Ralph's `scanners/web_native_crypto_scan.py` is the OTHER branch's approach — do NOT adopt it;
-  it needs a second detection engine + imports a nonexistent `jvm_go_crypto_scan`). These four ecosystems
+  never-registered `jvm_go_crypto_scan` / `native_crypto_scan` / `web_native_crypto_scan` modules were that other
+  approach; they are DELETED — see the "Round 5" note at the end). These four ecosystems
   embed the algorithm in a STRING (Node `'aes-256-gcm'`, WebCrypto `{name:"AES-GCM"}`) or a TYPE/FN name
   (`Aes256Gcm`, `EVP_aes_256_gcm`, `RSACryptoServiceProvider`), NOT a receiver.method(fixed-key) — so C3
   is LANGUAGE-SCOPED literal lanes `{JS,C,RUST,DOTNET}_LITERALS` in `LITERAL_BY_LANG`, NO rule tables. Keys
@@ -174,3 +174,116 @@
 - The committed backend CBOM e2e artifact is `test_cbom_devsecshield_adapter.py` — it exercises the exact
   worker entry `scan_crypto_to_devsecshield(dir, level=4)` (scan_worker.py cbom task) on a real fixture and
   asserts the whole run-object contract. Extend THAT test when the run-object shape changes; don't mock it.
+- CBOM TEAM DELIVERABLES LANE (feat/cbom-team-deliverables): six team-wide CBOM PDF deliverables (certificate estate register, board/executive report, discovery methodology, PQC migration roadmap, scope register, assurance register) are rendered by `backend/utilities/pdf/cbom_*_pdf.py` (shared helpers in `cbom_deliverable_common.py` / `cbom_deliverable_text.py`). A single aggregator `cbom_team_rollup.py` rolls up ALL of a team's CBOM scans (reads `scan_data` run-objects + libraries from `cbom_json`), and router `backend/routers/cbom_deliverables.py` serves them; the CBOM page has a frontend "Deliverables" dropdown. NO-LLM / NO-NETWORK GUARD: the new closure imports no LLM/HTTP client (boto3/httpx/langchain/requests) and `test_cbom_deliverables_no_llm.py` blocks sockets at runtime — CBOM is fully in-house, never add a third-party or LLM call. CI: `.github/workflows/cbom-deliverables.yml` (hermetic; backend tests + PDF regression suites + `tsc --noEmit`).
+- CBOM DELIVERABLES GOTCHA F-03: `CERT_NEAR_EXPIRY` is NEVER raised — `weakness.py::cert_weakness_findings` is dead code (undefined `_weak_cert_hash`/`_MODULUS_PK_TOKENS`) and the scanner loop calls only `cert_expiry_finding` + `certificate_findings`. The cert register therefore computes validity bands itself from `crypto:notValidAfter` + `as_of`. Deliberately NOT fixed in the deliverables lane (would churn scorer/compliance/goldens in `aibom/`); needs its own ticket.
+- CBOM DELIVERABLES GOTCHA F-04: `results[].weak` and `crypto_strength` do NOT reflect certificate weakness (`normalize._WEAKNESS_CODES` excludes cert codes): a SHA-1/RSA-1024 cert row has `weak:false`, `crypto_strength:"strong"` yet `impact:"Critical"`. Derive certificate weakness from `finding_codes`/`impact`, never from `weak`/`crypto_strength`.
+- CBOM DELIVERABLES GOTCHA F-05: `cbom_compliance["disclaimer"]`, `cbom_json.metadata.properties[regulatory:disclaimer]` carry the AIBOM/FDA/HIPAA disclaimer, `metadata.tools[0].name` is `clinithread-aibom`, and `metadata.timestamp` is a constant. NEVER print any of these in a deliverable; use the CBOM constants in `cbom_deliverable_text.py` (tool identity "DevSecShield CBOM engine") and take dates from `Scan.created_at`. Tests assert no "AI BOM"/FDA/HIPAA/clinithread substrings in any PDF.
+- CBOM DELIVERABLES GOTCHA F-07: the existing `dependencies=[Depends(limiter)]` in `scans.py`/`certin.py` is a parameter-default form and is a NO-OP (OpenAPI lists it as a query param `dependencies`). New routers must use decorator-level `dependencies=[Depends(...)]` (as `cbom_deliverables.py` does, with a token-hash key func).
+- CBOM DELIVERABLES GOTCHA F-09: a clean git worktree/CI build bakes the WRONG env and misses migrations: the four `.env` files are tracked and HEAD holds the old deactivated key (suffix `4I25`) while the main checkout holds the rotated key as uncommitted edits; `backend/_migrations/` is fully gitignored but `backend/Dockerfile` does `COPY _migrations /prod_database_migrations`, so populate it first: `rsync -a --exclude .env --exclude __pycache__ prod_database_migrations/ backend/_migrations/`. Never commit `.env`; `frontend/.env.local` / `.env.production.local` are ignored too.
+- CBOM DELIVERABLES GOTCHA R-07: every CBOM lane skips `vendor/` (and `dist/`, `build/`, `node_modules/`) unless the scan option `include_vendored` is on (`aibom.cbom.files`), so a cert placed under `vendor/` is skipped by default. Keep seeds/fixtures for certificate scans out of `vendor/`.
+- CBOM DELIVERABLES GOTCHA R-08: a manifest-only repo yields `results=[]` but still has library components in `cbom_json` (e.g. 18 in `synthetic-crypto-manifests`). That is a VALID in-scope scan: the aggregator reads libraries from `cbom_json` and counts the scan in scope; never treat empty `results` as out-of-scope or failed.
+
+## CBOM configuration posture
+- Posture scanners are `posture_iac` 31, `posture_server` 32, `posture_database` 33, `posture_tls_import` 34, `posture_verification` 36, `posture_linkage` 38, `posture_findings` 45. Each module has one `name` line and one `order` line, and `level = 1`.
+- `scale.max_raw` stays 112. The pin is what keeps existing scores on the old divisor.
+- `cbom_posture` lives on the run-object in `scan_data`. Backend readers take it from there. `get_scan_metadata` does not surface it.
+- `CbomScanContext` and `CbomScanResult` carry the lane. Fact components are `infra` components with `crypto:fact*` properties. Their bom-ref prefix is `crypto-cfg_`.
+- Data files live in `aibom/src/aibom/cbom/data/` and load only through `importlib.resources`. Properties stay in the `crypto:` namespace.
+- YAML uses a pure-Python loader. Constructors are registered with `add_constructor`. A document over its cap is drained to `DocumentEndEvent`. Posture code does not call `detect.strip_noncode`.
+- Included files are read by `PostureSink.read_included`. A classified file included by another file is analysed in the includer's context.
+- An attribute path is hidden when any dotted segment contains one of `password`, `passwd`, `secret`, `token`, `api_key`, `access_key`, `private_key`, `credential`, `connection_string`, `encryption_key`, `key_material`.
+- `non_production_hint` is a label only. It does not change severity.
+- Only reviewed rows raise a finding from an absent attribute. A Google Cloud KMS key with no `rotation_period` is UNKNOWN and does not raise `KMS_KEY_ROTATION_DISABLED`. Every `azurerm_key_vault_key` rotation is `not_applicable`.
+- The dashboard card counts every component, including facts. Do not edit `backend/utilities/dashboard/scan.py` for this lane.
+- Posture PDF registers use `posture_table`. Do not change `dense_table` for them.
+- Tests are named `test_cbom_posture_*`. Fixture trees are `synthetic-config-*`. Their oracles are hand-derived.
+- `POSTURE_BLOCK_BYTES` is 8388608. `bomcheck.py` is not in the tree. The hatchling wheel still fails on duplicate `force-include` entries (K-1); do not edit `pyproject.toml` to hide that.
+- Zip upload still needs `AWS_ENDPOINT_URL_S3` for the product stack. The posture scanners themselves do not open a network connection.
+- Do not write `bedrock`, `anthropic`, `openai`, `get_llm`, or `chatbedrock` in new backend posture text, including comments.
+
+## CBOM code scan (round 5, WP2)
+- The three never-registered scanners are deleted. What only they had now lives in `detect.py`: Go `aes.NewCipher` →
+  `cipher.NewGCM(block)` mode binding through the block variable (never across a `func`), JCA
+  `KeyPairGenerator`/`KeyGenerator` `.initialize(n)` size binding, JCA transformation padding, Bouncy Castle
+  `*BlockCipher(new *Engine())` modes, .NET `aes.Mode = CipherMode.X` / `KeySize` bound to their instance, Node
+  multi-line `modulusLength`/`namedCurve`, OpenSSL `EVP_aes_128_ecb` / Rust `Aes256Gcm` modes. One call is one asset:
+  a sized lane key (`aes-256`) absorbs the bare family key (`aes`) on the same line (`_merge_sized_into_coarse`).
+  Receiver/argument-bound matches carry `crypto:detectedBy` + `crypto:detectionMethod=call-expr` (the AST lane writes
+  `ast`); literal-lane ecosystems (JS/C/Rust/.NET) carry none. `ScanContext.reserved_refs` is gone (its only writer was
+  deleted). `cbom_scanner_registry.json` lists `unregistered_scanner_modules: []`: a new unregistered `*_scan.py` fails
+  `test_cbom_deliverables_contract`.
+- Files: every CBOM lane reads through ONE walk, `aibom.cbom.files.FileWalk` on `CbomScanContext.file_walk` (use
+  `file_walk(ctx)`): never follows or yields a symbolic link, `O_NOFOLLOW` reads of regular files only, one skip set
+  (`SKIP_DIRS`; posture's `safeio.SKIP_DIRS` is derived from it), vendored/build output (`VENDORED_DIRS`) only with
+  `scan_crypto(..., include_vendored=True)`. Skipped links / oversized / binary / vendored dirs become
+  `crypto:coverage:*` scan properties. Never add a per-scanner `_IGNORE_DIRS` or `rglob` again.
+- Export: `normalize_crypto` adds `zs:finding_code` (one per code) and `zs:impact` (`Info` for clean inventory) to
+  every crypto asset / crypto library / posture fact in `cbom_json`; the renderer stays flag-free. Library and fact
+  components carry `evidence.occurrences`. Certificate-synthesized algorithms carry `crypto:derived=true` +
+  `crypto:derivedFrom`. A posture fact's line is the attribute that decides it (`storage_encrypted = false`), not the
+  block start.
+- Clean rows: `normalize._impact_for` returns None (and risk 0.0) for a row with no finding code; a QUANTUM_VULNERABLE
+  row keeps Medium. Backend consumers decide with `backend/utilities/cbom_sources/cbom_rows.is_finding(row)` (legacy
+  rows without `finding_codes` stay findings).
+- Output changes regenerate `tests/fixtures/frozen_goldens/{base_commit_digests.json,adapter_signature.txt}` with
+  `tests/support/make_goldens.py` (deliberate golden update).
+
+## CBOM code scan (round 5, WP3b)
+- Cross-file facts live in `aibom.cbom.project.ProjectIndex` (`project_index(ctx)`, built lazily from the shared
+  walk): `scope_for(rel, lang, text)` gives the constants a file names from other files (Java `Class.NAME`, static
+  imports, Spring `@Value("${k}")` fields; Python `from m import NAME` / `module.NAME`), passed to
+  `detect_crypto(text, lang, external)`; a detection that used one carries `defined_at`, exported as
+  `crypto:definedAt` and a second `evidence.occurrences` entry. `call_sites` lists other modules calling a Python
+  helper imported by name (`crypto:calledFrom`). The occurrence pass gets the same index (`annotate(..., project=)`).
+- An unresolved `Cipher.getInstance(<String parameter>)` binds only to the one cipher transformation in that
+  module's `src/main/resources` (`crypto:confidence=medium`); two candidates bind nothing.
+- Inner hashes of composites (`SHA1withRSA`, `HmacSHA256`, `PBKDF2HMAC(algorithm=hashes.SHA256())`, Ed25519 ->
+  SHA-512) are rows with `crypto:derived=true` + `crypto:derivedFrom` and no finding (`weak_finding` returns None);
+  the composite carries `crypto:innerDigest` and the weakness (signature over MD5/SHA-1, MAC/KDF over an MD hash).
+- A hash whose every use is non-security (`usedforsecurity=False`, a cache-key / ETag / checksum / partition name, no
+  secret word on the line or in the function's parameters) carries `crypto:nonSecurityUse` and no WEAK_ALGORITHM
+  (`aibom.cbom.purpose`). "fingerprint" is not on the list (key pinning is a security use).
+- Key material proven by its value (decoded literal >= 16 bytes, 128/192/256-bit hex, `k()`/`key()` returning one,
+  digest of a constant, key-named config entry the code reads, a key printed in a notebook output) is found without
+  the crypto-context gate (`misuse._literal_key_facts` etc.); names like `CACHE_KEY` / `api_key` are excluded.
+- Notebooks: `.ipynb` reads as a virtual Python source (`aibom.cbom.notebook`): code cells (magics blanked) + text
+  outputs as `#> ` comment lines; reported lines are virtual-source lines, `crypto:language=jupyter`.
+- `FileWalk.virtual_files()`: key/cert members of `.zip/.jar/.war/.ear` (`outer.zip!inner`, one shared budget,
+  depth <= 3, encrypted/unsupported -> `crypto:coverage:archive*`) and key/cert blobs only in `.git` history
+  (`aibom.cbom.githistory`: loose + packed objects, never runs git, never reads `.git/config`; skipped for a shallow
+  clone unless `scan_crypto(..., scan_history=True)`). The certificate lane reads both; rows get `crypto:line=1`.
+- `include_vendored` labels rows `crypto:thirdParty=true`; `node_modules/` contributes only its loose files.
+  String folding runs on long (minified) lines in `;`-cut windows.
+
+## Staging host
+- The staging host is THIS dev VM (`ip-172-31-37-52`, public EIP `13.234.69.238`). "Deploy staging" scps the archive here and runs
+  `staging.sh deploy` as user `deploy` in `/opt/devsecshield-staging` (mode 750: read it with `sudo`, run the script
+  with `sudo -u deploy`). Containers are `dss-staging-*`; the running tag is `DSS_TAG` in `deploy/staging/.env`.
+- Never start a local deploy while a "Deploy staging" run is in progress: both load images and switch `DSS_TAG`.
+  Verify a deploy with `sudo -u deploy bash -c 'cd /opt/devsecshield-staging && bash scripts/deploy/staging.sh check'`.
+- In-container Python is `/backend/.venv/bin/python` (run with `-w /`); the image's system python lacks the deps.
+
+## Chola production host
+- Chola production runs on EC2 `i-0b7fe756ebfd4d1e6` (`m7i.2xlarge`, x86_64, Ubuntu 24.04, private IP `10.60.10.108`, NAT EIP `13.127.93.213`, reached via EICE `eice-0f28625757cf08096` with AWS profile `chola`).
+- Public hostnames: `chola.zeroshield.ai` (UI -> `frontend:3000`) and `chola-api.zeroshield.ai` (API -> `backend:8080`), behind ALB `devsec-chola-prod-alb` (TLS on 443 -> HTTP `:80`, health check `GET /nginx-health`, `DSS_REAL_IP_FROM=10.60.1.0/24,10.60.2.0/24`).
+- Dedicated production kit: `deploy/chola-prod/` + `scripts/deploy/chola-prod.sh` (`/opt/devsecshield-chola`, Compose project `dss-chola`, ECR prefix `935951870001.dkr.ecr.ap-south-1.amazonaws.com/devsec-chola`, Qdrant inside Compose on internal `data` network, Google SMTP `smtp.gmail.com:465` `ssl`, scan-node `1.0.9` downloads at `/opt/devsecshield-chola/node-artifacts`, secrets rendered from `devsec-chola/prod/*`).
+
+## Self-hosted GitHub Actions runners (this VM)
+- 6 repo runners `dss-vm-1..6` (labels `self-hosted, Linux, X64, dss-vm`) in `/mnt/nvme/gh-runners/runner-N`, run as
+  user `ghrunner` (uid 1003: no sudo, no host Docker; its own rootless Docker at `unix:///run/user/1003/docker.sock`).
+  Services are USER units: `sudo -u ghrunner env XDG_RUNTIME_DIR=/run/user/1003 systemctl --user status gh-runner@N`.
+  Unit (`~ghrunner/.config/systemd/user/gh-runner@.service`): ExecStart `runner-N/runsvc.sh` (NOT run.sh: with
+  KillMode=process a restart orphans run.sh's listener), HOME=`home-N`, TMPDIR=`tmp-N`, and it UNSETS the host-wide
+  `/etc/environment` vars `BUILDX_BUILDER=nvme` (no such builder for ghrunner) and the shared `/mnt/nvme/cache/*` dirs
+  (`UV_CACHE_DIR` etc.: sticky dirs owned by other users -> EACCES, and a cache-poisoning path into your own tools).
+  Never restart a runner that is running a job (`pgrep -u ghrunner -f Runner.Worker` + its cwd).
+- Workflows: all jobs `runs-on: dss-vm`, or (where a PR can trigger) the fork expression
+  `github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest'
+  || 'dss-vm'` (`.github/tests/test_runners.py`). Persistent runners keep `.git`: `git worktree prune` before any
+  `git worktree add`. The publish amd64 builds use the shared builder `dss-vm-builder` (docker driver cannot
+  push-by-digest). `docker-ci-prune.timer` drops CI images > 72 h; BuildKit GC keeps <= 400 GB.
+- The repo is PUBLIC: `/etc/ghrunner-guard.nft` (system unit `ghrunner-guard.service`) fences uid 1003 off this host's
+  localhost services, the VPC (DNS to 172.31.0.2 only) and instance metadata. A job may only reach listeners in
+  `user.slice/user-1003.slice`, so the runners MUST stay user units (a system-unit runner breaks job-local servers).
+- Jobs on `dss-vm` have no `sudo`: steps like `sudo apt-get`, `sudo sysctl`, `sudo rm -rf /usr/local/lib/android` must be
+  skipped there (`if: runner.environment == 'github-hosted'`). Keep fork pull requests off `dss-vm`.

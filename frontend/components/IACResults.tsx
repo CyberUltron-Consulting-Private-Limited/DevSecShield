@@ -34,7 +34,7 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { useRouter, useSearchParams, usePathname, useParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { getIACExportResults, updateScan, createTicket, toggleFindingState, type SastDashboardData, type IACScanDashboardData, type IACFinding, type IACScanMetadata, type ScanTicketingIntegrationSettings } from "@/utils/backend_api";
+import { updateScan, createTicket, toggleFindingState, type SastDashboardData, type IACScanDashboardData, type IACFinding, type IACScanMetadata, type ScanTicketingIntegrationSettings } from "@/utils/backend_api";
 import { showErrorToast } from "@/utils/error-handler";
 import { OWASP_KEY_TO_LABEL, COMPLIANCE_KEY_TO_LABEL, OWASP_COLORS } from "@/lib/owasp-compliance-labels";
 import {
@@ -62,9 +62,12 @@ import {
   YAxis,
 } from "recharts";
 import { PieChart, BarChart3, TrendingUp, GitBranch, FileArchive, ImageIcon, Github, Search, Filter, Check, X, ChevronDown } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
+import { useExportPdf } from "@/components/reports/ExportPdfDialog";
 import TicketingIntegrationsSettings from "@/components/ticketing-integrations-settings";
 import FindingSelectionMenu from "@/components/finding-selection-menu";
+import { RESULTS_HEADER } from "@/components/resultsHeaderLayout";
+import { riskCellHint, riskCellText, riskTone, toneScore } from "@/utils/riskPosture";
 
 // IAC agent output format (from worker_iac_agent_results_testing.json): flat array of vulnerabilities
 type OwaspOrComplianceItem = Record<string, string>;
@@ -330,6 +333,7 @@ function IACResultsAgentView({
   const [selectedVuln, setSelectedVuln] = useState<IACFinding | IACVulnerability | null>(null);
   const [activeTab, setActiveTab] = useState<"results" | "ticketing">("results");
   const [jiraProjectId, setJiraProjectId] = useState("");
+  const [autoCreateTickets, setAutoCreateTickets] = useState(false);
   const [selectedRows, setSelectedRows] = useState<Set<number>>(new Set());
   const [selectedFindingIds, setSelectedFindingIds] = useState<Set<string>>(new Set());
   const queryClient = useQueryClient();
@@ -348,12 +352,12 @@ function IACResultsAgentView({
     if (score == null) return false;
     if (filter === "critical") return score >= 9;
     if (filter === "high") return score >= 7 && score < 9;
-    if (filter === "medium") return score >= 5 && score < 7;
-    if (filter === "low") return score < 5;
+    if (filter === "medium") return score >= 4 && score < 7;
+    if (filter === "low") return score < 4;
     return true;
   }
   const RISK_SCORE_LABELS: Record<RiskScoreFilter, string> = {
-    all: "Risk score",
+    all: "CVSS",
     critical: "Critical",
     high: "High",
     medium: "Medium",
@@ -391,13 +395,16 @@ function IACResultsAgentView({
 
   const jiraFromSettings =
     integrationSettings && typeof integrationSettings === "object" && "jira" in integrationSettings
-      ? (integrationSettings.jira as { jira_project_id?: string } | undefined)
+      ? (integrationSettings.jira as { jira_project_id?: string; auto_create_tickets?: boolean } | undefined)
       : undefined;
   const initialJiraProjectId = jiraFromSettings?.jira_project_id ?? "";
 
   useEffect(() => {
     setJiraProjectId(initialJiraProjectId);
   }, [initialJiraProjectId]);
+  useEffect(() => {
+    setAutoCreateTickets(jiraFromSettings?.auto_create_tickets === true);
+  }, [jiraFromSettings?.auto_create_tickets]);
 
   const updateIntegrationMutation = useMutation({
     mutationFn: (payload: { integration_settings: ScanTicketingIntegrationSettings }) =>
@@ -513,6 +520,9 @@ function IACResultsAgentView({
         ticket_type: "jira",
         summary,
         description,
+        finding_ids: selectedFindings
+          .map((vuln) => ("id" in vuln ? vuln.id : undefined))
+          .filter((id): id is string => typeof id === "string" && id.length > 0),
       });
     },
     onMutate: () => {
@@ -546,12 +556,13 @@ function IACResultsAgentView({
 
   return (
     <div className="container mx-auto p-6 space-y-6">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
+      <div className={RESULTS_HEADER.row}>
+        <div className={RESULTS_HEADER.lead}>
           {(conversationId != null || isCicdContext) && (
             <Button
               variant="outline"
               size="icon"
+                aria-label="Back"
               onClick={() => {
                 const backRoute =
                   isCicdContext && integrationId
@@ -566,7 +577,7 @@ function IACResultsAgentView({
               <ArrowLeft className="h-4 w-4" />
             </Button>
           )}
-          <div>
+          <div className={RESULTS_HEADER.title}>
             <h1 className="text-3xl font-bold text-zinc-900 dark:text-white">IAC Scan Results</h1>
             <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
               Infrastructure as Code security analysis
@@ -574,7 +585,7 @@ function IACResultsAgentView({
           </div>
         </div>
         {!isCicdContext && teamId && conversationId != null && (
-          <div className="flex items-center gap-2">
+          <div className={RESULTS_HEADER.actions}>
             {onDownloadReport && (
               <Button
                 variant="outline"
@@ -635,10 +646,12 @@ function IACResultsAgentView({
         <TicketingIntegrationsSettings
           jiraProjectId={jiraProjectId}
           onJiraProjectIdChange={setJiraProjectId}
+          autoCreateTickets={autoCreateTickets}
+          onAutoCreateTicketsChange={setAutoCreateTickets}
           onSave={() => {
             updateIntegrationMutation.mutate({
               integration_settings: {
-                jira: { jira_project_id: jiraProjectId.trim() || null },
+                jira: { jira_project_id: jiraProjectId.trim() || null, auto_create_tickets: autoCreateTickets },
               },
             });
           }}
@@ -677,6 +690,23 @@ function IACResultsAgentView({
             </div>
           </CardContent>
         </Card>
+        {/* the scan's one risk score (0-100, grade, words), as its list row and its PDF headline */}
+        {dashboard && "risk_metrics" in dashboard && (
+          <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3 min-w-0 overflow-hidden" data-testid="iac-res-risk-score">
+            <CardContent className="p-0 min-w-0 overflow-hidden">
+              <div className="flex flex-col items-start gap-2 min-w-0 overflow-hidden">
+                <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(toneScore(dashboard as IACScanDashboardData)).box}`}>
+                  <Shield className={`h-4 w-4 ${riskTone(toneScore(dashboard as IACScanDashboardData)).icon}`} />
+                </div>
+                <div className="min-w-0 overflow-hidden">
+                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Risk score</p>
+                  <p className="text-xl font-bold text-zinc-900 dark:text-white truncate">{riskCellText(dashboard as IACScanDashboardData)}</p>
+                  {riskCellHint(dashboard as IACScanDashboardData) && <p className="text-[11px] text-zinc-500 truncate">{riskCellHint(dashboard as IACScanDashboardData)}</p>}
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        )}
         {dashboard && "risk_metrics" in dashboard && (() => {
           const risk = (dashboard as IACScanDashboardData).risk_metrics ?? {};
           const order = ["Critical", "High", "Medium", "Low"] as const;
@@ -862,7 +892,7 @@ function IACResultsAgentView({
                 <Card className="border-zinc-200 dark:border-zinc-800">
                   <CardHeader>
                     <CardTitle className="text-base">Average risk scores per category</CardTitle>
-                    <CardDescription>Risk score by category</CardDescription>
+                    <CardDescription>CVSS by category</CardDescription>
                   </CardHeader>
                   <CardContent>
                     {avgRiskData.length === 0 ? (
@@ -1213,12 +1243,12 @@ function IACResultsAgentView({
                         <TableCell className="text-center">
                           <span
                             className={`inline-flex items-center justify-center min-w-9 px-2 py-1 rounded-md text-xs font-semibold tabular-nums ${
-                              riskScoreNum >= 4 ? "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200" :
-                              riskScoreNum >= 3 ? "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200" :
-                              riskScoreNum >= 2 ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200" :
+                              riskScoreNum >= 9 ? "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200" :
+                              riskScoreNum >= 7 ? "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200" :
+                              riskScoreNum >= 4 ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200" :
                               "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200"
                             }`}
-                            title="Risk score"
+                            title="CVSS"
                           >
                             {riskScoreNum > 0 ? riskScoreNum : "—"}
                           </span>
@@ -1264,7 +1294,7 @@ function IACResultsAgentView({
                         <TableCell onClick={(e) => e.stopPropagation()}>
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                              <Button variant="ghost" size="icon" className="h-8 w-8 cursor-pointer">
+                              <Button variant="ghost" size="icon" className="h-8 w-8 cursor-pointer" aria-label="Finding actions">
                                 <MoreVertical className="h-4 w-4" />
                               </Button>
                             </DropdownMenuTrigger>
@@ -1369,7 +1399,7 @@ function IACResultsAgentView({
                   )}
                   {"risk_score" in selectedVuln && selectedVuln.risk_score != null && (
                     <div>
-                      <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">Risk score</div>
+                      <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">CVSS</div>
                       <span className="text-sm font-medium tabular-nums text-zinc-700 dark:text-zinc-300">{selectedVuln.risk_score}</span>
                     </div>
                   )}
@@ -1510,39 +1540,29 @@ export default function IACResults({ data, conversationId, dashboard, findings, 
   const params = useParams();
   const teamId = params?.team_id as string | undefined;
 
-  const exportMutation = useMutation({
-    mutationFn: () => {
-      const tid = teamId ? parseInt(teamId, 10) : NaN;
-      if (conversationId == null || Number.isNaN(tid)) throw new Error("Missing team or scan");
-      return getIACExportResults(tid, conversationId);
-    },
-    onSuccess: (blob) => {
-      const url = URL.createObjectURL(new Blob([blob], { type: "application/pdf" }));
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `iac_scan_${conversationId}_report.pdf`;
-      a.click();
-      URL.revokeObjectURL(url);
-    },
-    onError: (err) => {
-      showErrorToast(err, "Failed to download scan report");
-    },
+  // The PDF report: its options in a dialog that shows a refused build itself and says the outcome once
+  // (components/reports/ExportPdfDialog.tsx). The file keeps its name.
+  const pdf = useExportPdf({
+    teamId: teamId ? parseInt(teamId, 10) : 0,
+    target: { family: "scan", type: "iac", scanId: conversationId ?? 0 },
+    fileName: `iac_scan_${conversationId}_report.pdf`,
+    successText: "IAC report downloaded",
   });
-
-  const handleDownloadReport = () => exportMutation.mutate();
-  const isExporting = exportMutation.isPending;
+  const handleDownloadReport = pdf.open;
+  const isExporting = pdf.pending;
 
   const hasData = data != null && Array.isArray(data) && data.length > 0;
   const hasFindings = findings != null && findings.length > 0;
   if (!hasData && !hasFindings) {
     return (
       <div className="container mx-auto p-6 space-y-6">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-4">
+        <div className={RESULTS_HEADER.row}>
+          <div className={RESULTS_HEADER.lead}>
             {(conversationId != null || isCicdContext) && (
               <Button
                 variant="outline"
                 size="icon"
+                aria-label="Back"
                 onClick={() => {
                   const backRoute =
                     isCicdContext && integrationId
@@ -1557,7 +1577,7 @@ export default function IACResults({ data, conversationId, dashboard, findings, 
                 <ArrowLeft className="h-4 w-4" />
               </Button>
             )}
-            <h1 className="text-3xl font-bold text-zinc-900 dark:text-white">IAC Scan Results</h1>
+            <h1 className="min-w-0 break-words text-3xl font-bold text-zinc-900 dark:text-white">IAC Scan Results</h1>
           </div>
           {!isCicdContext && teamId && conversationId != null && (
             <Button
@@ -1580,22 +1600,25 @@ export default function IACResults({ data, conversationId, dashboard, findings, 
   }
 
   return (
-    <IACResultsAgentView
-      vulnerabilities={data ?? []}
-      conversationId={conversationId}
-      teamId={teamId}
-      isCicdContext={isCicdContext}
-      integrationId={integrationId}
-      origin={origin}
-      router={router}
-      onDownloadReport={teamId && conversationId != null ? handleDownloadReport : undefined}
-      isExporting={isExporting}
-      dashboard={dashboard}
-      findings={findings}
-      scanMetadata={scanMetadata}
-      onFindingsUpdated={onFindingsUpdated}
-      integrationSettings={integrationSettings}
-      onIntegrationSettingsUpdated={onIntegrationSettingsUpdated}
-    />
+    <>
+      <IACResultsAgentView
+        vulnerabilities={data ?? []}
+        conversationId={conversationId}
+        teamId={teamId}
+        isCicdContext={isCicdContext}
+        integrationId={integrationId}
+        origin={origin}
+        router={router}
+        onDownloadReport={teamId && conversationId != null ? handleDownloadReport : undefined}
+        isExporting={isExporting}
+        dashboard={dashboard}
+        findings={findings}
+        scanMetadata={scanMetadata}
+        onFindingsUpdated={onFindingsUpdated}
+        integrationSettings={integrationSettings}
+        onIntegrationSettingsUpdated={onIntegrationSettingsUpdated}
+      />
+      {pdf.dialog}
+    </>
   );
 }

@@ -5,18 +5,32 @@
   "version": 1,
   "metadata": {
     "timestamp": "2026-06-21T00:00:00Z",
-    "tools": [
-      {
-        "name": "clinithread-aibom",
-        "version": "0.1.0"
-      }
-    ],
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "publisher": "Zero Shield",
+          "name": "DevSecShield AI BOM",
+          "version": "0.1.0",
+          "externalReferences": [
+            {
+              "type": "website",
+              "url": "https://zeroshield.ai"
+            }
+          ]
+        }
+      ]
+    },
     "component": {
       "type": "application",
       "name": "BoneAge-Research-Tool",
       "version": "1.0.0"
     },
     "properties": [
+      {
+        "name": "aibom:licence_coverage",
+        "value": "2/2"
+      },
       {
         "name": "clinical:modality",
         "value": "DX (hand radiograph)"
@@ -78,6 +92,10 @@
       },
       "properties": [
         {
+          "name": "aibom:model_card",
+          "value": "MODEL_CARD.md"
+        },
+        {
           "name": "clinical:body_part",
           "value": "hand"
         },
@@ -92,6 +110,10 @@
         {
           "name": "clinical:uses_sensitive_personal_information",
           "value": "no"
+        },
+        {
+          "name": "discovery:source",
+          "value": "MODEL_CARD.md"
         },
         {
           "name": "regulatory:eu_ai_act_risk",
@@ -180,6 +202,10 @@
         }
       ],
       "properties": [
+        {
+          "name": "discovery:source",
+          "value": "model.safetensors"
+        },
         {
           "name": "model:weight_file",
           "value": "true"

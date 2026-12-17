@@ -34,16 +34,19 @@ import { nanoid } from 'nanoid';
 import { type FormEventHandler, useCallback, useEffect, useState, useMemo } from 'react';
 import streamChatbotResponse from '@/hooks/use-sse';
 import { usePathname, useRouter } from 'next/navigation';
-import { toast } from 'sonner';
+import { toast } from "@/utils/toast";
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DASTConversationResponse, DASTScanResponse, getSastConversationMessages, IACConversationResponse, LLMConversationResponse, SCASBOMConversationResponse, CBOMConversationResponse, AIBOMConversationResponse, sendMessageToScan } from '@/utils/backend_api';
 import { showErrorToast } from '@/utils/error-handler';
+import { refreshCreditBalance } from '@/utils/creditBalance';
+import { refreshCredits } from '@/utils/creditRefresh';
 import ScanStatusIndicator from '@/components/ai/ScanStatusIndicator';
 import { SastConversationResponse } from '@/utils/backend_api';
 import { UseQueryResult } from '@tanstack/react-query';
 import { MCPConversationResponse } from '@/utils/backend_api';
 import ReactMarkdown from 'react-markdown';
 import { sanitizeMarkdown } from '@/utils/sanitize';
+import { SCAN_CHAT_HEADER } from "@/components/resultsHeaderLayout";
 
 export type ChatMessage = {
   id: number;
@@ -60,9 +63,12 @@ export type ChatWindowProgress = { current: number };
 const ChatWindow = ({
   query,
   progress,
+  chatDisabledNotice,
 }: {
   query: UseQueryResult<SastConversationResponse> | UseQueryResult<LLMConversationResponse> | UseQueryResult<MCPConversationResponse> | UseQueryResult<IACConversationResponse> | UseQueryResult<DASTConversationResponse> | UseQueryResult<DASTScanResponse> | UseQueryResult<SCASBOMConversationResponse> | UseQueryResult<CBOMConversationResponse> | UseQueryResult<AIBOMConversationResponse>;
   progress?: ChatWindowProgress;
+  /** When set, the scan has no chat (for example CBOM, which runs without an AI model): show this instead of the input. */
+  chatDisabledNotice?: string;
 }) => {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const router = useRouter();
@@ -139,6 +145,7 @@ const ChatWindow = ({
       toast.error('Invalid conversation type');
   }
 
+  const queryClient = useQueryClient();
   const handleSubmit: FormEventHandler<HTMLFormElement> = useCallback( async (event) => {
     event.preventDefault();
 
@@ -186,6 +193,10 @@ const ChatWindow = ({
       );
     } catch (error) { 
       showErrorToast(error);
+    } finally {
+      // a chat message is charged (0.006 credits, POST .../message): the header shows the balance (#28)
+      refreshCredits(queryClient);
+      refreshCreditBalance(queryClient);
     }
 
     // Start streaming response from the chatbot ( removed )
@@ -194,9 +205,8 @@ const ChatWindow = ({
     setIsTyping(false);
     setStreamingMessageId(null);
 
-  }, [inputValue, isTyping]);
+  }, [inputValue, isTyping, queryClient]);
 
-  const queryClient = useQueryClient();
   const refreshQuery = useCallback(() => {
     if (type === 'sast') {
       queryClient.invalidateQueries({ queryKey: ['sast-conversation-data', team_id, scan_id] });
@@ -275,24 +285,26 @@ const ChatWindow = ({
   return (
     <div className="flex h-screen w-full flex-col overflow-hidden  bg-background shadow-sm ">
       {/* Header */}
-      <div className="flex items-center justify-between border-b bg-muted/50 px-4 py-3">
-        <div className="flex items-center gap-3 flex-1 min-w-0">
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="font-medium text-sm cursor-pointer" onClick={() => router.push(`/${team_id}/${type}`)}>{Heading}</span>
-            <ChevronRightIcon className="size-4 text-zinc-500" />
-            <span className="text-neutral-200 font-medium truncate">{query.data?.title}</span>
+      <div className={SCAN_CHAT_HEADER.row} data-testid="scan-chat-header">
+        <div className={SCAN_CHAT_HEADER.lead}>
+          <div className={SCAN_CHAT_HEADER.crumb}>
+            <span className="font-medium text-sm cursor-pointer shrink-0" onClick={() => router.push(`/${team_id}/${type}`)}>{Heading}</span>
+            <ChevronRightIcon className="size-4 shrink-0 text-zinc-500" />
+            <span className={SCAN_CHAT_HEADER.crumbTitle} title={query.data?.title ?? undefined}>{query.data?.title}</span>
           </div>
           {progress != null && (
-            <div className="flex items-center gap-2 min-w-0 flex-1 max-w-xs">
+            <div className="flex items-center gap-2 min-w-24 flex-1 max-w-xs">
               <Progress value={progress.current} className="h-2 flex-1" />
               <span className="text-sm tabular-nums text-zinc-500 shrink-0">{progress.current}%</span>
             </div>
           )}
-          <div className="h-4 w-px bg-border shrink-0" />
-          <ScanStatusIndicator scan_status={query.data?.scan_status || "unknown"} />
+          <div className={SCAN_CHAT_HEADER.status}>
+            <div className="h-4 w-px bg-border shrink-0" />
+            <ScanStatusIndicator scan_status={query.data?.scan_status || "unknown"} />
+          </div>
         </div>
 
-        <div className="flex flex-row justify-end items-center gap-3">
+        <div className={SCAN_CHAT_HEADER.actions}>
             {/* Refresh Button */}
             <Button onClick={refreshQuery} className='bg-blue-600 hover:bg-blue-700 text-white cursor-pointer'>
               <RefreshCcwIcon className="size-4" />
@@ -336,6 +348,11 @@ const ChatWindow = ({
         <ConversationScrollButton />
       </Conversation>
       {/* Input Area */}
+      {chatDisabledNotice ? (
+        <div className="border-t p-4 text-sm text-muted-foreground" data-testid="chat-disabled-notice">
+          {chatDisabledNotice}
+        </div>
+      ) : (
       <div className="border-t p-4 relative">
         {showSuggestions && !inputValue.trim() && !isTyping && messages.length <= 1 && (
           <div className="absolute bottom-full left-0 right-0 mb-2 z-10">
@@ -366,6 +383,7 @@ const ChatWindow = ({
           </PromptInputToolbar>
         </PromptInput>
       </div>
+      )}
     </div>
   );
 };

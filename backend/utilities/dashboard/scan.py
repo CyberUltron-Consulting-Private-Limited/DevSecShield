@@ -10,27 +10,42 @@ from backend.utilities.dashboard.remediation_metrics import get_remediation_metr
 from backend.utilities.dashboard.finding_metrics import get_average_resolution_time, get_issue_address_metrics, get_issue_status_metrics
 from backend.utilities.dashboard.garak_probes import GARAK_PROBES_DESCRIPTION
 from backend.utilities.dashboard.aibom_license import (
-    is_governance_license,
-    is_unlicensed_library_gap,
+    is_unknown_license,
     resolve_aibom_license,
+    unlicensed_reason,
 )
-from backend.utilities.dashboard.aibom_provider import resolve_aibom_provider
+from backend.utilities.dashboard.aibom_provider import (
+    aibom_model_key,
+    is_model_asset,
+    is_service_asset,
+    resolve_aibom_provider,
+)
 from backend.utilities.dashboard.sbom_license import (
     LICENSE_CATEGORIES as LICENSE_ALL_CATEGORIES,
     resolve_sbom_license_category,
     resolve_sbom_reachability,
 )
-from backend.utilities.dashboard.bom_risk_score import (
-    aibom_finding_risk_score,
-    cbom_finding_risk_score,
+from backend.utilities.dashboard.sbom_rows import (
+    component_licence_categories,
+    severity_findings,
+    severity_rows,
+    unverified_version_rows,
+    vulnerability_findings,
 )
-
 risk_score_for_impact = {
     "critical" : 10.0,
     "high" : 7.5,
     "medium" : 5,
     "low" : 2.5,
 }
+
+
+def finding_cvss_score(scan_type: str, row: dict) -> float:
+    """The CVSS v3.1 number for one finding row. 0 when the row is not a finding."""
+    from backend.utilities.cvss.assess import score_finding
+
+    view = score_finding(scan_type, row if isinstance(row, dict) else {})
+    return float(view["score"]) if view.get("applicable") else 0.0
 
 
 def _to_date_key(d) -> str | None:
@@ -118,6 +133,17 @@ DAST_CATEGORIES_FIVE = (
     "authentication",
     "authorization",
     "session_and_state",
+)
+# Results charts also count the groups a real scan emits (headers, disclosure).
+# Limiting the chart to the five names above hid every finding on the Chola One scan.
+DAST_CHART_CATEGORIES = DAST_CATEGORIES_FIVE + (
+    "file_and_resource",
+    "server_side_execution",
+    "information_disclosure",
+    "crypto_and_transport",
+    "security_headers_and_hardening",
+    "api_security",
+    "denial_of_service",
 )
 DAST_COMPLIANCE_STANDARDS = ("PCI DSS", "ISO 27001", "ISO 27002", "ISO 27003", "ISO 27004")
 DAST_CONFIDENCE_KEYS = ("high", "medium", "low")
@@ -214,7 +240,7 @@ def generate_scan_dashboard(
                             cves_per_vulnerability[str(item_val)] += 1
                     
                     # calculating risk score per finding 
-                    risk_score = risk_score_for_impact.get(str(impact_raw).lower(), 2.0)
+                    risk_score = finding_cvss_score("sast", vulnerability)
                     risk_scores_per_finding[vulnerability.get("title") or "Untitled"] = risk_score
 
                     # calculating policy violations 
@@ -240,6 +266,8 @@ def generate_scan_dashboard(
                 "remediation_metrics": remediation_metrics,
                 "policy_violations": policy_violations,
                 "risk_scores_per_finding": risk_scores_per_finding,
+                # the scan's one 0-100 risk score (risk_scale.posture), as its list row and its PDF
+                **_risk_posture(risk_metrics, judged=_succeeded(scan)),
             }
     
 
@@ -369,7 +397,7 @@ def generate_scan_dashboard(
 
                 # 5. Issues by risk score (area/line chart): finding_title -> risk score
                 impact_lower = str(vuln_impact_raw).lower()
-                risk_score = risk_score_for_impact.get(impact_lower, risk_score_for_impact["low"])
+                risk_score = finding_cvss_score("iac", vulnerability)
                 risk_scores_per_finding[vuln_title] = risk_score
                 sum_of_risk_scores_per_category[vuln_category] += risk_score
 
@@ -412,6 +440,8 @@ def generate_scan_dashboard(
                 "issues_by_severity": issues_by_severity_out,
                 "average_risk_score_per_category": dict(average_risk_score_per_category),
                 "risk_scores_per_finding": risk_scores_per_finding,
+                # the scan's one 0-100 risk score (risk_scale.posture), as its list row and its PDF
+                **_risk_posture(issues_by_severity_out, judged=_succeeded(scan)),
                 "compliance_failure_trends": dict(compliance_failure_trends),
                 "average_resolution_time": average_resolution_time,
             }
@@ -527,7 +557,7 @@ def generate_scan_dashboard(
                     imp = (v.get("impact") or "low").lower().strip()
                     if imp in severity_distribution:
                         severity_distribution[imp] += 1
-                    rs = risk_score_for_impact.get(imp, risk_score_for_impact["low"])
+                    rs = finding_cvss_score("mcp", v)
                     nonlocal risk_sum, total_findings_count
                     risk_sum += rs
                     total_findings_count += 1
@@ -585,6 +615,8 @@ def generate_scan_dashboard(
             return {
                 "card_data": {
                     "overall_risk_score": overall_risk_score,
+                    # the scan's one 0-100 risk score (risk_scale.posture), as its list row and its PDF
+                    **_risk_posture(severity_distribution, judged=_succeeded(scan)),
                     "total_findings": total_findings_count,
                     "exploitability_index": exploitability_index,
                     "attack_surface": attack_surface,
@@ -678,7 +710,7 @@ def generate_scan_dashboard(
             n_vulns = len(vulns)
             for v in vulns:
                 imp = (v.get("impact") or "low").lower().strip()
-                risk_sum += risk_score_for_impact.get(imp, risk_score_for_impact["low"])
+                risk_sum += finding_cvss_score("llm", v)
             risk_score = round(risk_sum / n_vulns, 1) if n_vulns else 0.0
 
             policy_violations = 0
@@ -738,6 +770,9 @@ def generate_scan_dashboard(
                     "total_vulnerabilities_found": n_vulns,
                     "pass_rate": pass_rate,
                     "risk_score": risk_score,
+                    # the scan's one 0-100 risk score (risk_scale.posture), as its list row and its PDF; risk_score
+                    # above keeps its 0-10 meaning for older clients
+                    **_risk_posture(vulnerability_breakdown, judged=_succeeded(scan)),
                     "scan_duration": duration_of_scan,
                     "policy_violations": policy_violations,
                 },
@@ -823,7 +858,11 @@ def generate_scan_dashboard(
                     "unknown" : average_risk_score_unknown,
                 }
             """
-            results_list = results if isinstance(results, list) else []
+            all_rows = results if isinstance(results, list) else []
+            # no inventory rows (#46); no match on a version guessed from a range (review 6028132826 M2): those are
+            # the separate "unverified version" count
+            results_list = severity_rows(all_rows)
+            unverified = unverified_version_rows(all_rows)
             severity_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
             reachability_counts: dict[str, int] = defaultdict(int)
             license_counts: dict[str, int] = defaultdict(int)
@@ -842,33 +881,27 @@ def generate_scan_dashboard(
                 reachability_counts[reach] += 1
                 if reach == "reachable":
                     total_reachable += 1
-                lic = resolve_sbom_license_category(item)
-                license_counts[lic] += 1
                 cc = item.get("compliance_controls") or {}
                 if isinstance(cc, dict):
                     total_policy_violations += len(cc)
                 elif isinstance(cc, list):
                     total_policy_violations += len(cc)
-                w = risk_score_for_impact.get(imp, risk_score_for_impact["low"])
+                w = finding_cvss_score("sbom_sca", item)
                 risk_score_weighted_sum += w
                 reachability_risk_sum[reach] += w
                 reachability_risk_count[reach] += 1
 
             total_vulnerabilities = len(results_list)
             total_critical = severity_counts["critical"]
-            average_risk_score = round(risk_score_weighted_sum / total_vulnerabilities, 1) if total_vulnerabilities else 0.0
-            total_license_risks = sum(
-                1
-                for item in results_list
-                if resolve_sbom_license_category(item) in LICENSE_MEDIUM_RISK | LICENSE_HIGH_RISK
-            )
-            total_high_risk_licenses = sum(
-                1
-                for item in results_list
-                if resolve_sbom_license_category(item) in LICENSE_HIGH_RISK
-            )
+            average_risk_score = round(risk_score_weighted_sum / total_vulnerabilities, 1) if total_vulnerabilities else None  # — (#46)
+            # licences over the SBOM's components (review 6028132826 M4), the licences /bom serves
+            for lic in component_licence_categories((scan.scan_data or {}) if scan else (scan_results or {})):
+                license_counts[lic] += 1
+            total_license_risks = sum(v for k, v in license_counts.items()
+                                      if k in LICENSE_MEDIUM_RISK | LICENSE_HIGH_RISK)
+            total_high_risk_licenses = sum(v for k, v in license_counts.items() if k in LICENSE_HIGH_RISK)
 
-            findings = get_findings_for_scan_id(scan_id)
+            findings = vulnerability_findings(get_findings_for_scan_id(scan_id))
             status_metrics = get_issue_status_metrics(findings) if findings else {"fixed": 0, "in_progress": 0, "not_started": 0, "ignored": 0}
             remediation_actions_required = {
                 "total_findings": len(findings),
@@ -897,7 +930,7 @@ def generate_scan_dashboard(
             # Vulnerability trends: date key = created_at (discovery); buckets by impact severity
             vulnerability_trends_over_time: dict[str, dict[str, int]] = {}
             severity_keys = ("critical", "high", "medium", "low")
-            for f in findings or []:
+            for f in severity_findings(findings):
                 date_key = _to_date_key(f.get("created_at"))
                 if not date_key:
                     continue
@@ -946,7 +979,13 @@ def generate_scan_dashboard(
                     "total_license_risks": total_license_risks,
                     "total_high_risk_licenses": total_high_risk_licenses,
                     "average_risk_score": average_risk_score,
+                    # the scan's one 0-100 risk score over its known vulnerabilities (risk_scale.posture);
+                    # "incomplete", never 0 / A, without an inventoried package or with only guessed-version matches
+                    **_risk_posture(severity_counts, judged=_succeeded(scan), incomplete=sbom_is_incomplete(
+                        (scan.scan_data or {}) if scan else (scan_results or {})), unverified=sbom_unverified(
+                        (scan.scan_data or {}) if scan else (scan_results or {}))),
                     "total_reachable_issues": total_reachable,
+                    "total_unverified_version_findings": len(unverified),
                 },
                 "remediation_actions_required": remediation_actions_required,
                 "severity_distribution": severity_counts,
@@ -1066,7 +1105,7 @@ def generate_scan_dashboard(
             compliance_status_counts = defaultdict(int)
             owasp_counts = defaultdict(int)
             category_counts = defaultdict(int)
-            risk_scores_per_category: dict[str, dict[str, int]] = {c: {"critical": 0, "high": 0, "medium": 0, "low": 0} for c in DAST_CATEGORIES_FIVE}
+            risk_scores_per_category: dict[str, dict[str, int]] = {c: {"critical": 0, "high": 0, "medium": 0, "low": 0} for c in DAST_CHART_CATEGORIES}
             confidence_counts = defaultdict(int)
             risk_sum_per_category: dict[str, float] = defaultdict(float)
             risk_count_per_category: dict[str, int] = defaultdict(int)
@@ -1115,7 +1154,7 @@ def generate_scan_dashboard(
                 if imp not in severity_counts:
                     imp = "low"
                 severity_counts[imp] = severity_counts.get(imp, 0) + 1
-                score = risk_score_for_impact.get(imp, 2.5)
+                score = finding_cvss_score("dast", fd)
                 risk_score_total += score
                 risk_score_n += 1
 
@@ -1134,11 +1173,12 @@ def generate_scan_dashboard(
                 cat = (fd.get("category") or "").strip().lower().replace(" ", "_")
                 if not cat:
                     cat = "injection"
-                if cat in DAST_CATEGORIES_FIVE:
-                    category_counts[cat] += 1
-                    risk_scores_per_category[cat][imp] = risk_scores_per_category[cat].get(imp, 0) + 1
-                    risk_sum_per_category[cat] += score
-                    risk_count_per_category[cat] += 1
+                category_counts[cat] += 1
+                if cat not in risk_scores_per_category:
+                    risk_scores_per_category[cat] = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+                risk_scores_per_category[cat][imp] = risk_scores_per_category[cat].get(imp, 0) + 1
+                risk_sum_per_category[cat] += score
+                risk_count_per_category[cat] += 1
 
                 conf = (fd.get("confidence") or "low").lower().strip()
                 if conf not in DAST_CONFIDENCE_KEYS:
@@ -1155,12 +1195,18 @@ def generate_scan_dashboard(
             all_standards = list(DAST_COMPLIANCE_STANDARDS) + [s for s in compliance_status_counts if s not in DAST_COMPLIANCE_STANDARDS]
             compliance_status = {std: compliance_status_counts.get(std, 0) for std in all_standards}
             owasp_top_10_issues = {k: owasp_counts.get(k, 0) for k in OWASP_DAST_KEYS}
-            vulnerability_category_issues_distribution = {c: category_counts.get(c, 0) for c in DAST_CATEGORIES_FIVE}
-            risk_scores_per_category_out = {c: {s: risk_scores_per_category[c].get(s, 0) for s in ("critical", "high", "medium", "low")} for c in DAST_CATEGORIES_FIVE}
+            all_categories = list(DAST_CHART_CATEGORIES) + [
+                c for c in category_counts if c not in DAST_CHART_CATEGORIES
+            ]
+            vulnerability_category_issues_distribution = {c: category_counts.get(c, 0) for c in all_categories}
+            risk_scores_per_category_out = {
+                c: {s: risk_scores_per_category[c].get(s, 0) for s in ("critical", "high", "medium", "low")}
+                for c in all_categories
+            }
             confidence_distribution = {k: confidence_counts.get(k, 0) for k in DAST_CONFIDENCE_KEYS}
             security_category_assessment = {
                 c: round(risk_sum_per_category[c] / risk_count_per_category[c], 1) if risk_count_per_category[c] > 0 else 0.0
-                for c in DAST_CATEGORIES_FIVE
+                for c in all_categories
             }
             compliance_risk_assessment = {
                 std: round(compliance_risk_sum[std] / compliance_risk_count[std], 1) if compliance_risk_count[std] > 0 else 0.0
@@ -1183,6 +1229,8 @@ def generate_scan_dashboard(
                     "total_medium_issues": total_medium,
                     "total_low_issues": total_low,
                     "average_risk_score": average_risk_score,
+                    # the scan's one 0-100 risk score (risk_scale.posture), as its list row and its PDF
+                    **_risk_posture(severity_counts, judged=_succeeded(scan)),
                     "urls_scanned": urls_scanned,
                     "coverage_percentage": coverage_percentage,
                 },
@@ -1199,91 +1247,16 @@ def generate_scan_dashboard(
             
         elif scan_type == "cbom":
             # =========== CBOM Dashboard ===========================
-            # CBOM uses the app-wide 0-10 risk scale (consistent across all CBOM surfaces).
-            # critical=9, high=7, medium=5, low=2, unknown/missing=0.
-            cbom_risk_score_for_impact = {"critical": 9, "high": 7, "medium": 5, "low": 2}
-            severity_distribution = {"critical": 0, "high": 0, "medium": 0, "low": 0}
-            algorithm_type_distribution = defaultdict(int)
-            strength_distribution = {"weak": 0, "moderate": 0, "strong": 0, "quantum_safe": 0}
-            quantum_readiness = {"quantum_safe": 0, "quantum_vulnerable": 0}
-            owasp_top_10_metrics = defaultdict(int)
-            compliance_controls_metrics = defaultdict(int)
-            top_risks_entries = []
+            # One set of numbers for every CBOM surface (cbom_metrics): findings by severity over FINDING rows only
+            # (cbom_rows.is_finding), clean inventory under "informational", inventory distributions over every row,
+            # app-wide 0-10 risk scale (critical=9, high=7, medium=5, low=2).
+            from backend.utilities.cbom_sources.cbom_metrics import risk_fields, summarize_code_rows
+            from backend.utilities.db.scan_list_item import cbom_card_risk
 
-            # 'results' is the LLM-aggregated vulnerability list (a few rows), NOT the
-            # crypto asset inventory. The real inventory is the CycloneDX components in
-            # scan.scan_data['cbom_json']['components']. Use that count for the asset
-            # card, falling back to len(results) only when cbom_json is unavailable.
-            cbom_components = []
-            if scan and isinstance(scan.scan_data, dict):
-                cbom_components = (scan.scan_data.get("cbom_json") or {}).get("components") or []
-            total_crypto_vulnerabilities = len(results)
-            total_crypto_assets = len(cbom_components) if cbom_components else total_crypto_vulnerabilities
-            total_weak = 0
-            total_quantum_vulnerable = 0
-            total_certificates = 0
-            total_keys = 0
-
-            for vulnerability in results:
-                # severity distribution
-                impact = vulnerability.get("impact") or "Low"
-                impact_lower = impact.lower()
-                if impact_lower in severity_distribution:
-                    severity_distribution[impact_lower] += 1
-                
-                # algorithm type distribution
-                algo_type = vulnerability.get("algorithm_type") or "other"
-                if str(algo_type).lower() in ("unknown", "none", "null", ""):
-                    algo_type = "other"
-                algorithm_type_distribution[algo_type] += 1
-                
-                # strength distribution
-                strength = vulnerability.get("crypto_strength") or "not-applicable"
-                if str(strength).lower() in ("unknown", "none", "null", ""):
-                    strength = "not-applicable"
-                if strength in strength_distribution:
-                    strength_distribution[strength] += 1
-                
-                # Quantum readiness is algorithm-only: boolean quantum_safe rows
-                # (certs/keys/protocols keep quantum_safe=None and are excluded —
-                # never bucketed as "unknown").
-                qs = vulnerability.get("quantum_safe")
-                if qs is True:
-                    quantum_readiness["quantum_safe"] += 1
-                elif qs is False:
-                    quantum_readiness["quantum_vulnerable"] += 1
-                    total_quantum_vulnerable += 1
-                
-                # weak algorithms
-                if strength == "weak":
-                    total_weak += 1
-                
-                # certificates and keys
-                if algo_type == "certificate":
-                    total_certificates += 1
-                elif algo_type == "key" or algo_type == "secret":
-                    total_keys += 1
-                
-                # owasp metrics
-                for key, value in (vulnerability.get("owasp_top_10") or {}).items():
-                    owasp_top_10_metrics[value] += 1
-
-                # compliance controls
-                for key, value in (vulnerability.get("compliance_controls") or {}).items():
-                    compliance_controls_metrics[value] += 1
-
-                from backend.utilities.dashboard.bom_risk_score import cbom_finding_risk_score
-
-# top risks entries with full vulnerability info
-                risk_score = cbom_finding_risk_score(vulnerability)
-                top_risks_entries.append({
-                    "algorithm_name": vulnerability.get("algorithm_name", vulnerability.get("title", "Unknown")),
-                    "algorithm_type": algo_type,
-                    "crypto_strength": strength,
-                    "quantum_safe": vulnerability.get("quantum_safe", False),
-                    "impact": impact,
-                    "risk_score": risk_score,
-                })
+            summary = summarize_code_rows(results)
+            total_crypto_assets = summary.crypto_assets  # the scan list and the PDF count the same rows
+            owasp_top_10_metrics = defaultdict(int, summary.owasp)
+            compliance_controls_metrics = defaultdict(int, summary.compliance)
 
             # Compliance Controls panel: also aggregate framework FAIL counts from
             # cbom_compliance (tri-state run-object) — mirrors the AI-BOM fallback
@@ -1299,37 +1272,11 @@ def generate_scan_dashboard(
                         _label = _fw.get("title") or _fw_key
                         compliance_controls_metrics[_label] += int(_fail)
 
-            # Score = safe / (safe + vulnerable) over algorithm rows only.
-            quantum_readiness_denominator = (
-                quantum_readiness["quantum_safe"]
-                + quantum_readiness["quantum_vulnerable"]
-            )
-            quantum_readiness_score = 0
-            if quantum_readiness_denominator > 0:
-                quantum_readiness_score = round(
-                    (quantum_readiness["quantum_safe"] / quantum_readiness_denominator)
-                    * 100,
-                    1,
-                )
+            readiness = summary.readiness_pct
+            risk = summary.risk
 
-            # Average risk score (0-10 scale, using the standard CBOM impact mapping)
-            total_findings = sum(severity_distribution.values())
-            if total_findings > 0:
-                weighted = (
-                    severity_distribution["critical"] * cbom_risk_score_for_impact["critical"]
-                    + severity_distribution["high"] * cbom_risk_score_for_impact["high"]
-                    + severity_distribution["medium"] * cbom_risk_score_for_impact["medium"]
-                    + severity_distribution["low"] * cbom_risk_score_for_impact["low"]
-                ) / total_findings
-                average_risk_score = min(10.0, max(0.0, weighted))
-            else:
-                average_risk_score = 0.0
-
-            # Top risks sorted by risk score
-            top_risks_list = sorted(top_risks_entries, key=lambda x: x["risk_score"], reverse=True)[:10]
-
-            # Remediation metrics
-            findings = get_findings_for_scan_id(scan_id=scan_id)
+            # Remediation metrics: the Mongo read path keeps finding rows only (old and new scans alike)
+            findings = get_findings_for_scan_id(scan_id=scan_id, scan_type="cbom")
             remediation_metrics = get_remediation_metrics(findings)
             status_metrics = get_issue_status_metrics(findings)
 
@@ -1344,28 +1291,43 @@ def generate_scan_dashboard(
             return {
                 "card_data": {
                     "total_crypto_assets": total_crypto_assets,
-                    "total_crypto_vulnerabilities": total_crypto_vulnerabilities,
-                    "total_weak_algorithms": total_weak,
-                    "total_quantum_vulnerable": total_quantum_vulnerable,
-                    "total_certificates": total_certificates,
-                    "total_keys": total_keys,
-                    "quantum_readiness_score": quantum_readiness_score,
-                    "average_risk_score": round(average_risk_score * 10) / 10,
+                    "total_crypto_vulnerabilities": summary.findings,
+                    "total_informational": summary.informational,
+                    "total_weak_algorithms": summary.weak,
+                    "total_quantum_vulnerable": summary.quantum["quantum_vulnerable"],
+                    "total_certificates": summary.certificates,
+                    "total_keys": summary.keys,
+                    "quantum_readiness_score": 0 if readiness is None else readiness,
+                    "quantum_readiness_judged": readiness is not None,
+                    "average_risk_score": summary.average_risk,
+                    # the D3 risk score (Q2-01, Rule P): the engine's posture function over these findings, the
+                    # number, grade and words of the PDF headline and of cbom_scores
+                    # none for a scan that did not succeed: "not_scored", shown "—" (re-review 6064703319)
+                    # (results passed without a scan row, or a row without a status, are a finished scan's)
+                    # "not_assessed" with the reason for a scan with nothing to judge, as its list row and PDF
+                    # (review 6108374811 of #505): never "Risk score 0 · A" beside "Crypto assets 0"
+                    **cbom_card_risk(risk_fields(risk, judged=str(getattr(scan, "scan_status", "success") or "").lower()
+                                                 == "success"),
+                                     # the rows this card counts (results passed without a scan row included)
+                                     {**(_scan_data if isinstance(_scan_data, dict) else {}), "results": results}),
                 },
-                "severity_distribution": severity_distribution,
-                "algorithm_type_distribution": dict(algorithm_type_distribution),
-                "strength_distribution": strength_distribution,
-                "quantum_readiness": quantum_readiness,
+                "severity_distribution": summary.severity_distribution(),
+                "algorithm_type_distribution": dict(summary.algorithm_types),
+                "strength_distribution": dict(summary.strengths),
+                "quantum_readiness": dict(summary.quantum),
                 "owasp_top_10_issues": dict(owasp_top_10_metrics),
                 "compliance_controls": dict(compliance_controls_metrics),
-                "top_risks": top_risks_list,
+                "top_risks": summary.top(10),
                 "remediation_actions_required": remediation_actions_required,
                 "remediation_metrics": remediation_metrics,
             }
 
         elif scan_type == "ai_bom":
             # =========== AI-BOM Dashboard ===========================
-            model_component_types = {"local_model_file", "huggingface_model", "embedding_model"}
+            from backend.utilities.dashboard.aibom_secret import restore_secret_row
+
+            # a key stored before readable names: its label and fix in top risks too (review 6235087631, m2)
+            results = [restore_secret_row(r) for r in results]
 
             severity_distribution = {"critical": 0, "high": 0, "medium": 0, "low": 0}
             asset_type_distribution = defaultdict(int)
@@ -1381,10 +1343,13 @@ def generate_scan_dashboard(
             # e.g. an OpenAI SDK imported in 4 files is ONE external provider, not 4.
             distinct_external_providers: set = set()
             distinct_models: set = set()
+            unidentified_models: set = set()
             distinct_datasets: set = set()
             total_high_risk_assets = 0
             total_unlicensed_assets = 0
-            assets_with_license_and_card = 0
+            # library licences the offline manifest did not resolve: unknown / partial, not unlicensed (M7)
+            total_licence_unknown_assets = 0
+            unlicensed_reasons: dict = defaultdict(int)
 
             for asset in results:
                 # severity distribution
@@ -1413,13 +1378,14 @@ def generate_scan_dashboard(
                 # asset_name comes from the worker field 'component_name'; provider
                 # from 'source' (ModelProvider value, e.g. openai/anthropic).
                 asset_name = asset.get("component_name") or asset.get("title") or "Unknown"
-                if component_type in model_component_types:
-                    # distinct model by (provider, asset_name). Catalog-only model
-                    # references (supported-model registries, not models the app
-                    # uses) are already excluded upstream by the aibom adapter's
-                    # _inventory(), so this is the verified true count, not the
-                    # catalog over-count.
-                    distinct_models.add((provider, asset_name))
+                if is_model_asset(asset):
+                    # one model per model component of the BOM (aibom_model_key: the bom_ref, so every weight file
+                    # counts, as the PDF and the CycloneDX file count them; QA stg3 Q3-04). Catalog-only model
+                    # references are already excluded upstream by the aibom adapter's _inventory().
+                    model_key = aibom_model_key(asset, provider)
+                    distinct_models.add(model_key)
+                    if asset.get("model_identified") is False:
+                        unidentified_models.add(model_key)
                 if component_type == "external_provider":
                     # distinct provider among external_provider findings
                     distinct_external_providers.add(provider)
@@ -1431,22 +1397,19 @@ def generate_scan_dashboard(
                 if impact_lower in ("critical", "high"):
                     total_high_risk_assets += 1
 
-                # unlicensed assets = LIBRARIES still lacking a usable SPDX license.
-                # Excluded: models + external_provider. Placeholder LicenseRefs
-                # (not-applicable / not-declared) do not count as a library gap
-                # when applied to non-libraries; for frameworks, not-declared does.
-                if (
-                    component_type not in model_component_types
-                    and component_type != "external_provider"
-                    and is_unlicensed_library_gap(license_type)
-                ):
+                # unlicensed assets: one rule with the PDF (aibom_license.unlicensed_reason; QA3 N4): a model or weight
+                # file with no declared or determinable licence, a library still lacking one; never a serving surface
+                reason = unlicensed_reason(license_type, model=is_model_asset(asset),
+                                           service=is_service_asset(component_type))
+                if reason:
                     total_unlicensed_assets += 1
+                    unlicensed_reasons[reason] += 1
+                # the libraries among them, as the PDF's "Library licences resolved" row and the BOM's
+                # aibom:licence_unknown count them (a model with no known licence is MODEL_LICENSE_UNKNOWN)
+                if not is_model_asset(asset) and not is_service_asset(component_type) and is_unknown_license(
+                        license_type):
+                    total_licence_unknown_assets += 1
 
-                # governance readiness: assets with both declared license and model card
-                has_license = is_governance_license(license_type)
-                has_card = bool(asset.get("model_card") or asset.get("card"))
-                if has_license and has_card:
-                    assets_with_license_and_card += 1
 
                 # owasp top 10 llm metrics — aggregate by short LLM0x code (key),
                 # not the full label (value), so FE resolves via OWASP_LLM_KEY_TO_LABEL.
@@ -1474,7 +1437,7 @@ def generate_scan_dashboard(
                     "provider": provider,
                     "license_type": license_type,
                     "impact": impact,
-                    "risk_score": aibom_finding_risk_score(asset),
+                    "risk_score": finding_cvss_score("ai_bom", asset),
                 })
 
             # Compliance Controls panel: AI-BOM findings carry no per-control
@@ -1498,18 +1461,17 @@ def generate_scan_dashboard(
             total_datasets = len(distinct_datasets)
             total_external_providers = len(distinct_external_providers)
 
-            # Governance readiness score
-            governance_readiness_score = 0.0
-            if total_ai_assets > 0:
-                governance_readiness_score = round((assets_with_license_and_card / total_ai_assets) * 100, 1)
+            # Governance readiness: the regulatory checks' pass / (pass + fail) over the frameworks that bind the team,
+            # the basis of the PDF's "AI BOM regulatory checks" (one number on both; QA3 N4). The route passes the team's
+            # profile (scans.py); without one every framework in the scan's scope counts, as the PDF without a profile.
+            from backend.utilities.compliance.aibom_applicability import readiness_fields
 
-            # Average risk score (normalized 0-10 scale, same as cbom)
-            total_findings = sum(severity_distribution.values())
-            if total_findings > 0:
-                weighted = (severity_distribution["critical"] * 4 + severity_distribution["high"] * 3 + severity_distribution["medium"] * 2 + severity_distribution["low"] * 1) / total_findings
-                average_risk_score = min(10.0, max(0.0, (weighted / 4) * 10))
-            else:
-                average_risk_score = 0.0
+            readiness = readiness_fields(_ai_bom_compliance, None)
+
+            # Average risk score: the app's one 0-10 scale (risk_scale), the same number the AI BOM PDF prints
+            from backend.utilities.dashboard.risk_scale import average_risk as _average_risk
+
+            average_risk_score = _average_risk(severity_distribution) or 0.0
 
             # Top risks sorted by differentiated risk score
             top_risks_list = sorted(
@@ -1518,13 +1480,19 @@ def generate_scan_dashboard(
                 reverse=True,
             )[:10]
 
-            # Remediation metrics
-            findings = get_findings_for_scan_id(scan_id=scan_id)
+            # Remediation metrics: the FLAGGED rows only (QA3 N19: "0/17 findings resolved" with no flag raised); an
+            # inventory row with nothing flagged is no finding to resolve
+            from backend.utilities.dashboard.aibom_provider import is_flagged_finding
+
+            findings = [f for f in get_findings_for_scan_id(scan_id=scan_id)
+                        if is_flagged_finding(f.get("finding_data"))]
             remediation_metrics = get_remediation_metrics(findings)
             status_metrics = get_issue_status_metrics(findings)
 
             remediation_actions_required = {
                 "total_findings": len(findings),
+                # what the card says next to "0 flagged": the inventory it read
+                "total_inventoried": total_ai_assets,
                 "total_fixed": status_metrics.get("fixed", 0),
                 "total_in_progress": status_metrics.get("in_progress", 0),
                 "total_not_started": status_metrics.get("not_started", 0),
@@ -1535,12 +1503,22 @@ def generate_scan_dashboard(
                 "card_data": {
                     "total_ai_assets": total_ai_assets,
                     "total_models": total_models,
+                    # of which used without naming the model (ChatOpenAI(), configuration; #498 round 4)
+                    "total_unidentified_models": len(unidentified_models),
                     "total_datasets": total_datasets,
                     "total_external_providers": total_external_providers,
                     "total_high_risk_assets": total_high_risk_assets,
                     "total_unlicensed_assets": total_unlicensed_assets,
-                    "governance_readiness_score": governance_readiness_score,
+                    "total_licence_unknown_assets": total_licence_unknown_assets,
+                    **readiness,
+                    # why each unlicensed row counts ({"no licence declared": 4}), printed beside the count (QA3 N4)
+                    "unlicensed_reasons": dict(unlicensed_reasons),
                     "average_risk_score": round(average_risk_score * 10) / 10,
+                    # the one risk score (the engine's posture function, as the AI BOM PDF headline and summary),
+                    # shown by the results tile instead of the 0-10 average (PR #500 takeover)
+                    # Rule P: the rows by impact (aibom_posture.impact_counts), the counts the list row and the PDF
+                    # score; the grade withheld for a partial scan, as on the page and in the PDF
+                    **_ai_bom_card_risk(scan, results),
                 },
                 "severity_distribution": severity_distribution,
                 "asset_type_distribution": dict(asset_type_distribution),
@@ -1557,3 +1535,50 @@ def generate_scan_dashboard(
     except Exception as e:
         console.print(f"Error in generate_scan_dashboard: {e}",style="bold red")
         raise e
+
+
+def _ai_bom_card_risk(scan, results) -> dict:
+    """The AI BOM results card's one risk score: ``risk_posture`` / ``risk_posture_status`` and the flat
+    ``risk_score`` / ``risk_grade`` / ``risk_label`` (#500), the same as its list row (``ai_bom_posture_field``).
+    A complete scan that found no AI component has nothing to judge: "Not assessed" with the reason, the flat fields
+    null, never "0 · A" (review 6114092591)."""
+    from backend.utilities.pdf.aibom_posture import impact_counts, is_partial, not_assessed, nothing_to_judge, withhold_posture
+
+    data = getattr(scan, "scan_data", None) if scan is not None else None
+    bom = data.get("ai_bom_json") if isinstance(data, dict) else None
+    scores = data.get("ai_bom_scores") if isinstance(data, dict) else None
+    counts = impact_counts(results)
+    partial = is_partial(scores, bom)
+    if _succeeded(scan) and not partial and nothing_to_judge(counts):
+        return not_assessed(flat=True)
+    # a scan that did not succeed is gated by the route (risk_scale.gate_dashboard), as every product's card
+    field = withhold_posture(_risk_posture(counts), partial)
+    p = field.get("risk_posture") or {}
+    return {**field, "risk_score": p.get("score"), "risk_grade": p.get("grade"), "risk_label": p.get("label")}
+
+
+def _risk_posture(impact_counts, *, judged: bool = True, incomplete: bool = False, unverified=None) -> dict:
+    """``{"risk_posture": ..., "risk_posture_status": ...}``: the one 0-100 risk score of these counts per impact
+    (``risk_scale.posture``); no score for a scan that did not succeed or whose result is incomplete."""
+    from backend.utilities.dashboard import risk_scale
+
+    return risk_scale.posture_field(dict(impact_counts or {}), judged=judged, incomplete=incomplete,
+                                    unverified=unverified)
+
+
+def _succeeded(scan) -> bool:
+    """A scan row that did not succeed (failed, cancelled, still running with partial data) has no score; results
+    passed without a row (an export, a test) are a finished scan's."""
+    return scan is None or str(getattr(scan, "scan_status", "") or "").lower() == "success"
+
+
+def sbom_is_incomplete(scan_data) -> bool:
+    from backend.utilities.dashboard.sbom_rows import is_incomplete
+
+    return is_incomplete(scan_data)
+
+
+def sbom_unverified(scan_data) -> dict:
+    from backend.utilities.dashboard.sbom_rows import unverified_counts
+
+    return unverified_counts(scan_data)

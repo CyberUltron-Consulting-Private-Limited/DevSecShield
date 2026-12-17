@@ -75,8 +75,12 @@ def test_every_finding_carries_host_dashboard_keys() -> None:
         missing = required - row.keys()
         assert not missing, f"finding row missing host keys: {missing}"
         assert row["algorithm_name"] == row["title"]
-        # impact is one of the dashboard's recognized bands
-        assert row["impact"] in {"Critical", "High", "Medium", "Low"}
+        # a finding's impact is one of the dashboard's recognized bands; a clean
+        # inventory row (no finding code) has none
+        if row["finding_codes"]:
+            assert row["impact"] in {"Critical", "High", "Medium", "Low"}
+        else:
+            assert row["impact"] is None
 
 
 def test_dashboard_semantics_are_meaningful() -> None:
@@ -96,7 +100,9 @@ def test_dashboard_semantics_are_meaningful() -> None:
     quantum_vulnerable = [r for r in rows if r["quantum_safe"] is False]
     assert quantum_vulnerable, "no quantum-vulnerable asset for the PQC card"
     for r in rows:
-        if r["algorithm_type"] in {"certificate", "protocol", "key"}:
+        # a vulnerable library row (the fixture pins cryptography==42.0.5, which has published advisories) is not
+        # an algorithm either: quantum readiness does not apply to it
+        if r["algorithm_type"] in {"certificate", "protocol", "key", "library"}:
             assert r["quantum_safe"] is None
         else:
             assert isinstance(r["quantum_safe"], bool)
@@ -123,7 +129,11 @@ def test_weak_and_quantum_findings_get_a_remediation() -> None:
     for r in rows:
         assert r["suggested_fix"], "every finding needs a remediation string"
     # a quantum-vulnerable row's fix names the PQC migration target
-    qv = next(r for r in rows if r["quantum_safe"] is False)
+    # quantum_safe False with quantum_vulnerable False is "broken today" (MD5, G-D3-6):
+    # no PQC target
+    qv = next(
+        r for r in rows if r["quantum_safe"] is False and r.get("quantum_vulnerable")
+    )
     assert qv["pqc_migration_target"]
     assert "post-quantum" in qv["suggested_fix"].lower()
 
@@ -156,6 +166,9 @@ def test_flagged_findings_carry_owasp_and_compliance_maps() -> None:
         assert isinstance(compliance, dict) and compliance, (
             f"{r['title']}: empty compliance_controls"
         )
+        if r["algorithm_type"] == "library":  # a vulnerable dependency is A06, not A02
+            assert owasp == {"VULNERABLE_AND_OUTDATED_COMPONENTS": "A06:2021 - Vulnerable and Outdated Components"}
+            continue
         assert owasp.get("CRYPTOGRAPHIC_FAILURES") == owasp_label
         assert compliance.get("ISO27001_A10_CRYPTOGRAPHY") == iso_label
         assert compliance.get("NIST80053_SC") == nist_label
@@ -175,12 +188,34 @@ def test_flagged_findings_carry_owasp_and_compliance_maps() -> None:
         )
 
 
-def test_adapter_is_deterministic() -> None:
-    """Identical input -> identical run-object (duration aside)."""
+def _pin_clock(monkeypatch, moment: str) -> None:
+    # the adapter imports ``utc_now`` by name, so the clock is pinned on its module
+    import aibom.integrations.cbom_devsecshield as adapter
+
+    monkeypatch.setattr(adapter, "utc_now", lambda: moment)
+
+
+def test_adapter_is_deterministic(monkeypatch) -> None:
+    """Identical input and scan time -> identical run-object (duration aside). The scan
+    time seeds the serialNumber (one document per scan, #549 m4), so two unpinned runs
+    either side of a second boundary differ there: the clock is pinned (CI flake,
+    #554)."""
+    from aibom.emit.identity import utc_now
+
+    _pin_clock(monkeypatch, utc_now())
     a, b = _run(), _run()
     for run in (a, b):
         run.pop("duration_of_scan")
     assert a == b
+
+
+def test_two_scan_times_are_two_documents(monkeypatch) -> None:
+    """The same inventory scanned at two times gets two serialNumbers (#549 m4)."""
+    _pin_clock(monkeypatch, "2026-12-04T10:00:00Z")
+    first = _run()["cbom_json"]["serialNumber"]
+    _pin_clock(monkeypatch, "2026-12-04T10:00:01Z")
+    second = _run()["cbom_json"]["serialNumber"]
+    assert first != second
 
 
 def test_progress_callback_is_invoked_and_reaches_100() -> None:
@@ -203,6 +238,9 @@ def test_cert_in_cbom_carried_in_run_object() -> None:
     expected = requirements_for("cert_in_cbom")
     assert len(reqs) == len(expected) == 43
     by_id = {r["id"]: r for r in reqs}
-    for rid in ("T9-Algorithms-OID", "T9-Protocols-OID"):
-        assert by_id[rid]["verdict"] == "not_bom_evidenceable", rid
+    # pre-staging QA 3, Q2-04: the algorithms carry OIDs where their identity pins one
+    # (counted); a protocol has none to carry
+    assert by_id["T9-Algorithms-OID"]["verdict"] == "pass"
+    assert "none is invented" in by_id["T9-Algorithms-OID"]["evidence"]
+    assert by_id["T9-Protocols-OID"]["verdict"] == "not_bom_evidenceable"
     assert "nist_800_57" in comp, "peer CBOM framework dropped when CERT-In present"

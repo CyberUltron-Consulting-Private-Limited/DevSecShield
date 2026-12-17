@@ -1,0 +1,302 @@
+# Reusable container image build + Trivy image scan. Builds each image (no push), loads it into the runner's
+# Docker, scans it with Trivy, keeps the SARIF and a table report as artifacts.
+#
+#   jobs:
+#     images:
+#       uses: AnshSinghal-CyberUltron/devsecshield/.github/workflows/reusable-image-build.yml@<ref>
+#       with:
+#         images: >-
+#           [{"name":"api","context":"api","dockerfile":"api/Dockerfile"},
+#            {"name":"web","context":"web","dockerfile":"web/Dockerfile","build-args":"API_URL=http://localhost:8000"}]
+#
+# `images` is a JSON array; each item has name, context, dockerfile, and optionally build-args and build-contexts
+# (newline-separated, as for docker/build-push-action) and require-files (space-separated absolute paths the built
+# image must contain; the job fails before the Trivy scan when one is absent).
+#
+# Gating: the build must succeed. Trivy findings are reported; with `trivy-fail-on` set (for example CRITICAL) the
+# job also fails on fixable vulnerabilities of that severity.
+#
+# Disk: images are built by Buildx's `docker` driver, straight into the runner's Docker image store. The default
+# docker-container driver kept a second copy of the image in its own BuildKit store and loaded it into Docker as a
+# tarball, which Docker stored and unpacked again: the scan-worker image ran the runner out of disk that way (#50). The
+# layer cache (`type=gha`) works with the docker driver only on Docker's containerd image store; GitHub's Ubuntu
+# runners have it, and the job checks for it. Each job logs its lowest free disk space (sampled every 5 s).
+name: reusable / image build
+
+on:
+  workflow_call:
+    inputs:
+      images:
+        description: JSON array of {name, context, dockerfile, build-args?, build-contexts?, require-files?}.
+        type: string
+        required: true
+      pre-build-command:
+        description: >-
+          Optional command run once, in its own job, before the matrix builds (for example a check that no secret
+          file can enter a build context). The builds only start when it passes.
+        type: string
+        default: ""
+      trivy-version:
+        type: string
+        default: "0.76.1"
+      trivy-sha256:
+        description: SHA-256 of trivy_<version>_Linux-64bit.tar.gz
+        type: string
+        default: c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
+      trivy-severity:
+        type: string
+        default: HIGH,CRITICAL
+      trivy-fail-on:
+        description: Empty = report only; otherwise a severity list (e.g. CRITICAL) that fails the job (fixable only).
+        type: string
+        default: ""
+      cache:
+        description: >-
+          Use the GitHub Actions cache for build layers (mode=min: the final image's layers). A PR run reads the
+          base branch's cache and its own earlier runs' cache, so a re-run does not rebuild from scratch.
+        type: boolean
+        default: true
+      free-disk-space:
+        description: >-
+          Delete the runner's preinstalled toolchains this job never uses (Android SDK, .NET, GHC, the hosted tool
+          cache, JVMs, PowerShell, Chromium, cloud CLIs) and its Docker images before building. The hosted runner
+          has about 15 GB free; this frees roughly 30 GB more. Large images (the scan worker pulls torch through
+          garak) otherwise fail with "No space left on device".
+        type: boolean
+        default: false
+      cache-write:
+        description: Also write the layer cache (else read only). ci.yml writes it from dev only.
+        type: boolean
+        default: true
+      timeout-minutes:
+        type: number
+        default: 45
+
+permissions:
+  contents: read
+
+jobs:
+  pre-build:
+    name: pre-build check
+    if: inputs.pre-build-command != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Run the check
+        env:
+          CMD: ${{ inputs.pre-build-command }}
+        # The command comes from the calling workflow; it is passed through env, not pasted into the script.
+        run: bash -eo pipefail -c "$CMD"
+
+  build:
+    name: image (${{ matrix.image.name }})
+    needs: pre-build
+    # Build when the pre-build check passed or was not configured.
+    if: ${{ !cancelled() && (needs.pre-build.result == 'success' || needs.pre-build.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(inputs.images) }}
+    env:
+      IMAGE_REF: ci.local/${{ matrix.image.name }}:${{ github.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free disk space
+        # Needs sudo, which GitHub's runners give the job.
+        if: (inputs.free-disk-space || matrix.image.free-disk-space) && runner.environment == 'github-hosted'
+        # Only tools this job never runs: the build uses Docker, and the steps below use curl, tar, jq and the
+        # runner's own Node. (/mnt is on the same disk as / on these runners, run 43159313549: no second disk to use.)
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost \
+            /usr/share/swift /opt/hostedtoolcache /usr/lib/jvm /usr/local/share/powershell /usr/local/share/chromium \
+            /usr/local/lib/node_modules /opt/microsoft /opt/google /opt/az /usr/lib/google-cloud-sdk /opt/pipx \
+            /usr/share/miniconda
+          docker image prune --all --force > /dev/null
+          df -h /
+
+      - name: Start the disk monitor
+        # Samples the free space on / every 5 s, in the background, until the runner ends the job. The last step
+        # reports the lowest value, so the log shows how close a build came to filling the disk (#50). Starts after
+        # the clean-up, which only adds space.
+        run: |
+          sample() {
+            while :; do
+              printf '%s\t%s\n' "$(date -u +%H:%M:%S)" "$(df --output=avail -BM / | tail -n 1 | tr -dc 0-9)"
+              sleep 5
+            done
+          }
+          log="$RUNNER_TEMP/disk-free.tsv"
+          sample >> "$log" 2> /dev/null < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/disk-monitor.pid"
+          echo "DISK_LOG=$log" >> "$GITHUB_ENV"
+
+      - name: Docker uses the containerd image store
+        if: inputs.cache && runner.environment == 'github-hosted'
+        # The docker driver below can read and write the gha layer cache only on this store (Docker docs, "Cache
+        # storage backends"). Fail here, with the reason, rather than in the middle of a build.
+        run: |
+          status=$(docker info --format '{{json .DriverStatus}}')
+          case "$status" in
+            *io.containerd.snapshotter.v1*) echo "Docker image store: containerd ($status)" ;;
+            *) echo "::error::Docker on this runner does not use the containerd image store ($status), which the gha" \
+                 "layer cache needs with the docker driver. Call this workflow with cache: false, or turn the store on."
+               exit 1 ;;
+          esac
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Build inside the runner's Docker, not in a separate BuildKit container: the image lands in Docker's store
+          # once. The docker-container driver kept its own copy and loaded a tarball that Docker stored and unpacked
+          # again, which filled the runner disk on the scan-worker image (#50).
+          driver: docker
+
+      - name: Build ${{ matrix.image.name }} (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.dockerfile }}
+          build-args: ${{ matrix.image.build-args }}
+          build-contexts: ${{ matrix.image.build-contexts }}
+          push: false
+          load: true
+          provenance: false
+          tags: ${{ env.IMAGE_REF }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+          # The gha layer cache, one scope per image.
+          cache-from: ${{ inputs.cache && runner.environment == 'github-hosted' && format('type=gha,scope=img-{0}', matrix.image.name) || '' }}
+          cache-to: ${{ inputs.cache && inputs.cache-write && runner.environment == 'github-hosted' && format('type=gha,scope=img-{0},mode=min', matrix.image.name) || '' }}
+
+      - name: Free the build cache
+        # Intermediate stages and cache mounts (for example uv's wheel cache) are not part of the image, and the
+        # layer cache was already exported by the build. Trivy below writes its own temporary copy of the image.
+        if: runner.environment == 'github-hosted'
+        run: |
+          docker builder prune --all --force | tail -n 1
+          df -h / | tail -n 1
+
+      - name: Image size
+        run: docker image inspect "$IMAGE_REF" --format 'size={{.Size}} bytes' | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # An image whose Dockerfile falls back to an empty stage when a named build context is missing (the backend
+      # without `aibom`) still builds; the files it needs at run time are checked here, before the scan.
+      - name: Required files in the image
+        if: matrix.image.require-files
+        env:
+          FILES: ${{ matrix.image.require-files }}
+          NAME: ${{ matrix.image.name }}
+        run: |
+          set +e -uo pipefail # the runner starts bash with -e; exit codes are checked explicitly
+          missing=0
+          for f in $FILES; do
+            if docker run --rm --network none --entrypoint test "$IMAGE_REF" -f "$f"; then
+              echo "present: $f"
+            else
+              echo "::error::$NAME image has no $f (was a named build context left out?)"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Install Trivy
+        env:
+          V: ${{ inputs.trivy-version }}
+          SHA: ${{ inputs.trivy-sha256 }}
+        run: |
+          set -euo pipefail
+          f="trivy_${V}_Linux-64bit.tar.gz"
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/$f" "https://github.com/aquasecurity/trivy/releases/download/v${V}/${f}"
+          if [ -n "$SHA" ]; then echo "$SHA  $RUNNER_TEMP/$f" | sha256sum -c -; fi
+          mkdir -p "$RUNNER_TEMP/bin" && tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/bin" trivy
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Day (Trivy DB cache key)
+        id: day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the Trivy database
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/trivy-cache
+          # one entry a day (about 100 MB), not one per run
+          key: trivy-db-${{ inputs.trivy-version }}-${{ steps.day.outputs.day }}
+          restore-keys: trivy-db-${{ inputs.trivy-version }}-
+
+      - name: Trivy image scan
+        env:
+          SEVERITY: ${{ inputs.trivy-severity }}
+          FAIL_ON: ${{ inputs.trivy-fail-on }}
+          NAME: ${{ matrix.image.name }}
+        run: |
+          set +e -uo pipefail # the runner starts bash with -e; exit codes are checked explicitly
+          export TRIVY_CACHE_DIR="$RUNNER_TEMP/trivy-cache" TRIVY_DISABLE_TELEMETRY=true
+          mkdir -p image-reports
+          trivy image --quiet --scanners vuln --severity "$SEVERITY" --format sarif \
+            --output "image-reports/$NAME.sarif" --exit-code 0 "$IMAGE_REF" || { echo "::error::trivy failed"; exit 1; }
+          trivy image --quiet --scanners vuln --severity "$SEVERITY" --skip-db-update --format table \
+            --output "image-reports/$NAME.txt" --exit-code 0 "$IMAGE_REF"
+          total=$(jq '[.runs[].results[]] | length' "image-reports/$NAME.sarif")
+          {
+            echo "### Image $NAME"
+            echo
+            echo "Trivy ($SEVERITY): $total finding(s). Full table in the \`image-reports-$NAME\` artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$FAIL_ON" ]; then
+            trivy image --quiet --scanners vuln --severity "$FAIL_ON" --ignore-unfixed --skip-db-update \
+              --exit-code 1 --format table "$IMAGE_REF"
+          fi
+
+      - name: Upload image reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-reports-${{ matrix.image.name }}
+          path: image-reports/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Disk headroom
+        if: always()
+        env:
+          NAME: ${{ matrix.image.name }}
+          WARN_BELOW_MB: 10240 # a warning (not a failure) when a build came within 10 GB of filling the disk
+          FREED: ${{ inputs.free-disk-space || matrix.image.free-disk-space }} # did the clean-up run?
+        run: |
+          sample=$'^[0-9]{2}:[0-9]{2}:[0-9]{2}\t[0-9]+$'   # HH:MM:SS <tab> free MB
+          if [ -z "${DISK_LOG:-}" ] || ! grep -qE "$sample" "$DISK_LOG" 2> /dev/null; then
+            echo "No disk samples (the disk monitor did not start)."
+            exit 0
+          fi
+          out=$(grep -E "$sample" "$DISK_LOG" | awk -F '\t' -v warn="$WARN_BELOW_MB" -v name="$NAME" -v freed="$FREED" '
+            { n++; if (n == 1) first = $2; last = $2; if (n == 1 || $2 + 0 < min + 0) { min = $2; at = $1 } }
+            END {
+              line = sprintf("Disk (%s): lowest free space %.1f GB at %s UTC; %.1f GB at the first sample, %.1f GB at the end (%d samples, every 5 s).", name, min / 1024, at, first / 1024, last / 1024, n)
+              print line
+              if (min + 0 < warn + 0) {
+                if (freed == "true")
+                  todo = "The clean-up already ran, so the image or its build must get smaller."
+                else
+                  todo = "Add \"free-disk-space\": true to this image in the Decide step of ci.yml (about 39 GB more)."
+                printf "::warning title=Runner disk::%s Less than %.0f GB was left. %s See docs/ci/README.md#runner-disk.\n", line, warn / 1024, todo
+              }
+            }')
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" | grep -v '^::' >> "$GITHUB_STEP_SUMMARY"

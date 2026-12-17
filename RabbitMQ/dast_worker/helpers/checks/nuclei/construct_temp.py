@@ -1,12 +1,12 @@
+import yaml
+
 from helpers.agent.context import AuthRequirements
 from helpers.checks.nuclei.basic_templates import login_template, navigate_action_template, navigate_template
 from helpers.checks.nuclei.sqli_template import sqli_template
 from helpers.checks.nuclei.xss_template import xss_template
 
 
-
-def construct_login_template(auth_requirements: AuthRequirements) -> str: # construct a nuclei template from the auth requirements
-
+def construct_login_template(auth_requirements: AuthRequirements) -> str:  # construct a nuclei template from the auth requirements
     if not auth_requirements.login_url:
         raise ValueError("Login URL is required")
 
@@ -15,24 +15,49 @@ def construct_login_template(auth_requirements: AuthRequirements) -> str: # cons
 
     if not auth_requirements.xpath_of_password_field:
         raise ValueError("Password XPath is required")
-    
-    username_xpath = auth_requirements.xpath_of_username_field
-    username_value = auth_requirements.username
-    login_url = auth_requirements.login_url
 
-    password_xpath = auth_requirements.xpath_of_password_field
-    password_value = auth_requirements.password
+    if not auth_requirements.xpath_of_submit_button:
+        raise ValueError("Submit XPath is required")
 
-    submit_xpath = auth_requirements.xpath_of_submit_button
-    
-    template = login_template.replace("<LOGIN_URL>", login_url)
-    template = template.replace("<USERNAME_XPATH>", username_xpath)
-    template = template.replace("<USERNAME_VALUE>", username_value)
-    template = template.replace("<PASSWORD_XPATH>", password_xpath)
-    template = template.replace("<PASSWORD_VALUE>", password_value)
-    template = template.replace("<SUBMIT_XPATH>", submit_xpath)
-
-    return template
+    doc = {
+        "id": "template_template_name",
+        "info": {
+            "name": "template_template_name",
+            "author": "pdteam",
+            "severity": "high",
+        },
+        "headless": [
+            {
+                "steps": [
+                    {"args": {"url": str(auth_requirements.login_url)}, "action": "navigate"},
+                    {"action": "waitload"},
+                    {"args": {"by": "xpath", "xpath": str(auth_requirements.xpath_of_username_field)}, "action": "click"},
+                    {"action": "waitload"},
+                    {
+                        "args": {
+                            "by": "xpath",
+                            "value": str(auth_requirements.username or ""),
+                            "xpath": str(auth_requirements.xpath_of_username_field),
+                        },
+                        "action": "text",
+                    },
+                    {"args": {"by": "xpath", "xpath": str(auth_requirements.xpath_of_password_field)}, "action": "click"},
+                    {"action": "waitload"},
+                    {
+                        "args": {
+                            "by": "xpath",
+                            "value": str(auth_requirements.password or ""),
+                            "xpath": str(auth_requirements.xpath_of_password_field),
+                        },
+                        "action": "text",
+                    },
+                    {"args": {"by": "xpath", "xpath": str(auth_requirements.xpath_of_submit_button)}, "action": "click"},
+                    {"action": "waitload"},
+                ]
+            }
+        ],
+    }
+    return yaml.safe_dump(doc, sort_keys=False)
 
 def construct_navigate_template(target_url: str) -> str:
     template = navigate_template.replace("<NAVIGATE_URL>", target_url)

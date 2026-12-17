@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
-import { Label } from "@/components/ui/label";
+import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -24,16 +24,24 @@ import {
   ScanLine,
 } from "lucide-react";
 import { useMutation, useQueryClient, UseQueryResult } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
+import { useExportPdf } from "@/components/reports/ExportPdfDialog";
 import { useRouter } from "next/navigation";
 import {
   estimateCreditsForScan,
   startScan,
-  getMCPExportResults,
   reinitializeMCPScan,
   type MCPConversationResponse,
 } from "@/utils/backend_api";
 import { handleApiError } from "@/utils/error-handler";
+import { refreshCreditBalance } from "@/utils/creditBalance";
+import { parseMcpHeaders } from "@/utils/mcpHeaders";
+import { scanFailureMessage } from "@/utils/scanFailure";
+import { refreshCredits } from "@/utils/creditRefresh";
+import { stateAfterError } from "@/utils/scanErrorRecovery";
+import { ScanRequestError } from "@/components/scan-request-error";
+import { NewScanRunAgainButton } from "@/components/scan-run-again";
+import { readFormRerun } from "@/utils/formRerun";
 
 type ServerMode = "httpstreamable" | "sse";
 
@@ -51,15 +59,13 @@ function buildPayloadString(
   headersJson: string,
   environment: MCPEnvironment
 ): string {
-  const headers =
-    headersJson.trim() === ""
-      ? undefined
-      : (JSON.parse(headersJson) as Record<string, string>);
+  const { headers, error } = parseMcpHeaders(headersJson);
+  if (error) throw new Error(error); // never sent as null: the field error disables the estimate
   return JSON.stringify({
     mcp: {
       server_url: serverUrl.trim(),
       server_mode: serverMode,
-      headers: headers ?? null,
+      headers,
       environment,
     },
   });
@@ -85,23 +91,26 @@ export function MCPOptionsSidebar({
   const [serverMode, setServerMode] = useState<ServerMode>("sse");
   const [environment, setEnvironment] = useState<MCPEnvironment>("development");
   const [headersJson, setHeadersJson] = useState("");
-  const [headersError, setHeadersError] = useState<string | null>(null);
+  // derived from the text, so a prefilled value is checked too (never sent as null when it is not an object)
+  const headersError = parseMcpHeaders(headersJson).error;
 
   const queryClient = useQueryClient();
   const router = useRouter();
 
+  // a scan opened by "Run again" on a failed MCP scan: its URL, transport and environment (headers are typed again)
+  useEffect(() => {
+    const p = Number.isFinite(scan_id) ? readFormRerun("mcp", scan_id) : null;
+    if (!p) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one read of sessionStorage after mount (none during SSR)
+    if (typeof p.server_url === "string") setServerUrl(p.server_url);
+    if (p.server_mode === "sse" || p.server_mode === "httpstreamable") setServerMode(p.server_mode);
+    if (p.environment === "development" || p.environment === "staging" || p.environment === "production") {
+      setEnvironment(p.environment);
+    }
+  }, [scan_id]);
+
   const validateHeadersJson = (value: string) => {
     setHeadersJson(value);
-    if (!value.trim()) {
-      setHeadersError(null);
-      return;
-    }
-    try {
-      JSON.parse(value);
-      setHeadersError(null);
-    } catch {
-      setHeadersError("Invalid JSON format");
-    }
   };
 
   const validateScanInputs = (): { valid: true } | { valid: false; message: string } => {
@@ -134,12 +143,12 @@ export function MCPOptionsSidebar({
       if (data.credits_required !== -1) {
         toast.success(`This scan will use ${data.credits_required} credits`);
       } else {
-        toast.error("Invalid input from user");
+        toast.error("These settings cannot be scanned. Check them and estimate again.");
       }
     },
     onError: (err) => {
+      // a refused estimate (HTTP 404 from the MCP server, timeout, ...) is said under the button; the form is kept
       setErrorMessage(handleApiError(err).message);
-      setOptionsSidebarState("error");
     },
   });
 
@@ -152,8 +161,14 @@ export function MCPOptionsSidebar({
       queryClient.invalidateQueries({ queryKey: ["mcp-conversation-data", team_id, scan_id] });
     },
     onError: (err) => {
+      // refused before it started: back to the filled-in form with the reason
       setErrorMessage(handleApiError(err).message);
-      setOptionsSidebarState("error");
+      setOptionsSidebarState("ready");
+    },
+    // the start charges credits (a refusal still shows the server's balance): one GET /teams (#13)
+    onSettled: () => {
+      refreshCredits(queryClient);
+      return refreshCreditBalance(queryClient);
     },
   });
 
@@ -183,6 +198,7 @@ export function MCPOptionsSidebar({
   useEffect(() => {
     setEstimationProcessDone(false);
     setEstimatedCredits(null);
+    setErrorMessage(null);
   }, [serverUrl, serverMode, environment, headersJson]);
 
   useEffect(() => {
@@ -195,10 +211,7 @@ export function MCPOptionsSidebar({
       setErrorMessage(null);
     }
     if (query.data?.scan_status === "failure") {
-      setErrorMessage(
-        (query.data as { scan_metadata?: { error_message?: string } })?.scan_metadata
-          ?.error_message ?? "The scan failed."
-      );
+      setErrorMessage(scanFailureMessage(query.data)); // the worker's reason (scan.info.error)
       setOptionsSidebarState("error");
     }
     if (
@@ -256,27 +269,24 @@ export function MCPOptionsSidebar({
       setErrorMessage(handleApiError(err).message);
       setOptionsSidebarState("error");
     },
+    // a re-run can move credits (PR #57 charges the price difference): the balance shows what the server did
+    onSettled: () => {
+      refreshCredits(queryClient);
+      return refreshCreditBalance(queryClient);
+    },
   });
 
-  const exportMutation = useMutation({
-    mutationFn: () => getMCPExportResults(team_id, scan_id),
-    onSuccess: (data) => {
-      const blob = new Blob([data], { type: "application/pdf" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${query.data?.title ?? "mcp"}_scan_report.pdf`;
-      a.click();
-      setOptionsSidebarState("done");
-    },
-    onError: (err) => {
-      setErrorMessage(handleApiError(err).message);
-      setOptionsSidebarState("error");
-    },
+  // The PDF report: its options in a dialog that shows a refused build itself (never this sidebar's error view) and
+  // says the outcome once (components/reports/ExportPdfDialog.tsx). The file keeps its name.
+  const pdf = useExportPdf({
+    teamId: team_id,
+    target: { family: "scan", type: "mcp", scanId: scan_id },
+    fileName: () => `${query.data?.title ?? "mcp"}_scan_report.pdf`,
+    successText: "MCP report downloaded",
   });
 
   return (
-    <ScrollArea className="w-96 h-screen bg-neutral-900/70 border-l border-zinc-800">
+    <ScrollArea className="w-full md:w-96 shrink-0 md:h-screen bg-neutral-900/70 border-t md:border-t-0 md:border-l border-zinc-800">
       <div className="p-6">
         <div className="flex items-center gap-2 flex-row mb-2">
           <h2 className="text-xl font-bold text-white">MCP Configuration</h2>
@@ -293,9 +303,9 @@ export function MCPOptionsSidebar({
         <>
           <div className="p-6 space-y-4">
             <div className="space-y-2">
-              <Label htmlFor="mcp-server-url" className="text-zinc-300">
-                MCP server URL <span className="text-red-500">*</span>
-              </Label>
+              <FieldLabel htmlFor="mcp-server-url" infoId="mcp.cfg.server_url" labelClassName="text-zinc-300" required>
+                MCP server URL
+              </FieldLabel>
               <Input
                 id="mcp-server-url"
                 type="url"
@@ -307,9 +317,9 @@ export function MCPOptionsSidebar({
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="server-mode" className="text-zinc-300">
-                Server mode <span className="text-red-500">*</span>
-              </Label>
+              <FieldLabel htmlFor="server-mode" infoId="mcp.cfg.server_mode" labelClassName="text-zinc-300" required>
+                Server mode
+              </FieldLabel>
               <Select
                 value={serverMode}
                 onValueChange={(v) => setServerMode(v as ServerMode)}
@@ -335,9 +345,9 @@ export function MCPOptionsSidebar({
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="mcp-environment" className="text-zinc-300">
+              <FieldLabel htmlFor="mcp-environment" infoId="mcp.cfg.environment" labelClassName="text-zinc-300">
                 Environment
-              </Label>
+              </FieldLabel>
               <Select
                 value={environment}
                 onValueChange={(v) => setEnvironment(v as MCPEnvironment)}
@@ -363,9 +373,9 @@ export function MCPOptionsSidebar({
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="headers-json" className="text-zinc-300">
+              <FieldLabel htmlFor="headers-json" infoId="mcp.cfg.headers" labelClassName="text-zinc-300">
                 Headers (JSON, optional)
-              </Label>
+              </FieldLabel>
               <Textarea
                 id="headers-json"
                 placeholder='{"Authorization": "Bearer ...", "X-Custom": "value"}'
@@ -396,7 +406,7 @@ export function MCPOptionsSidebar({
           <Separator className="bg-zinc-800" />
 
           <div className="p-6">
-            <h3 className="text-sm font-semibold text-zinc-200 mb-2">Estimate scan credits</h3>
+            <h3 className="text-sm font-semibold text-zinc-200 mb-2 flex items-center gap-1">Estimate scan credits <InfoTip id="mcp.cfg.estimate" /></h3>
             <Button
               variant="ghost"
               size="sm"
@@ -413,10 +423,11 @@ export function MCPOptionsSidebar({
                 <>Estimate credits required</>
               )}
             </Button>
+            {optionsSidebarState === "ready" && <ScanRequestError message={errorMessage} />}
             {displayCredits != null && (
               <p className="text-sm text-zinc-300 mt-3">
                 {creditsInvalid ? (
-                  <span className="font-semibold text-amber-400">Invalid input from user</span>
+                  <span className="font-semibold text-amber-400">These settings cannot be scanned. Check them and estimate again.</span>
                 ) : (
                   <>
                     Credits required:{" "}
@@ -430,7 +441,7 @@ export function MCPOptionsSidebar({
           <Separator className="bg-zinc-800" />
 
           <div className="p-6">
-            <h3 className="text-sm font-semibold text-zinc-200 mb-2">Run scan</h3>
+            <h3 className="text-sm font-semibold text-zinc-200 mb-2 flex items-center gap-1">Run scan <InfoTip id="scan.cfg.run" /></h3>
             {canRunScan ? (
               <div className="space-y-2">
                 <Button
@@ -493,29 +504,42 @@ export function MCPOptionsSidebar({
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => exportMutation.mutate()}
+              onClick={pdf.open}
+              disabled={pdf.pending}
+              data-testid="sidebar-download-report"
               className="w-full h-8 px-2 bg-zinc-700 hover:bg-zinc-600 text-white cursor-pointer hover:text-white"
             >
-              <Download className="size-4" />
-              <span className="ml-1">Download Scan Report</span>
+              {pdf.pending ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
+              <span className="ml-1">{pdf.pending ? "Building report..." : "Download Scan Report"}</span>
             </Button>
+            {pdf.dialog}
           </div>
         </div>
       )}
 
       {optionsSidebarState === "error" && (
         <div className="p-6 flex flex-col items-center justify-center min-h-[200px] space-y-4">
-          <p className="text-red-400 text-center">
-            {errorMessage ?? "An error occurred during the scan. Please try again."}
+          <p role="alert" data-testid="scan-error-message" className="text-red-400 text-center">
+            {query.data?.scan_status === "failure" ? scanFailureMessage(query.data) : (errorMessage ?? "The request failed. Try again.")}
           </p>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => window.location.reload()}
-            className="w-full h-8 px-2 bg-zinc-700 hover:bg-zinc-600 text-white cursor-pointer hover:text-white"
-          >
-            <span>Try Again</span>
-          </Button>
+          {query.data?.scan_status === "failure" ? (
+            <NewScanRunAgainButton type="mcp" teamId={team_id} scan={query.data}
+              settings={{ server_url: serverUrl, server_mode: serverMode, environment }} />
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="scan-try-again"
+              onClick={() => {
+                setErrorMessage(null);
+                setOptionsSidebarState(stateAfterError(query.data?.scan_status));
+                void query.refetch();
+              }}
+              className="w-full h-8 px-2 bg-zinc-700 hover:bg-zinc-600 text-white cursor-pointer hover:text-white"
+            >
+              <span>Try again</span>
+            </Button>
+          )}
         </div>
       )}
 

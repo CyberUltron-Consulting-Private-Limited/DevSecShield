@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScanInputHint } from "@/components/scan-input-hint";
 import { Separator } from "@/components/ui/separator";
 import {
   Accordion,
@@ -11,7 +12,7 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
 import {
   Select,
   SelectContent,
@@ -31,14 +32,27 @@ import {
   DASTScanResponse,
   estimateCreditsForScan,
   startDASTScan,
-  getDASTExportResults,
   reinitializeDASTScan,
   StartDASTScanData,
   AuthRequirements,
 } from "@/utils/backend_api";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
+import { useExportPdf } from "@/components/reports/ExportPdfDialog";
 import { useRouter } from "next/navigation";
 import { handleApiError } from "@/utils/error-handler";
+import { refreshCreditBalance } from "@/utils/creditBalance";
+import { scanFailureMessage } from "@/utils/scanFailure";
+import { refreshCredits } from "@/utils/creditRefresh";
+import { stateAfterError } from "@/utils/scanErrorRecovery";
+import { DAST_RERUN_NOTE, readDastRerun } from "@/utils/dastRerun";
+import {
+  buildDastAuthPayload,
+  EMPTY_DAST_AUTH_FORM,
+  validateDastAuthForm,
+  type DastAuthFormState,
+} from "@/utils/dastAuthForm";
+import { DastAuthFields } from "@/components/dast/DastAuthFields";
+import { DastRunAgainButton } from "@/components/scan-run-again";
 import {
   Dialog,
   DialogContent,
@@ -49,42 +63,6 @@ import {
 } from "@/components/ui/dialog";
 
 type UrlPatternMode = "none" | "include" | "exclude";
-
-function buildAuthRequirements(
-  loginUrl: string,
-  xpathUsername: string,
-  xpathPassword: string,
-  username: string,
-  password: string,
-  xpathSubmit: string
-): AuthRequirements {
-  return {
-    login_url: loginUrl.trim(),
-    xpath_of_username_field: xpathUsername.trim(),
-    xpath_of_password_field: xpathPassword.trim(),
-    username: username.trim(),
-    password: password.trim(),
-    xpath_of_submit_button: xpathSubmit.trim(),
-  };
-}
-
-function isAuthComplete(
-  loginUrl: string,
-  xpathUsername: string,
-  xpathPassword: string,
-  username: string,
-  password: string,
-  xpathSubmit: string
-): boolean {
-  return (
-    Boolean(loginUrl?.trim()) &&
-    Boolean(xpathUsername?.trim()) &&
-    Boolean(xpathPassword?.trim()) &&
-    Boolean(username?.trim()) &&
-    Boolean(password?.trim()) &&
-    Boolean(xpathSubmit?.trim())
-  );
-}
 
 function buildStartDASTPayload(
   targetUrl: string,
@@ -125,12 +103,7 @@ export function DASTOptionsSidebar({
   const [targetUrl, setTargetUrl] = useState("");
   const [scanSpeed, setScanSpeed] = useState<"fast" | "medium" | "slow">("medium");
   const [maxUrls, setMaxUrls] = useState(100);
-  const [loginUrl, setLoginUrl] = useState("");
-  const [xpathUsername, setXpathUsername] = useState("");
-  const [xpathPassword, setXpathPassword] = useState("");
-  const [authUsername, setAuthUsername] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [xpathSubmit, setXpathSubmit] = useState("");
+  const [authForm, setAuthForm] = useState<DastAuthFormState>(EMPTY_DAST_AUTH_FORM);
   const [additionalUrls, setAdditionalUrls] = useState<string[]>([]);
   const [additionalUrlInput, setAdditionalUrlInput] = useState("");
   const [urlPatternMode, setUrlPatternMode] = useState<UrlPatternMode>("none");
@@ -144,19 +117,45 @@ export function DASTOptionsSidebar({
   const [estimatedCredits, setEstimatedCredits] = useState<number | null>(null);
   const [estimationProcessDone, setEstimationProcessDone] = useState(false);
   const [infoDialogOpen, setInfoDialogOpen] = useState(false);
+  const [rerunPrefilled, setRerunPrefilled] = useState(false);
 
-  /** Validate required inputs before estimate/start. Target URL and all auth fields are required. */
+  // A scan opened by "Run again" on a failed DAST scan: its settings, except secrets (never stored).
+  useEffect(() => {
+    const p = Number.isFinite(scan_id) ? readDastRerun(scan_id) : null;
+    if (!p) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one read of sessionStorage after mount (none during SSR)
+    if (p.target_url) setTargetUrl(p.target_url);
+    if (p.scan_speed) setScanSpeed(p.scan_speed);
+    if (p.max_urls) setMaxUrls(p.max_urls);
+    setAdditionalUrls(p.additional_urls ?? []);
+    setUrlPatternMode(p.pattern_mode ?? "none");
+    setUrlPatterns(p.patterns ?? []);
+    setAuthForm({
+      ...EMPTY_DAST_AUTH_FORM,
+      authType: p.auth_type ?? "password",
+      loginUrl: p.login_url ?? "",
+      xpathUsername: p.xpath_username ?? "",
+      xpathPassword: p.xpath_password ?? "",
+      username: p.username ?? "",
+      xpathSubmit: p.xpath_submit ?? "",
+      authHeaderName: p.auth_header_name || "Authorization",
+      sessionCheckUrl: p.session_check_url ?? "",
+      loggedInIndicator: p.logged_in_indicator ?? "",
+      xpathSendOtp: p.xpath_send_otp ?? "",
+      xpathOtp: p.xpath_otp ?? "",
+      otpSource: p.otp_source ?? "static",
+      xpathMpin: p.xpath_mpin ?? "",
+      xpathMpinSubmit: p.xpath_mpin_submit ?? "",
+    });
+    setRerunPrefilled(true);
+  }, [scan_id]);
+
+  /** Validate required inputs before estimate/start. Target URL and selected auth mode fields are required. */
   const validateScanInputs = (): { valid: true } | { valid: false; message: string } => {
     if (!targetUrl?.trim()) {
       return { valid: false, message: "Target URL is required." };
     }
-    if (!isAuthComplete(loginUrl, xpathUsername, xpathPassword, authUsername, authPassword, xpathSubmit)) {
-      return {
-        valid: false,
-        message: "Authentication is required: fill login URL and all auth fields (XPaths, username, password, submit button).",
-      };
-    }
-    return { valid: true };
+    return validateDastAuthForm(authForm, { requireSecrets: true });
   };
 
   const scanInputsValid = validateScanInputs().valid;
@@ -164,21 +163,29 @@ export function DASTOptionsSidebar({
   const buildDastPayloadString = (): string =>
     JSON.stringify({ dast: getPayload() });
 
+  const estimateSeqRef = useRef(0);
+
   const estimateCreditsMutation = useMutation({
-    mutationFn: () =>
-      estimateCreditsForScan(team_id, "dast", scan_id, buildDastPayloadString(), null),
+    mutationFn: () => {
+      const seq = ++estimateSeqRef.current;
+      return estimateCreditsForScan(team_id, "dast", scan_id, buildDastPayloadString(), null).then(
+        (res) => ({ ...res, _seq: seq })
+      );
+    },
     onSuccess: (data) => {
+      if (data._seq !== estimateSeqRef.current) return;
       setEstimatedCredits(data.credits_required);
       setEstimationProcessDone(true);
       if (data.credits_required !== -1) {
         toast.success(`This scan will use ${data.credits_required} credits`);
       } else {
-        toast.error("Invalid input from user");
+        toast.error("These settings cannot be scanned. Check them and estimate again.");
       }
     },
     onError: (err) => {
+      // A refused estimate (private target, bad URL) is said under the button and the form keeps what was typed:
+      // the error view's "Try Again" reloads the page and cleared the target and every authentication field.
       setErrorMessage(handleApiError(err).message);
-      setOptionsSidebarState("error");
     },
   });
 
@@ -207,27 +214,33 @@ export function DASTOptionsSidebar({
       queryClient.invalidateQueries({
         queryKey: ["dast-scan", team_id, scan_id],
       });
+      queryClient.invalidateQueries({
+        queryKey: ["dast-scans", String(team_id)],
+      });
     },
     onError: (err) => {
+      // The scan was refused before it started: back to the filled-in form with the reason, as for the estimate.
       setErrorMessage(handleApiError(err).message);
-      setOptionsSidebarState("error");
+      setOptionsSidebarState("ready");
+    },
+    // the dispatch charged the team, or refunded a failed dispatch (utilities/dast/dispatch.py): the header follows (#13)
+    onSettled: () => {
+      refreshCredits(queryClient);
+      return refreshCreditBalance(queryClient);
     },
   });
 
   /** Reset estimation when key scan inputs change so user must re-run estimate for new config. */
   useEffect(() => {
+    estimateSeqRef.current += 1;
     setEstimationProcessDone(false);
     setEstimatedCredits(null);
+    setErrorMessage(null);
   }, [
     targetUrl,
     scanSpeed,
     maxUrls,
-    loginUrl,
-    xpathUsername,
-    xpathPassword,
-    authUsername,
-    authPassword,
-    xpathSubmit,
+    authForm,
     additionalUrls,
     urlPatternMode,
     urlPatterns,
@@ -255,20 +268,13 @@ export function DASTOptionsSidebar({
     }
   }, [query.data?.scan_status]);
 
-  const exportMutation = useMutation({
-    mutationFn: ([tid, sid]: [number, number]) => getDASTExportResults(tid, sid),
-    onSuccess: (data) => {
-      const blob = new Blob([data], { type: "application/pdf" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${query.data?.title}_scan_report.pdf`;
-      a.click();
-      setOptionsSidebarState("done");
-    },
-    onError: () => {
-      setOptionsSidebarState("error");
-    },
+  // The PDF report: its options in a dialog that shows a refused build itself (never this sidebar's error view) and
+  // says the outcome once (components/reports/ExportPdfDialog.tsx). The file keeps its name.
+  const pdf = useExportPdf({
+    teamId: team_id,
+    target: { family: "scan", type: "dast", scanId: scan_id },
+    fileName: () => `${query.data?.title}_scan_report.pdf`,
+    successText: "DAST report downloaded",
   });
 
   const handleReinitializeScan = ({
@@ -292,10 +298,19 @@ export function DASTOptionsSidebar({
         queryKey: ["dast-scan", team_id, scan_id],
       });
     },
-    onError: () => {
+    onError: (err) => {
+      setErrorMessage(handleApiError(err).message);
       setOptionsSidebarState("error");
     },
+    // a re-run can move credits (PR #57 charges the price difference): the balance shows what the server did
+    onSettled: () => {
+      refreshCredits(queryClient);
+      return refreshCreditBalance(queryClient);
+    },
   });
+
+  // Why a failed scan failed, in the worker's words (scan.info.error); before, only "An error occurred during the scan".
+  const failureMessage = query.data?.scan_status === "failure" ? scanFailureMessage(query.data) : null;
 
   const addAdditionalUrl = () => {
     if (additionalUrlInput.trim()) {
@@ -324,7 +339,7 @@ export function DASTOptionsSidebar({
       targetUrl,
       scanSpeed,
       maxUrls,
-      buildAuthRequirements(loginUrl, xpathUsername, xpathPassword, authUsername, authPassword, xpathSubmit),
+      buildDastAuthPayload(authForm),
       additionalUrls,
       urlPatternMode,
       urlPatterns
@@ -353,7 +368,7 @@ export function DASTOptionsSidebar({
   };
 
   return (
-    <ScrollArea className="w-80 h-screen bg-zinc-900 dark:bg-zinc-950 border-l border-zinc-800 overflow-hidden">
+    <ScrollArea className="w-full md:w-80 shrink-0 md:h-screen bg-zinc-900 dark:bg-zinc-950 border-t md:border-t-0 md:border-l border-zinc-800 overflow-hidden">
       <div className="p-6">
         <h2 className="text-xl font-bold text-white mb-2">DAST Options</h2>
         <p className="text-sm text-zinc-400">
@@ -375,10 +390,15 @@ export function DASTOptionsSidebar({
             }}
           >
             <div className="mb-6 w-full space-y-4">
+              {rerunPrefilled && (
+                <div className="rounded-md border border-blue-500/40 bg-blue-500/10 p-3 text-xs text-blue-200" role="status" data-testid="scan-rerun-notice">
+                  <p>{DAST_RERUN_NOTE}</p>
+                </div>
+              )}
               <div className="space-y-2 w-full">
-                <Label htmlFor="target-url" className="text-zinc-300">
-                  Target URL <span className="text-red-500">*</span>
-                </Label>
+                <FieldLabel htmlFor="target-url" infoId="dast.cfg.target_url" labelClassName="text-zinc-300" required>
+                  Target URL
+                </FieldLabel>
                 <Input
                   id="target-url"
                   placeholder="https://example.com"
@@ -389,9 +409,9 @@ export function DASTOptionsSidebar({
               </div>
 
               <div className="space-y-2 w-full">
-                <Label htmlFor="scan-speed" className="text-zinc-300">
+                <FieldLabel htmlFor="scan-speed" infoId="dast.cfg.speed" labelClassName="text-zinc-300">
                   Scan speed
-                </Label>
+                </FieldLabel>
                 <Select
                   value={scanSpeed}
                   onValueChange={(v: "fast" | "medium" | "slow") => setScanSpeed(v)}
@@ -407,45 +427,53 @@ export function DASTOptionsSidebar({
                       value="fast"
                       className="text-white hover:bg-zinc-700 cursor-pointer"
                     >
-                      Fast
+                      Fast — 10 URLs in parallel, every check
                     </SelectItem>
                     <SelectItem
                       value="medium"
                       className="text-white hover:bg-zinc-700 cursor-pointer"
                     >
-                      Medium
+                      Medium — 5 URLs in parallel, every check
                     </SelectItem>
                     <SelectItem
                       value="slow"
                       className="text-white hover:bg-zinc-700 cursor-pointer"
                     >
-                      Slow
+                      Slow — 2 URLs in parallel, every check
                     </SelectItem>
                   </SelectContent>
                 </Select>
+                <p className="text-xs text-zinc-500">
+                  All speeds run headers, Nuclei, page analysis, XSS, and SQLi. XSS and SQLi always run at the same time. Worker counts: slow 2, medium 5, fast 10.
+                </p>
               </div>
 
               <div className="space-y-2 w-full">
-                <Label htmlFor="max-urls" className="text-zinc-300">
+                <FieldLabel htmlFor="max-urls" infoId="dast.cfg.max_urls" labelClassName="text-zinc-300">
                   Max URLs
-                </Label>
+                </FieldLabel>
                 <Input
                   id="max-urls"
                   type="number"
                   min={1}
                   placeholder="100"
                   className="bg-zinc-800 border-zinc-700 text-white placeholder:text-zinc-500 w-full"
-                  value={maxUrls ? maxUrls : ""}
-                  onChange={(e) => setMaxUrls(Math.max(1, parseInt(e.target.value, 10)))}
+                  value={Number.isFinite(maxUrls) && maxUrls > 0 ? maxUrls : ""}
+                  onChange={(e) => {
+                    const parsed = parseInt(e.target.value, 10);
+                    setMaxUrls(Number.isFinite(parsed) && parsed >= 1 ? parsed : 1);
+                  }}
                 />
               </div>
 
-              <Accordion type="single" collapsible className="w-full">
+              <Accordion type="single" collapsible defaultValue="auth" className="w-full">
                 <AccordionItem value="auth" className="border-zinc-800">
                   <div className="flex items-center gap-1">
                     <AccordionTrigger className="text-zinc-300 hover:text-white cursor-pointer text-sm flex-1 [&[data-state=open]>svg]:rotate-180">
                       Authentication <span className="text-red-500">*</span>
                     </AccordionTrigger>
+                    <InfoTip id="dast.cfg.auth" />
+                    {authForm.authType !== "session" ? (
                     <Dialog>
                       <DialogTrigger asChild>
                         <button
@@ -460,106 +488,38 @@ export function DASTOptionsSidebar({
                         <DialogHeader>
                           <DialogTitle className="text-white">How to copy the full XPath</DialogTitle>
                           <DialogDescription className="text-zinc-400">
-                            Use these steps to get the XPath for the username field, password field, and submit button on your login page.
+                            Use these steps to get XPaths for login controls (username/mobile, password or OTP/Send OTP/MPIN, and submit/Verify buttons).
                           </DialogDescription>
                         </DialogHeader>
                         <ol className="list-decimal list-inside space-y-2 text-sm text-zinc-300">
                           <li>Open your application’s <strong>login page</strong> in the browser.</li>
-                          <li><strong>Right-click</strong> on the element (e.g. username input, password input, or submit button).</li>
+                          <li><strong>Right-click</strong> on the element (e.g. mobile/username input, Send OTP, OTP box, password, or Verify/submit button).</li>
                           <li>Choose <strong>Inspect</strong> (or Inspect Element) to open DevTools.</li>
                           <li>In the Elements panel, the corresponding HTML node will be highlighted. <strong>Right-click</strong> that node.</li>
                           <li>Select <strong>Copy</strong> → <strong>Copy full XPath</strong> (or “Copy XPath” depending on the browser).</li>
-                          <li>Paste the copied XPath into the matching field above (username field, password field, or submit button).</li>
+                          <li>Paste the copied XPath into the matching authentication field.</li>
                         </ol>
-                        <p className="text-xs text-zinc-500 mt-2">
-                          You need the full XPath for: username input, password input, and the login/submit button.
-                        </p>
                       </DialogContent>
                     </Dialog>
+                    ) : null}
                   </div>
                   <AccordionContent className="pt-4 space-y-4 w-full">
-                    <div className="space-y-2">
-                      <Label htmlFor="login-url" className="text-zinc-300">
-                        Login URL <span className="text-red-500">*</span>
-                      </Label>
-                      <Input
-                        id="login-url"
-                        type="url"
-                        placeholder="https://example.com/login"
-                        className="bg-zinc-800 border-zinc-700 text-white placeholder:text-zinc-500 w-full"
-                        value={loginUrl}
-                        onChange={(e) => setLoginUrl(e.target.value)}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="xpath-username" className="text-zinc-300">
-                        XPath of username field <span className="text-red-500">*</span>
-                      </Label>
-                      <Input
-                        id="xpath-username"
-                        placeholder="//input[@name='username']"
-                        className="bg-zinc-800 border-zinc-700 text-white placeholder:text-zinc-500 w-full"
-                        value={xpathUsername}
-                        onChange={(e) => setXpathUsername(e.target.value)}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="xpath-password" className="text-zinc-300">
-                        XPath of password field <span className="text-red-500">*</span>
-                      </Label>
-                      <Input
-                        id="xpath-password"
-                        placeholder="//input[@name='password']"
-                        className="bg-zinc-800 border-zinc-700 text-white placeholder:text-zinc-500 w-full"
-                        value={xpathPassword}
-                        onChange={(e) => setXpathPassword(e.target.value)}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="auth-username" className="text-zinc-300">
-                        Username <span className="text-red-500">*</span>
-                      </Label>
-                      <Input
-                        id="auth-username"
-                        placeholder="user@example.com"
-                        className="bg-zinc-800 border-zinc-700 text-white placeholder:text-zinc-500 w-full"
-                        value={authUsername}
-                        onChange={(e) => setAuthUsername(e.target.value)}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="auth-password" className="text-zinc-300">
-                        Password <span className="text-red-500">*</span>
-                      </Label>
-                      <Input
-                        id="auth-password"
-                        type="password"
-                        placeholder="••••••••"
-                        className="bg-zinc-800 border-zinc-700 text-white placeholder:text-zinc-500 w-full"
-                        value={authPassword}
-                        onChange={(e) => setAuthPassword(e.target.value)}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="xpath-submit" className="text-zinc-300">
-                        XPath of submit button <span className="text-red-500">*</span>
-                      </Label>
-                      <Input
-                        id="xpath-submit"
-                        placeholder="//button[@type='submit']"
-                        className="bg-zinc-800 border-zinc-700 text-white placeholder:text-zinc-500 w-full"
-                        value={xpathSubmit}
-                        onChange={(e) => setXpathSubmit(e.target.value)}
-                      />
-                    </div>
+                    <DastAuthFields
+                      value={authForm}
+                      onChange={setAuthForm}
+                      variant="sidebar"
+                      allowInteractive
+                      idPrefix="sidebar-dast"
+                    />
                   </AccordionContent>
                 </AccordionItem>
               </Accordion>
 
               <div className="space-y-2 w-full">
-                <Label className="text-zinc-300">Additional URLs to scan</Label>
+                <FieldLabel htmlFor="dast-additional-url" infoId="dast.cfg.additional_urls" labelClassName="text-zinc-300">Additional URLs to scan</FieldLabel>
                 <div className="flex gap-2 w-full">
                   <Input
+                    id="dast-additional-url"
                     placeholder="https://example.com/path"
                     className="bg-zinc-800 border-zinc-700 text-white placeholder:text-zinc-500 flex-1 min-w-0"
                     value={additionalUrlInput}
@@ -592,6 +552,7 @@ export function DASTOptionsSidebar({
                           variant="ghost"
                           size="sm"
                           onClick={() => removeAdditionalUrl(index)}
+                          aria-label={`Remove ${url}`}
                           className="text-red-400 hover:text-red-300 cursor-pointer shrink-0 w-6 h-6 p-0"
                         >
                           ×
@@ -604,13 +565,14 @@ export function DASTOptionsSidebar({
 
               <div className="space-y-2 w-full">
                 <div className="flex flex-row items-center gap-2">
-                  <Label className="text-zinc-300">URL patterns</Label>
+                  <FieldLabel htmlFor="dast-url-pattern-mode" infoId="dast.cfg.url_patterns" labelClassName="text-zinc-300">URL patterns</FieldLabel>
                   <Dialog open={infoDialogOpen} onOpenChange={setInfoDialogOpen}>
                     <DialogTrigger asChild>
                       <Button
                         variant="ghost"
                         size="sm"
                         className="h-5 w-5 p-0 text-zinc-400 hover:text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+                        aria-label="About URL patterns"
                       >
                         <Info className="h-4 w-4" />
                       </Button>
@@ -631,7 +593,8 @@ export function DASTOptionsSidebar({
                   value={urlPatternMode}
                   onValueChange={(v: UrlPatternMode) => setUrlPatternMode(v)}
                 >
-                  <SelectTrigger className="w-full bg-zinc-800 border-zinc-700 text-white cursor-pointer">
+                  {/* infotip-shared: the URL patterns label above carries the tip (its help dialog sits between) */}
+                  <SelectTrigger id="dast-url-pattern-mode" className="w-full bg-zinc-800 border-zinc-700 text-white cursor-pointer">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="bg-zinc-800 border-zinc-700 w-[280px]">
@@ -658,7 +621,9 @@ export function DASTOptionsSidebar({
                 {(urlPatternMode === "include" || urlPatternMode === "exclude") && (
                   <>
                     <div className="flex gap-2 w-full mt-2">
+                      {/* infotip-shared: a pattern of the URL patterns field above */}
                       <Input
+                        aria-label="URL pattern"
                         placeholder="/api/.* or path pattern"
                         className="bg-zinc-800 border-zinc-700 text-white placeholder:text-zinc-500 flex-1 min-w-0"
                         value={urlPatternInput}
@@ -693,6 +658,7 @@ export function DASTOptionsSidebar({
                               variant="ghost"
                               size="sm"
                               onClick={() => removeUrlPattern(index)}
+                              aria-label={`Remove pattern ${pattern}`}
                               className="text-red-400 hover:text-red-300 cursor-pointer shrink-0 w-6 h-6 p-0"
                             >
                               ×
@@ -711,7 +677,7 @@ export function DASTOptionsSidebar({
 
           {/* Estimate scan credits */}
           <div className="p-6">
-            <h3 className="text-sm font-semibold text-zinc-200 mb-2">Estimate scan credits</h3>
+            <h3 className="text-sm font-semibold text-zinc-200 mb-2 flex items-center gap-1">Estimate scan credits <InfoTip id="dast.cfg.estimate" /></h3>
             <Button
               variant="ghost"
               size="sm"
@@ -728,10 +694,16 @@ export function DASTOptionsSidebar({
                 <>Estimate credits required</>
               )}
             </Button>
+            <ScanInputHint validation={validateScanInputs()} />
+            {errorMessage && optionsSidebarState === "ready" && (
+              <p role="alert" data-testid="dast-request-error" className="text-xs text-red-400 mt-2">
+                {errorMessage}
+              </p>
+            )}
             {displayCredits != null && (
               <p className="text-sm text-zinc-300 mt-3">
                 {creditsInvalid ? (
-                  <span className="font-semibold text-amber-400">Invalid input from user</span>
+                  <span className="font-semibold text-amber-400">These settings cannot be scanned. Check them and estimate again.</span>
                 ) : (
                   <>
                     Credits required:{" "}
@@ -746,7 +718,7 @@ export function DASTOptionsSidebar({
 
           {/* Run scan — allowed only after estimation process has been run this session */}
           <div className="p-6">
-            <h3 className="text-sm font-semibold text-zinc-200 mb-2">Run scan</h3>
+            <h3 className="text-sm font-semibold text-zinc-200 mb-2 flex items-center gap-1">Run scan <InfoTip id="scan.cfg.run" /></h3>
             {canRunScan ? (
               <div className="space-y-2">
                 <Button
@@ -816,31 +788,42 @@ export function DASTOptionsSidebar({
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => {
-                exportMutation.mutate([team_id, scan_id]);
-              }}
+              onClick={pdf.open}
+              disabled={pdf.pending}
+              data-testid="sidebar-download-report"
               className="w-full h-8 px-2 bg-zinc-700 hover:bg-zinc-600 text-white cursor-pointer hover:text-white"
             >
-              <Download className="size-4" />
-              <span className="ml-1">Download Scan Report</span>
+              {pdf.pending ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
+              <span className="ml-1">{pdf.pending ? "Building report..." : "Download Scan Report"}</span>
             </Button>
+            {pdf.dialog}
           </div>
         </div>
       )}
 
       {optionsSidebarState === "error" && (
         <div className="p-6 flex flex-col items-center justify-center min-h-[200px] space-y-4">
-          <p className="text-red-400 text-center">
-            {errorMessage ?? "An error occurred during the scan. Please try again."}
+          <p role="alert" data-testid="scan-error-message" className="text-red-400 text-center">
+            {failureMessage ?? errorMessage ?? "The request failed. Try again."}
           </p>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => window.location.reload()}
-            className="w-full h-8 px-2 bg-zinc-700 hover:bg-zinc-600 text-white cursor-pointer hover:text-white"
-          >
-            <span>Try Again</span>
-          </Button>
+          {query.data?.scan_status === "failure" ? (
+            <DastRunAgainButton teamId={team_id} scan={query.data} />
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="scan-try-again"
+              onClick={() => {
+                // back to the view that matches the scan, with every field still filled in (no page reload)
+                setErrorMessage(null);
+                setOptionsSidebarState(stateAfterError(query.data?.scan_status));
+                void query.refetch();
+              }}
+              className="w-full h-8 px-2 bg-zinc-700 hover:bg-zinc-600 text-white cursor-pointer hover:text-white"
+            >
+              <span>Try again</span>
+            </Button>
+          )}
         </div>
       )}
 

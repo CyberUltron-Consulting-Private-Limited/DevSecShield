@@ -87,20 +87,40 @@ _NAMED_KEY_OID: tuple[tuple[str, str], ...] = (
     ("X448", "1.3.101.111"),
 )
 
+# Post-quantum assets (FIPS 203/204/205, SP 800-208, hybrid TLS groups) are not
+# tabled here: algid (``aibom.cbom.algid``) is the single source of their names,
+# constructions and OIDs (backend/tests/test_algid_single_source.py).
+
+
 # --------------------------------------------------------------------------- #
-# PQC (FIPS 203 ML-KEM / FIPS 204 ML-DSA) — NIST CSOR assignments, keyed by the
-# parameter set. Emitted only for a PURE (non-hybrid) asset.
+# MACs and password KDFs whose name pins one registered identifier: HMAC with a
+# named SHA-1/SHA-2 digest (RSA PKCS #5 v2.1, RFC 8018 Appendix B.1.2), PBKDF2
+# (id-PBKDF2, RFC 8018 Appendix A.2: the PRF is a parameter, not part of the OID)
+# and scrypt (id-scrypt, RFC 7914 section 7). A bare HMAC (digest unknown), Argon2
+# (RFC 9106 assigns no OID) and HKDF without a digest stay unresolved.
 # --------------------------------------------------------------------------- #
-_ML_KEM_OID = {
-    "512": "2.16.840.1.101.3.4.4.1",
-    "768": "2.16.840.1.101.3.4.4.2",
-    "1024": "2.16.840.1.101.3.4.4.3",
-}
-_ML_DSA_OID = {
-    "44": "2.16.840.1.101.3.4.3.17",
-    "65": "2.16.840.1.101.3.4.3.18",
-    "87": "2.16.840.1.101.3.4.3.19",
-}
+_HMAC_OID: tuple[tuple[str, str], ...] = (
+    ("SHA512", "1.2.840.113549.2.11"),
+    ("SHA384", "1.2.840.113549.2.10"),
+    ("SHA256", "1.2.840.113549.2.9"),
+    ("SHA224", "1.2.840.113549.2.8"),
+    ("SHA1", "1.2.840.113549.2.7"),
+)
+_PBKDF2_OID = "1.2.840.113549.1.5.12"
+_SCRYPT_OID = "1.3.6.1.4.1.11591.4.11"
+
+
+def _mac_kdf_oid(up: str) -> str | None:
+    if up.startswith("PBKDF2"):
+        return _PBKDF2_OID
+    if up == "SCRYPT":
+        return _SCRYPT_OID
+    if up.startswith("HMAC"):  # an exact name only: HMAC-SHA3-256 matches none
+        flat = up.replace("-", "").replace("_", "")
+        for tok, oid in _HMAC_OID:
+            if flat in (f"HMAC{tok}", f"HMACWITH{tok}"):
+                return oid
+    return None
 
 
 def _digest_oid(up: str) -> str | None:
@@ -117,6 +137,39 @@ def _aes_oid(key_size: int | None, mode: str | None) -> str | None:
     if suffix is None:
         return None
     return f"2.16.840.1.101.3.4.1.{_AES_KEY_BASE[key_size] + suffix}"
+
+
+def _post_quantum_oid(
+    name: str, parameter_set: str | None, hybrid: bool, curve: str | None = None
+) -> tuple[bool, str | None]:
+    """``(is post-quantum, OID)`` from algid. The OID is set only for a pure
+    parameter set algid assigns one (a FIPS 203/204/205 set, XMSS, HSS/LMS); an
+    unsized family name takes the set from ``parameter_set`` when algid resolves
+    the sized name to the same family. A key-establishment asset that also names
+    a classical curve is a hybrid, whatever its name says: no OID."""
+    from aibom.cbom import algid
+
+    ident = algid.resolve(name)
+    if ident is None or ident.family_label != "PQ":
+        return False, None
+    if hybrid or ident.construction != "pure":
+        return True, None
+    if curve and curve.strip() and ident.primitive in ("kem", "key-agree"):
+        return True, None
+    if ident.oid:
+        return True, ident.oid
+    pset = (parameter_set or "").strip()
+    if ident.name and pset.isdigit():
+        sized = algid.resolve(f"{ident.name}-{pset}")
+        if (
+            sized is not None
+            and sized.family_label == "PQ"
+            and sized.construction == "pure"
+            and sized.name
+            and sized.name.startswith(ident.name)
+        ):
+            return True, sized.oid
+    return True, None
 
 
 def algorithm_oid(
@@ -142,6 +195,21 @@ def algorithm_oid(
     # primitive; never claim a pure-primitive OID for it.
     hybrid = "HYBRID" in up
 
+    # A post-quantum name resolves through algid BEFORE any curve: a hybrid group
+    # (X25519 + a lattice KEM, P-256 + a lattice KEM) is a construction whose curve
+    # is only one component, so it never takes that curve's OID (staging QA round 3,
+    # N-Q2-1). A pure set takes algid's OID; a hybrid or composite takes none.
+    pq, pq_oid = _post_quantum_oid(name or "", parameter_set, hybrid, curve)
+    if pq:
+        return pq_oid
+
+    # An algorithm that is its own curve (Ed25519 / Ed448 / X25519 / X448) is named by
+    # its own OID, whatever curve its source line also named (pre-staging QA 3, N1);
+    # a hybrid group is a construction, not the curve.
+    if not hybrid:
+        for tok, oid in _NAMED_KEY_OID:
+            if up == tok or up.startswith(tok + "-"):
+                return oid
     # Curve-bearing keys: the named-curve OID is the most specific identifier.
     if curve:
         cu = _CURVE_OID.get(curve.upper())
@@ -151,13 +219,14 @@ def algorithm_oid(
         if tok in up:
             return oid
 
-    # PQC lattice primitives (pure only), keyed by parameter set.
-    if not hybrid:
-        pset = (parameter_set or "").strip()
-        if ("ML-KEM" in up or "MLKEM" in up or "KYBER" in up) and pset in _ML_KEM_OID:
-            return _ML_KEM_OID[pset]
-        if ("ML-DSA" in up or "MLDSA" in up or "DILITHIUM" in up) and pset in _ML_DSA_OID:
-            return _ML_DSA_OID[pset]
+    # MACs and KDFs first: "HMAC-SHA256" / "PBKDF2-HMAC-SHA256" name a digest, but
+    # their identity is the MAC's / KDF's own OID, never the digest's.
+    if primitive in ("mac", "kdf", None):
+        mk = _mac_kdf_oid(up)
+        if mk:
+            return mk
+        if primitive in ("mac", "kdf"):
+            return None
 
     # Hashes (also covers HMAC-less digests; matched before RSA-family tokens so
     # a composite name like "SHA256withRSA" is not mis-read as a bare hash — the
@@ -182,9 +251,11 @@ def algorithm_oid(
     if "RC2" in up and mode and mode.upper() == "CBC":
         return "1.2.840.113549.3.2"
     if up.startswith("DES") or up == "DES":
-        if mode and mode.upper() == "CBC":
-            return "1.3.14.3.2.7"  # desCBC
-        return None
+        # OIW single DES modes: desECB .6, desCBC .7, desOFB .8, desCFB .9 (review
+        # 6151264901 m1: DES-ECB carried no OID)
+        des = {"ECB": "1.3.14.3.2.6", "CBC": "1.3.14.3.2.7", "OFB": "1.3.14.3.2.8",
+               "CFB": "1.3.14.3.2.9"}
+        return des.get(mode.upper()) if mode else None
 
     # Asymmetric families (key-size independent OIDs).
     if "RSA" in up:

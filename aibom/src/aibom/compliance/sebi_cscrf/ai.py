@@ -18,7 +18,8 @@ from aibom.compliance.base import (
     CheckResult,
     Requirement,
     depends_on_frameworks,
-    has_license,
+    model_components,
+    model_licensed,
     models,
     register_applicability,
     register_check,
@@ -143,11 +144,11 @@ def _dep(r: ScanResult, req: Requirement) -> CheckResult:
 
 @register_check(R_LIC)
 def _lic(r: ScanResult, req: Requirement) -> CheckResult:
-    mods = models(r)
+    mods = model_components(r)  # weight files included (QA stg3 Q3-05)
     if not mods:
         return PASS("no models")
-    present = [m for m in mods if has_license(m)]
-    absent = [m for m in mods if not has_license(m)]
+    present = [m for m in mods if model_licensed(r, m)]
+    absent = [m for m in mods if not model_licensed(r, m)]
     if not absent:
         return PASS(f"all {len(mods)} model(s) declare license", _refs(mods))
     if present and absent:

@@ -14,6 +14,9 @@ export type ModelCandidate = {
   hasCard: boolean;
   richness: number;
   inInventory: boolean;
+  /** the model was read from a model card in the repository (``aibom:model_card``): its author's card, never one the
+   * platform generated (QA stg4 q3 N4) */
+  authored?: boolean;
 };
 
 export type ModelCardRows = {
@@ -23,7 +26,8 @@ export type ModelCardRows = {
   task: string;
   architectureFamily: string;
   modelArchitecture: string;
-  cardSource: "BOM modelCard" | "Inferred from model identity";
+  /** "BOM modelCard", "Inferred from model identity", or the card file in the repository ("MODEL_CARD.md") */
+  cardSource: string;
 };
 
 export type DefaultPick = {
@@ -33,6 +37,10 @@ export type DefaultPick = {
 
 const INVENTORY_TYPES = new Set([
   "local_model_file",
+  // a model documented by its own model card (QA stg4 q3 N4)
+  "local_model",
+  // a model a self-hosted server runs (an Ollama tag; #498 round 4)
+  "self_hosted_model",
   "huggingface_model",
   "embedding_model",
 ]);
@@ -79,6 +87,13 @@ function hasModelCard(comp: Json): boolean {
   return cardRichness(comp) > 0 || Object.keys(asObj(mc)).length > 0;
 }
 
+/** The model card file a component was read from (the engine's ``aibom:model_card`` property), or undefined. */
+export function authoredCard(comp: Json): string | undefined {
+  const props = Array.isArray(comp.properties) ? (comp.properties as Json[]) : [];
+  const hit = props.find((p) => p && p.name === "aibom:model_card");
+  return hit ? nonEmptyStr(hit.value) : undefined;
+}
+
 function componentId(comp: Json, index: number): string {
   return (
     nonEmptyStr(comp["bom-ref"]) ||
@@ -93,7 +108,9 @@ export function inventoryModelNames(findings?: Json[] | null): Set<string> {
   const out = new Set<string>();
   for (const f of findings ?? []) {
     const t = String(f.asset_type ?? f.component_type ?? "").toLowerCase();
-    if (!INVENTORY_TYPES.has(t)) continue;
+    // a provider-served model is typed external_provider but is still a model (engine kind, QA round 2 Q2-06)
+    const kind = String(f.asset_kind ?? f.component_kind ?? "").toLowerCase();
+    if (!INVENTORY_TYPES.has(t) && kind !== "model") continue;
     const name = nonEmptyStr(f.asset_name) || nonEmptyStr(f.component_name) || nonEmptyStr(f.title);
     if (name) out.add(name);
   }
@@ -119,6 +136,7 @@ export function buildModelCandidates(
       hasCard: hasModelCard(c),
       richness: cardRichness(c),
       inInventory: inventory.has(name),
+      authored: !!authoredCard(c),
     });
   });
 
@@ -133,8 +151,9 @@ export function buildModelCandidates(
     pool = withCards.length > 0 ? withCards : allModels;
   }
 
-  // Stable sort: richer cards first, then name.
+  // Stable sort: a model's own (authored) card first, then richer cards, then name.
   return [...pool].sort((a, b) => {
+    if (!!a.authored !== !!b.authored) return a.authored ? -1 : 1;
     if (b.richness !== a.richness) return b.richness - a.richness;
     if (a.hasCard !== b.hasCard) return a.hasCard ? -1 : 1;
     return a.name.localeCompare(b.name);
@@ -144,6 +163,11 @@ export function buildModelCandidates(
 /** Default pick + human-readable why string. */
 export function pickDefaultModel(candidates: ModelCandidate[]): DefaultPick | null {
   if (candidates.length === 0) return null;
+  // a model documented by its own card in the repository is shown before any card the platform inferred (q3 N4)
+  const authored = candidates.find((c) => c.authored);
+  if (authored) {
+    return { candidate: authored, reason: `selected because its own model card (${authoredCard(authored.component)}) is in the repository` };
+  }
   const richest = candidates.reduce((best, c) =>
     c.richness > best.richness ? c : best,
   );
@@ -268,7 +292,7 @@ export function fillModelCardRows(comp: Json): ModelCardRows {
     task,
     architectureFamily,
     modelArchitecture,
-    cardSource: fromBom ? "BOM modelCard" : "Inferred from model identity",
+    cardSource: authoredCard(comp) ?? (fromBom ? "BOM modelCard" : "Inferred from model identity"),
   };
 }
 

@@ -15,6 +15,7 @@ turns these facts into ``crypto_asset`` components.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 # --------------------------------------------------------------------------- #
 # Language detection (port: LANGUAGE_EXTENSIONS)
@@ -46,6 +47,112 @@ LANGUAGE_EXTENSIONS: dict[str, str] = {
     ".cs": "csharp",
 }
 
+# Sources only the algorithm / misuse / protocol code-scan lanes read (via :func:`source_language`). Kept out of
+# LANGUAGE_EXTENSIONS on purpose: that table also decides which files the posture pass classifies as "source".
+CODE_SCAN_EXTENSIONS: dict[str, str] = {
+    # Groovy calls the same JCA API (``MessageDigest.getInstance('MD5')``).
+    ".groovy": "java",
+    ".swift": "swift",
+    ".pl": "perl",
+    ".pm": "perl",
+    ".vb": "vbnet",
+    ".sql": "sql",
+    ".sh": "shell",
+    ".bash": "shell",
+    # PowerShell scripts and modules (often UTF-16 with a byte-order mark; read_source decodes it).
+    ".ps1": "powershell",
+    ".psm1": "powershell",
+    # Jupyter notebooks are read as their code cells (aibom.cbom.notebook)
+    ".ipynb": "python",
+}
+
+# A plain ``.txt`` file is read as code only when its first code line is unmistakably a source declaration (a Java
+# or Go ``package``/``import``, a Python crypto import, a C ``#include``, ``<?php``). Manifests and notes
+# (``requirements.txt``, ``CMakeLists.txt``, ``LICENSE.txt``) never start like that. ``Foo.java.txt`` style double
+# extensions are read as the inner language directly.
+_TXT_SNIFF = (
+    (re.compile(rb"^package\s+[\w.]+\s*;"), "java"),
+    (re.compile(rb"^import\s+(?:javax?|org|com)\.[\w.*]+\s*;"), "java"),
+    (re.compile(rb"^package\s+\w+\s*$"), "go"),
+    (re.compile(rb"^import\s+(?:hashlib|hmac|ssl|Crypto|cryptography|nacl)\b"), "python"),
+    (re.compile(rb"^from\s+(?:Crypto|cryptography|hashlib|nacl)\b"), "python"),
+    (re.compile(rb"^#include\s*[<\"]"), "c"),
+    (re.compile(rb"^<\?php\b"), "php"),
+)
+_TXT_SKIP = re.compile(
+    r"^(?:requirements|constraints|cmakelists|license|licence|notice|readme|changelog|copying|authors)", re.I
+)
+
+
+def _inner_language(path) -> str | None:
+    """``Payments.java.txt`` -> the language of ``.java``."""
+    inner = Path(path.stem).suffix.lower()
+    return LANGUAGE_EXTENSIONS.get(inner) or CODE_SCAN_EXTENSIONS.get(inner)
+
+
+def _sniff_text(path) -> str | None:
+    if _TXT_SKIP.match(path.name):
+        return None
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(2048)
+    except OSError:
+        return None
+    for raw in head.splitlines():
+        line = raw.strip()
+        if not line or line.startswith((b"//", b"/*", b"*", b"#!")):
+            continue
+        return next((lang for pattern, lang in _TXT_SNIFF if pattern.match(line)), None)
+    return None
+
+# Files whose language is not in their suffix: Dockerfiles (``RUN openssl enc …`` lines are shell) and
+# extension-less scripts that name their interpreter on a ``#!`` line (``scripts/cryptohelper``).
+_SHEBANG_RE = re.compile(
+    rb"^#!\s*(?:/usr/bin/env\s+(?:-S\s+)?)?(?:\S*/)?(python[\d.]*|node|bash|sh|zsh|ksh|dash|ruby|perl|php)(?:\s|$)"
+)
+_SHEBANG_LANG = {"node": "javascript", "ruby": "ruby", "perl": "perl", "php": "php"}
+
+
+def source_language(path) -> str | None:
+    """The detector language of a source file: its suffix, else a Dockerfile name, else a ``#!`` line."""
+    lang = LANGUAGE_EXTENSIONS.get(path.suffix.lower()) or CODE_SCAN_EXTENSIONS.get(path.suffix.lower())
+    if lang:
+        return lang
+    if path.suffix.lower() == ".txt":
+        return _inner_language(path) or _sniff_text(path)
+    name = path.name.lower()
+    if name == "dockerfile" or name.startswith("dockerfile.") or name.endswith(".dockerfile"):
+        return "shell"
+    if path.suffix:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(128)
+    except OSError:
+        return None
+    m = _SHEBANG_RE.match(head)
+    if not m:
+        return None
+    interp = m.group(1).decode("ascii")
+    if interp.startswith("python"):
+        return "python"
+    return _SHEBANG_LANG.get(interp, "shell")
+
+
+DETECTOR_LANGUAGES = frozenset(LANGUAGE_EXTENSIONS.values()) | frozenset(CODE_SCAN_EXTENSIONS.values())
+
+
+def read_source(path) -> str:
+    """Source text as ``Path.read_text(encoding="utf-8", errors="ignore")`` returns it (universal newlines), but a
+    UTF-16 file with a byte-order mark is decoded as UTF-16 instead of being read as NUL-riddled UTF-8. A link, a
+    non-regular file or a file over the size cap raises ``OSError`` (it is never followed or read)."""
+    from aibom.cbom.files import decode_text, read_bytes
+
+    raw = read_bytes(path)
+    if raw is None:
+        raise OSError(f"not a readable regular file: {path}")
+    return decode_text(raw)
+
 # --------------------------------------------------------------------------- #
 # Algorithm strength tables (port: WEAK_ALGORITHMS / STANDARD_ALGORITHMS).
 # ``primitive`` is the CycloneDX 1.6 cryptographic primitive enum value
@@ -58,6 +165,19 @@ LANGUAGE_EXTENSIONS: dict[str, str] = {
 _WEAK = "weak"
 _MOD = "moderate"
 _STRONG = "strong"
+
+# Constructions built from named primitives (CycloneDX 1.6: the construction
+# ``dependsOn`` each part). A part is (algorithm key, key size, mode, padding,
+# variant); the algorithm scanner inventories the parts next to the construction
+# so a reader sees the real cipher, mode and MAC (Fernet is AES-128-CBC +
+# HMAC-SHA256, never "AES-256").
+_Part = tuple[str, int | None, str | None, str | None, str | None]
+COMPOSITE_PARTS: dict[str, tuple[_Part, ...]] = {
+    "fernet": (
+        ("aes-128", 128, "CBC", "PKCS7", None),
+        ("hmac", None, None, None, "SHA256"),
+    ),
+}
 
 WEAK_ALGORITHMS: dict[str, dict] = {
     "md5": {"primitive": "hash", "strength": _WEAK, "quantum_vulnerable": False},
@@ -77,6 +197,10 @@ WEAK_ALGORITHMS: dict[str, dict] = {
                 "quantum_vulnerable": True, "key_size": 512},
     "rsa-1024": {"primitive": "pke", "strength": _WEAK,
                  "quantum_vulnerable": True, "key_size": 1024},
+    # JWT ``alg: none`` (or a decode with signature verification switched off): the token carries no
+    # signature anyone checks, so it can be forged (CWE-347). Inventoried as the signature algorithm in use.
+    "jwt-none": {"primitive": "signature", "strength": _WEAK,
+                 "quantum_vulnerable": False},
 }
 
 STANDARD_ALGORITHMS: dict[str, dict] = {
@@ -100,6 +224,17 @@ STANDARD_ALGORITHMS: dict[str, dict] = {
                  "quantum_vulnerable": False},
     "chacha20-poly1305": {"primitive": "ae", "strength": _STRONG,
                           "quantum_vulnerable": False},
+    # Fernet (cryptography.io spec): AES-128-CBC + HMAC-SHA256 under one 256-bit key (128-bit signing + 128-bit
+    # encryption half). Its security is the 128-bit AES key (NIST category 1),
+    # not the 256-bit key material: key_size is the cipher key (the grading
+    # reads it), key_material_bits the whole Fernet key.
+    "fernet": {
+        "primitive": "ae",
+        "strength": _STRONG,
+        "quantum_vulnerable": False,
+        "key_size": 128,
+        "key_material_bits": 256,
+    },
     "rsa": {"primitive": "pke", "strength": _STRONG, "quantum_vulnerable": True},
     "rsa-2048": {"primitive": "pke", "strength": _STRONG,
                  "quantum_vulnerable": True, "key_size": 2048},
@@ -113,10 +248,24 @@ STANDARD_ALGORITHMS: dict[str, dict] = {
               "quantum_vulnerable": True},
     "x25519": {"primitive": "key-agree", "strength": _STRONG,
                "quantum_vulnerable": True},
+    "x448": {"primitive": "key-agree", "strength": _STRONG,
+             "quantum_vulnerable": True},
     "dh": {"primitive": "key-agree", "strength": _STRONG, "quantum_vulnerable": True},
     "ecdh": {"primitive": "key-agree", "strength": _STRONG,
              "quantum_vulnerable": True},
     "dsa": {"primitive": "signature", "strength": _MOD, "quantum_vulnerable": True},
+    # JCA "EdDSA" names the Edwards-curve signature family without the curve
+    # (KeyFactory / KeyPairGenerator / Signature.getInstance("EdDSA")).
+    "eddsa": {"primitive": "signature", "strength": _STRONG,
+              "quantum_vulnerable": True},
+    # ElGamal (JCA / Bouncy Castle "ELGAMAL"): discrete-log encryption, as used by
+    # OpenPGP encryption subkeys; not NIST-approved, broken by Shor's algorithm.
+    "elgamal": {"primitive": "pke", "strength": _MOD, "quantum_vulnerable": True},
+    # MGF1 (PKCS #1 mask generation function) inside RSA-OAEP / RSA-PSS.
+    "mgf1": {"primitive": "other", "strength": _STRONG, "quantum_vulnerable": False},
+    # NIST SP 800-56A Concatenation KDF (JOSE ECDH-ES "Concat KDF").
+    "concat-kdf": {"primitive": "kdf", "strength": _STRONG,
+                   "quantum_vulnerable": False},
     "pbkdf2": {"primitive": "kdf", "strength": _STRONG, "quantum_vulnerable": False},
     "scrypt": {"primitive": "kdf", "strength": _STRONG, "quantum_vulnerable": False},
     "argon2": {"primitive": "kdf", "strength": _STRONG, "quantum_vulnerable": False},
@@ -165,16 +314,19 @@ ALGORITHM_NORMALIZE: dict[str, str] = {
     "blake2b": "BLAKE2b", "blake2s": "BLAKE2s",
     "aes": "AES", "aes-128": "AES-128", "aes-192": "AES-192", "aes-256": "AES-256",
     "des": "DES", "3des": "3DES", "blowfish": "Blowfish", "rc2": "RC2", "rc4": "RC4",
-    "chacha20": "ChaCha20", "chacha20-poly1305": "ChaCha20-Poly1305",
+    "chacha20": "ChaCha20", "chacha20-poly1305": "ChaCha20-Poly1305", "fernet": "Fernet",
     "rsa": "RSA", "rsa-512": "RSA-512", "rsa-1024": "RSA-1024",
     "rsa-2048": "RSA-2048", "rsa-4096": "RSA-4096",
     "ecdsa": "ECDSA", "ed25519": "Ed25519", "ed448": "Ed448", "x25519": "X25519",
-    "dh": "Diffie-Hellman", "ecdh": "ECDH", "dsa": "DSA",
+    "x448": "X448", "dh": "Diffie-Hellman", "ecdh": "ECDH", "dsa": "DSA",
+    "eddsa": "EdDSA", "elgamal": "ElGamal", "mgf1": "MGF1",
+    "concat-kdf": "ConcatenationKDF",
     "pbkdf2": "PBKDF2", "scrypt": "scrypt", "argon2": "Argon2", "bcrypt": "bcrypt",
     "hkdf": "HKDF", "hmac": "HMAC", "cmac": "CMAC", "poly1305": "Poly1305",
     "kyber": "CRYSTALS-Kyber", "dilithium": "CRYSTALS-Dilithium",
     "sphincs+": "SPHINCS+", "falcon": "FALCON",
     "lms": "LMS", "hss": "HSS", "xmss": "XMSS", "hybrid": "Hybrid ML-KEM",
+    "jwt-none": "JWT-none",
 }
 
 # PQC family -> FIPS 203/204/205 canonical spelling, used to build the SIZED
@@ -208,12 +360,12 @@ LITERAL_ALGO_ALIASES: dict[str, str] = {
     "aesgcm": "aes-256", "rijndael": "aes",
     "des": "des", "3des": "3des", "desede": "3des", "tripledes": "3des",
     "rc4": "rc4", "arc4": "rc4", "rc2": "rc2", "blowfish": "blowfish",
-    "chacha20": "chacha20", "chacha20poly1305": "chacha20-poly1305",
+    "chacha20": "chacha20", "chacha20poly1305": "chacha20-poly1305", "fernet": "fernet",
     "poly1305": "poly1305",
     "rsa": "rsa", "rsa512": "rsa-512", "rsa1024": "rsa-1024",
     "rsa2048": "rsa-2048", "rsa4096": "rsa-4096",
     "ecdsa": "ecdsa", "ed25519": "ed25519", "ed448": "ed448", "x25519": "x25519",
-    "ecdh": "ecdh", "diffiehellman": "dh", "dsa": "dsa",
+    "x448": "x448", "ecdh": "ecdh", "diffiehellman": "dh", "dsa": "dsa",
     "hmac": "hmac", "cmac": "cmac",
     "pbkdf2": "pbkdf2", "scrypt": "scrypt", "bcrypt": "bcrypt",
     "argon2": "argon2", "hkdf": "hkdf",
@@ -328,6 +480,8 @@ CRYPTO_IMPORT_MODULES: dict[str, str] = {
 # safe here precisely because they are scoped to their own language.
 # --------------------------------------------------------------------------- #
 CRYPTO_IMPORT_MODULES_BY_LANG: dict[str, dict[str, str]] = {
+    # Languages added for the algorithm lanes only: no import-library lane (and never the Python table).
+    "swift": {}, "perl": {}, "vbnet": {}, "sql": {}, "shell": {}, "powershell": {},
     "javascript": {
         "node:crypto": "Node.js crypto (stdlib)",
         "crypto": "Node.js crypto (stdlib)",
@@ -372,6 +526,13 @@ CRYPTO_IMPORT_MODULES_BY_LANG: dict[str, dict[str, str]] = {
         "system.security.cryptography": ".NET (System.Security.Cryptography)",
         "bouncycastle": "Bouncy Castle",
         "org.bouncycastle": "Bouncy Castle",
+    },
+    # Go imports are quoted module paths: never the Python roots (``crypto`` -> PyCryptodome matched the first
+    # segment of "crypto/des").  Every standard-library crypto package is "crypto/..." ("crypto/md5", "crypto/hmac",
+    # ...); the lookbehind keeps "golang.org/x/crypto/..." out of it.
+    "go": {
+        **{module: label for module, label in CRYPTO_IMPORT_MODULES.items() if "/" in module},
+        "crypto": "Go crypto (stdlib)",
     },
 }
 
@@ -522,7 +683,8 @@ _MODE_RE = re.compile(
 # Named elliptic curve.
 _CURVE_RE = re.compile(
     r"\b(SECP256R1|SECP384R1|SECP521R1|SECP256K1|PRIME256V1|"
-    r"P-?256|P-?384|P-?521|Curve25519|Ed25519|X25519|BrainpoolP\d+)\b",
+    r"P-?256|P-?384|P-?521|Curve25519|Curve448|Ed25519|Ed448|X25519|X448|"
+    r"BrainpoolP\d+)\b",
     re.IGNORECASE,
 )
 # AES key size implied by the symmetric KEY-length argument is NOT reliably on
@@ -559,6 +721,7 @@ def extract_curve(line: str) -> str | None:
 
 __all__ = [
     "LANGUAGE_EXTENSIONS",
+    "COMPOSITE_PARTS",
     "WEAK_ALGORITHMS",
     "STANDARD_ALGORITHMS",
     "ALGORITHM_NORMALIZE",

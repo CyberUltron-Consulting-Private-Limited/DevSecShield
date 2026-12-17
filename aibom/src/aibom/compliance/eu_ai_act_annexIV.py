@@ -12,10 +12,15 @@ from __future__ import annotations
 from aibom.compliance.base import (
     FAIL,
     NA,
+    NOT_EVIDENCEABLE,
     PASS,
     CheckResult,
     Requirement,
+    healthcare_profile,
     is_deidentified,
+    model_carded,
+    model_components,
+    model_hashed,
     models,
     register_applicability,
     register_check,
@@ -54,7 +59,14 @@ R7 = _r("EUAIACT-7", "Data governance: training data de-identified", "Annex IV �
 R8 = _r("EUAIACT-8", "Model integrity (hash)", "Annex IV §2(e)")
 R9 = _r("EUAIACT-9", "Model card / technical description present", "Annex IV §2(b)")
 R10 = _r("EUAIACT-10", "Versioning + lineage (pedigree)", "Annex IV §1 / Art 12")
-R11 = _r("EUAIACT-11", "High-risk classification asserted", "Art 6 / Annex I")
+R11 = Requirement(
+    "EUAIACT-11",
+    _FW,
+    "Risk classification asserted",
+    "Art 6 / Annex III",
+    healthcare_title="High-risk classification asserted",
+    healthcare_source="Art 6 / Annex I",
+)
 
 
 @register_check(R1)
@@ -167,29 +179,32 @@ def _data_governance(r: ScanResult, req: Requirement) -> CheckResult:
 
 @register_check(R8)
 def _integrity(r: ScanResult, req: Requirement) -> CheckResult:
-    ms = models(r)
+    # every model component of the BOM, weight files included (QA stg3 Q3-05)
+    ms = model_components(r)
     if not ms:
         return NA("no model component")
-    bad = [m.bom_ref for m in ms if not m.hashes]
+    bad = [m.bom_ref for m in ms if not model_hashed(m)]
     if bad:
-        return FAIL(f"{len(bad)} model(s) lack an integrity hash", bad)
-    return PASS("every model carries an integrity hash", [m.bom_ref for m in ms])
+        return FAIL(f"{len(bad)} of {len(ms)} model(s) lack an integrity hash", bad)
+    return PASS(
+        f"every one of {len(ms)} model(s) carries an integrity hash",
+        [m.bom_ref for m in ms],
+    )
 
 
 @register_check(R9)
 def _model_card(r: ScanResult, req: Requirement) -> CheckResult:
-    ms = models(r)
+    ms = model_components(r)  # weight files included (QA stg3 Q3-05)
     if not ms:
         return NA("no model component")
-    bad = [
-        m.bom_ref
-        for m in ms
-        if not (m.model_card.model_architecture or m.model_card.task)
-    ]
+    bad = [m.bom_ref for m in ms if not model_carded(r, m)]
     if bad:
-        return FAIL(f"{len(bad)} model(s) lack a technical description", bad)
+        return FAIL(
+            f"{len(bad)} of {len(ms)} model(s) lack a technical description", bad
+        )
     return PASS(
-        "every model has a technical model-card description", [m.bom_ref for m in ms]
+        f"every one of {len(ms)} model(s) has a technical model-card description",
+        [m.bom_ref for m in ms],
     )
 
 
@@ -209,6 +224,21 @@ def _high_risk(r: ScanResult, req: Requirement) -> CheckResult:
     ms = models(r)
     if not ms:
         return NA("no model component")
+    if not healthcare_profile(r):
+        # Outside medical devices the tier follows the intended use (Annex III, e.g.
+        # creditworthiness assessment): a recorded tier passes, a missing one is the
+        # provider's determination to record or attest, not a fail.
+        unclassified = [m.bom_ref for m in ms if not m.model_card.eu_ai_act_risk_tier]
+        if unclassified:
+            return NOT_EVIDENCEABLE(
+                f"{len(unclassified)} model(s) record no EU AI Act risk "
+                "classification; "
+                "it depends on the intended use (Art 6, Annex III): record it in the "
+                "model card or attach it as evidence",
+                unclassified,
+            )
+        return PASS("every model records its EU AI Act risk classification",
+                    [m.bom_ref for m in ms])
     bad = [
         m.bom_ref
         for m in ms

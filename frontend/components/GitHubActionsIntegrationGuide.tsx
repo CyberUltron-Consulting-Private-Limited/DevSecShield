@@ -6,57 +6,24 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Copy, Check } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { apiBaseURL } from "@/utils/interceptors";
+import { CBOM_GATE_NOTE, githubActionsWorkflow, isCbom } from "@/components/cicd/ciTemplates";
 
 interface GitHubActionsIntegrationGuideProps {
-  apiKey: string;
+  scanType?: string;
 }
 
-export function GitHubActionsGuide({ apiKey }: GitHubActionsIntegrationGuideProps) {
+export function GitHubActionsGuide({ scanType = "sast" }: GitHubActionsIntegrationGuideProps) {
+  const kind = (scanType || "sast").toLowerCase();
+  const label = kind.toUpperCase();
+  const endpoint = `${apiBaseURL}/cicd/${kind}/scan`;
   const [branch, setBranch] = useState<string>("main");
   const [copied, setCopied] = useState(false);
 
-  // Generate YAML content based on selections
-  const yamlContent = useMemo(() => {
-    // Use string concatenation to avoid parsing ${{ }} as template literal syntax
-    const githubActionsSecret = '${{ secrets.CICD_API_KEY }}';
-    return `name: SAST Check
-on:
-  push:
-    branches: [ ${branch} ]  # Adjust this to your master branch name
-  pull_request:
-    branches: [ ${branch} ]  # Optionally run on PRs
-jobs:
-  sast-check:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-      
-      - name: Create project zip
-        run: |
-          zip -r project.zip . -x "*.git*" "*/node_modules/*" "*/vendor/*" "*.zip"
-      
-      - name: Perform SAST Scan
-        id: sast
-        run: |
-          RESPONSE=$(curl -X POST \\
-            -H "cicd-api-key: ${githubActionsSecret}" \\
-            -F "zip_file=@project.zip" \\
-            https://devsecshieldapi.zeroshield.ai/cicd/sast/scan)          
-          
-          
-          # Check for error in response
-          ERROR=$(echo "$RESPONSE" | jq -r '.error // empty')
-          if [ ! -z "$ERROR" ]; then
-            echo "Error: $ERROR"
-            exit 1
-          else
-            VULNS=$(echo "$RESPONSE" | jq -r '.vulnerabilities')
-            echo "Vulnerabilities:"
-            echo "$VULNS"
-          fi`;
-  }, [branch]);
+  // Generate YAML content based on selections (components/cicd/ciTemplates.ts; a CBOM workflow ends with the policy gate)
+  const yamlContent = useMemo(() => githubActionsWorkflow({ kind, endpoint, branch }), [branch, endpoint, kind]);
 
   const copyToClipboard = async () => {
     try {
@@ -78,7 +45,7 @@ jobs:
           GitHub Actions Integration
         </h3>
         <p className="text-sm text-zinc-600 dark:text-zinc-400 mb-6">
-          Follow these steps to integrate DevSecShield SAST scanning into your GitHub Actions workflow.
+          Follow these steps to integrate DevSecShield {label} scanning into your GitHub Actions workflow.
         </p>
       </div>
 
@@ -119,7 +86,7 @@ jobs:
               In your GitHub repository, navigate to <code className="bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 rounded text-xs font-mono">.github/workflows/</code> directory.
             </li>
             <li>
-              Create a new file (e.g., <code className="bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 rounded text-xs font-mono">sast-check.yml</code>) and paste the copied YAML content.
+              Create a new file (e.g., <code className="bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 rounded text-xs font-mono">{kind}-check.yml</code>) and paste the copied YAML content.
             </li>
             <li>
               Add the CI/CD API key as a secret in your GitHub repository:
@@ -147,7 +114,7 @@ jobs:
                       Name: <span className="text-blue-600 dark:text-blue-400">CICD_API_KEY</span>
                     </p>
                     <p className="text-xs font-mono text-zinc-900 dark:text-zinc-100 break-all mt-1">
-                      Secret: <span className="text-zinc-500">{apiKey.substring(0, 20)}...</span>
+                      Secret: <span className="text-zinc-500">the API key DevSecShield showed once when this integration was created or its key was last rotated (rotate it on this page if you no longer have it)</span>
                     </p>
                   </div>
                 </li>
@@ -160,7 +127,8 @@ jobs:
               Commit and push the workflow file to your repository.
             </li>
             <li>
-              The SAST scan will run automatically on every push and pull request to the selected branch.
+              The {label} scan will run automatically on every push and pull request to the selected branch.
+              {isCbom(kind) && <> {CBOM_GATE_NOTE}</>}
             </li>
           </ol>
         </CardContent>

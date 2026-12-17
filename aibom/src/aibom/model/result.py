@@ -20,9 +20,9 @@ serializer-agnostic; reporters map it onto exact spec field names.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
-from aibom.model.component import AIComponent, MetadataComponent
+from aibom.model.component import AIComponent, MetadataComponent, is_model_mention
 
 # Edge relationship vocabulary (small, explicit; extend as scanners grow).
 REL_TRAINED_ON = "trained_on"
@@ -88,6 +88,16 @@ class ScanResult:
     #: written by :mod:`aibom.owasp` from the components + flags.
     owasp: dict[str, Any] = field(default_factory=dict)
     properties: dict[str, str] = field(default_factory=dict)
+    #: When the scan ran (ISO 8601 UTC). The host stamps it (``scan_to_devsecshield``);
+    #: None keeps the emitters on a pinned time so committed goldens stay stable.
+    generated_at: str | None = None
+    #: The host's id of this scan run (the worker's task id): part of the BOM's
+    #: serialNumber seed, so two scans of one inventory in the same second are two
+    #: documents (review 6184914027 of #549, m4). Never emitted on its own.
+    document_id: str | None = None
+
+    #: Which BOM this result renders as (``aibom`` / ``cbom``): picks the tool name.
+    document_kind: ClassVar[str] = "aibom"
 
     # --- graph helpers -------------------------------------------------- #
 
@@ -118,6 +128,40 @@ class ScanResult:
     def component_bom_refs(self) -> list[str]:
         """Sorted bom-refs of all components (deterministic serial derivation)."""
         return sorted(c.bom_ref for c in self.components)
+
+    # --- what a BOM lists (QA round 3, N3) ------------------------------- #
+    # ONE rule for every surface (results page, PDF, CycloneDX, SPDX, graph): a model
+    # component is a model the code uses (a call site, a served_by link) or a weight
+    # file. A model NAME only listed in a catalog / document / example file, or only
+    # in test code (``is_model_mention``), is evidence: the BOMs keep it as a
+    # "declared model" list in their metadata, never as a component (SmarterRouter:
+    # 5 models on the page, 108 in CycloneDX, 104 in SPDX before).
+
+    def bom_components(self) -> list[AIComponent]:
+        """The components a BOM lists: all but the model mentions."""
+        return [c for c in self.components if not is_model_mention(c)]
+
+    def bom_edges(self) -> list[Edge]:
+        """The edges between listed components (none to or from a mention)."""
+        listed = {c.bom_ref for c in self.bom_components()}
+        return [e for e in self.edges if e.src in listed and e.dst in listed]
+
+    def model_mentions(self) -> list[dict[str, str]]:
+        """``[{name, reference_type, location}]`` of the model names only listed in a
+        catalog / document / test, sorted: the BOMs' declared-model list."""
+        out = []
+        for c in self.components:
+            if is_model_mention(c):
+                props = c.properties or {}
+                out.append(
+                    {
+                        "name": c.name,
+                        "reference_type": props.get("model:reference_type", ""),
+                        "location": props.get("discovery:source", ""),
+                    }
+                )
+        out.sort(key=lambda m: (m["reference_type"], m["name"].lower(), m["location"]))
+        return out
 
     def to_dict(self) -> dict[str, Any]:
         """A JSON-serializable view of the whole scan result (for `aibom scan`)."""

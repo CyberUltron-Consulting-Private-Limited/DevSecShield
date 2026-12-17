@@ -5,18 +5,32 @@
   "version": 1,
   "metadata": {
     "timestamp": "2026-06-21T00:00:00Z",
-    "tools": [
-      {
-        "name": "clinithread-aibom",
-        "version": "0.1.0"
-      }
-    ],
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "publisher": "Zero Shield",
+          "name": "DevSecShield AI BOM",
+          "version": "0.1.0",
+          "externalReferences": [
+            {
+              "type": "website",
+              "url": "https://zeroshield.ai"
+            }
+          ]
+        }
+      ]
+    },
     "component": {
       "type": "application",
       "name": "ChestXR-Triage-SaMD",
       "version": "2.1.0"
     },
     "properties": [
+      {
+        "name": "aibom:licence_coverage",
+        "value": "5/5"
+      },
       {
         "name": "clinical:modality",
         "value": "DX (chest radiograph)"
@@ -142,6 +156,10 @@
       },
       "properties": [
         {
+          "name": "aibom:model_card",
+          "value": "MODEL_CARD.md"
+        },
+        {
           "name": "clinical:body_part",
           "value": "chest"
         },
@@ -164,6 +182,10 @@
         {
           "name": "clinical:uses_sensitive_personal_information",
           "value": "yes"
+        },
+        {
+          "name": "discovery:source",
+          "value": "MODEL_CARD.md"
         },
         {
           "name": "regulatory:device_class",
@@ -308,17 +330,6 @@
       ]
     },
     {
-      "type": "application",
-      "bom-ref": "service-acme-cloud",
-      "name": "Acme Imaging AI Cloud",
-      "properties": [
-        {
-          "name": "service:baa",
-          "value": "true"
-        }
-      ]
-    },
-    {
       "type": "machine-learning-model",
       "bom-ref": "modelfile-model.safetensors",
       "name": "model.safetensors",
@@ -335,6 +346,22 @@
         },
         {
           "name": "model:weight_file",
+          "value": "true"
+        }
+      ]
+    }
+  ],
+  "services": [
+    {
+      "bom-ref": "service-acme-cloud",
+      "name": "Acme Imaging AI Cloud",
+      "properties": [
+        {
+          "name": "aibom:service_kind",
+          "value": "service"
+        },
+        {
+          "name": "service:baa",
           "value": "true"
         }
       ]

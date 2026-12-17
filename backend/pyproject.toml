@@ -5,17 +5,16 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    "argon2-cffi>=23.1.0",
     "bcrypt==4.3.0",
     "celery>=5.5.3",
     "cryptography>=44.0.0",
-    "fastapi-throttle>=0.1.8",
     "fastapi[standard]>=0.121.1",
     "gitpython>=3.1.45",
     "langchain[openai]>=1.1.0",
     "langchain-aws>=1.1.0",
     "msal>=1.34.0",
     "openai>=1.109.1",
-    "passlib>=1.7.4",
     "pymongo>=4.15.5",
     "python-jose>=3.5.0",
     "rich>=14.2.0",
@@ -28,4 +27,17 @@ dependencies = [
     "psycopg2-binary>=2.9.11",
     "atlassian-python-api>=4.0.7",
     "gunicorn>=25.3.0",
+    "lxml>=5.3.0",
+    "httpx>=0.28.1",  # Azure / Google Cloud collectors (also via fastapi[standard])
+    "jsonschema>=4.20",  # OSCAL assessment-results validated offline before export / push (WP11)
+    "regex>=2024.11.6",  # OSCAL schema patterns use \p{L} Unicode classes (already locked via tiktoken)
+    "tree-sitter>=0.25.2",  # AI fix validator: real grammars (bundled wheels, no run-time download)
+    "tree-sitter-javascript>=0.23.1",
+    "tree-sitter-typescript>=0.23.2",
+    "tree-sitter-java>=0.23.5",
+    "tree-sitter-go>=0.23.4",
+    "tree-sitter-c-sharp>=0.23.1",
+    "tree-sitter-kotlin>=1.1.0",
+    "pillow>=12.0",  # team report logo: decode, normalise and re-encode uploads (already locked via reportlab)
+    "uharfbuzz>=0.51",  # HarfBuzz shaping for Devanagari names and titles in PDF reports (utilities/pdf/report_fonts.py)
 ]

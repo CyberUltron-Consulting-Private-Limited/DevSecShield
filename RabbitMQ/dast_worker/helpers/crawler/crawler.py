@@ -3,7 +3,7 @@ from rich.console import Console
 # from helpers.crawler.scrapy_crawl import get_child_urls
 from helpers.crawler.native_crawler import crawl as get_child_urls
 
-console = Console()
+console = Console(markup=False)
 
 
 class Crawler():
@@ -15,6 +15,9 @@ class Crawler():
         additional_urls_to_scan: list[str] | None = None,
         include_url_patterns : list[str] = [],
         exclude_url_patterns : list[str] = [],
+        egress=None,
+        extra_headers: dict[str, str] | None = None,
+        seed_urls: list[str] | None = None,
         ):
 
         # STEP [ 1 ] ----------------> Validate the input data --------------------------
@@ -34,6 +37,9 @@ class Crawler():
         self.include_url_patterns = include_url_patterns
         self.exclude_url_patterns = exclude_url_patterns
         self.final_urls_to_scan = []
+        self.egress = egress  # helpers.net.egress.ScanEgress: every crawl request is pinned through it
+        self.extra_headers = extra_headers
+        self.seed_urls = seed_urls
 
         self.metadata = {
             "urls_included": [],
@@ -45,7 +51,12 @@ class Crawler():
     def crawl(self):
         try:
 
-            discovered_urls = get_child_urls(start_url=self.url, max_urls=self.max_urls)
+            crawl_kwargs = {"start_url": self.url, "max_urls": self.max_urls, "egress": self.egress}
+            if self.extra_headers:
+                crawl_kwargs["extra_headers"] = self.extra_headers
+            if self.seed_urls:
+                crawl_kwargs["seed_urls"] = self.seed_urls
+            discovered_urls = get_child_urls(**crawl_kwargs)
             console.print(f"Discovered {len(discovered_urls)} URLs", style="bold yellow1")
 
             if self.include_url_patterns:
@@ -63,9 +74,10 @@ class Crawler():
                 discovered_urls.extend(self.additional_urls_to_scan)
                 console.print(f"Added {len(self.additional_urls_to_scan)} additional URLs to scan", style="bold yellow1")
 
-            
-            self.final_urls_to_scan = discovered_urls
-            
+            # Preserve order while dropping duplicates from filters or additional URLs.
+            self.final_urls_to_scan = list(dict.fromkeys(discovered_urls))
+            self.metadata["urls_included"] = list(dict.fromkeys(self.metadata["urls_included"]))
+            self.metadata["urls_excluded"] = list(dict.fromkeys(self.metadata["urls_excluded"]))
             return self.final_urls_to_scan
         
         except Exception as e:
@@ -77,12 +89,11 @@ class Crawler():
         try: 
             filtered_urls = []
             for url in urls:
-                for pattern in include_url_patterns:
-                    if does_url_match_pattern(url, pattern):
-                        filtered_urls.append(url)
-                        self.metadata["urls_included"].append(url)
-                    else:
-                        self.metadata["urls_excluded"].append(url)
+                if any(does_url_match_pattern(url, pattern) for pattern in include_url_patterns):
+                    filtered_urls.append(url)
+                    self.metadata["urls_included"].append(url)
+                else:
+                    self.metadata["urls_excluded"].append(url)
             return filtered_urls
         except Exception as e:
             console.print(f"Error in filter_based_on_include_url_patterns: {e}", style="bold red")
@@ -92,13 +103,11 @@ class Crawler():
         try: 
             filtered_urls = []
             for url in urls:
-                for pattern in exclude_url_patterns:
-                    if does_url_match_pattern(url, pattern):
-                        self.metadata["urls_excluded"].append(url)
-                        continue # skip the url if it matches the pattern
-                    else:
-                        filtered_urls.append(url)
-                        self.metadata["urls_included"].append(url)
+                if any(does_url_match_pattern(url, pattern) for pattern in exclude_url_patterns):
+                    self.metadata["urls_excluded"].append(url)
+                else:
+                    filtered_urls.append(url)
+                    self.metadata["urls_included"].append(url)
             return filtered_urls
         except Exception as e:
             console.print(f"Error in filter_based_on_exclude_url_patterns: {e}", style="bold red")

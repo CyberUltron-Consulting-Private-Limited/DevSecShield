@@ -14,12 +14,14 @@ import { Mail, Lock, Shield, ArrowRightFromLineIcon, ArrowUpRight } from "lucide
 import { FcGoogle } from "react-icons/fc"
 import { FaApple } from "react-icons/fa"
 import { FaXTwitter } from "react-icons/fa6" // Keeping this. If this still fails, confirm react-icons version/install.
-import { toast } from "sonner"
+import { toast } from "@/utils/toast";
 import router, { useSearchParams } from "next/navigation"
-import api from "@//utils/interceptors"
+import api, { retryAfterSeconds } from "@//utils/interceptors"
+import { resendLabel, useResendCountdown, waitAfterFailedSend } from "@/utils/resend_countdown"
 import { useRouter } from "next/navigation"
 import { handleApiError, showErrorToast } from "@/utils/error-handler"
 import { text_input_validation } from "@/utils/input_validation"
+import { loginPasswordProblem, newPasswordProblem, NEW_PASSWORD_HINT } from "@/utils/password_rules"
 
 
 
@@ -39,22 +41,16 @@ export default function LoginPage({
     method: "login" | "signup"
 }) {
   const [ userData, setUserData ] = useState<UserData>(method === "login" ? emptyLoginUserData : emptyRegisterUserData)
-  
-  //timer to send verification code
-  const [timer, setTimer] = useState(delay*1000)
-  const [ timerId , setTimerId ] = useState<NodeJS.Timeout | null>(null)
-  const [timerStarted, setTimerStarted] = useState(false)
 
-  useEffect(() => {
-    if(timer===0){
-      clearInterval(timerId!)
-      setTimerStarted(false)
-      setTimer(delay*1000)
-    }
-    return () => {
-      if (timerId) clearInterval(timerId)
-    }
-  }, [timer, timerId])
+  // wait before "Send Verification Code" can be pressed again
+  const countdown = useResendCountdown(delay)
+  const [sendingCode, setSendingCode] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  // set when sign-in answers "password_change_required": the next step is choosing a new password
+  const [changeToken, setChangeToken] = useState<string | null>(null)
+  const [changeMessage, setChangeMessage] = useState("")
+  const [newPassword, setNewPassword] = useState("")
+  const [newPasswordAgain, setNewPasswordAgain] = useState("")
 
   // get query params for redirect url after auth ( and redirect to that url after auth if this query param is present)
   const searchParams = useSearchParams()
@@ -75,27 +71,28 @@ export default function LoginPage({
   const handleSendVerificationCode = async () => {
     const toastId = toast.loading("Sending verification code...")
     try{
-        if(userData?.email === ""){
+        if(userData?.email.trim() === ""){
             toast.error("Please enter your email address")
             return
         }
-        setTimerStarted(true)
-            setTimerId(setInterval(() => {
-              setTimer(prev=>prev - 1000)
-            }, 1000))
-        const response = await api.post("/send_code",{email: userData?.email})
+        setSendingCode(true)
+        countdown.start()
+        const response = await api.post("/send_code",{email: userData?.email.trim()})
         if(response.status === 200){
-            toast.success("Verification code sent successfully")
-            
+            toast.success("Verification code sent")
+
         }else{
+            countdown.stop()
             toast.error("Error while sending verification code",{description: response.data.detail})
         }
     }
     catch(error:any){
-        const apiError = handleApiError(error);
-        showErrorToast(error, "Error while sending verification code");
+        // nothing was sent: no wait before the next try (only the server's Retry-After for a 429)
+        const apiError = showErrorToast(error, "Error while sending verification code");
+        countdown.start(waitAfterFailedSend(apiError.status, retryAfterSeconds(error)))
     }
     finally{
+        setSendingCode(false)
         toast.dismiss(toastId)
     }
   }
@@ -104,7 +101,13 @@ export default function LoginPage({
   const router = useRouter()
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault()
-    const toastId = toast.loading("Registering...")
+    const problem = newPasswordProblem(userData?.password || "")
+    if (problem) {
+      toast.error(problem)
+      return
+    }
+    const toastId = toast.loading("Creating your account...")
+    setSubmitting(true)
 
 
     try{
@@ -134,13 +137,20 @@ export default function LoginPage({
       showErrorToast(error, "Error while registering");
     }
     finally{
+        setSubmitting(false)
         toast.dismiss(toastId)
     }
   }
 
   const handleLogin = async (e: React.FormEvent) => {
-    const toastId = toast.loading("Logging in...")
     e.preventDefault()
+    const problem = loginPasswordProblem(userData?.password || "")
+    if (problem) {
+      toast.error(problem)
+      return
+    }
+    const toastId = toast.loading("Logging in...")
+    setSubmitting(true)
     try{
       text_input_validation(userData?.verification_code)
 
@@ -150,8 +160,16 @@ export default function LoginPage({
             verification_code: userData?.verification_code
         }
         const response = await api.post("/login",data)
+        if(response.status === 200 && response.data?.password_change_required){
+            // the account's password was mailed to it by somebody else (old team invitations): choose a new one
+            // before any session is issued (backend POST /change_password)
+            setChangeToken(response.data.change_token)
+            setChangeMessage(response.data.message ?? "Choose a new password to continue.")
+            setUserData({ ...emptyLoginUserData, email: userData?.email ?? "" })
+            return
+        }
         if(response.status === 200){
-            toast.success("Logged in successfully")
+            toast.success("Signed in")
             localStorage.setItem("access_token", response.data.access_token)
             localStorage.setItem("refresh_token", response.data.refresh_token)
             router.push(redirectUrl || "/home")
@@ -160,15 +178,85 @@ export default function LoginPage({
         }
     }
     catch(error:any){
-      setUserData(emptyLoginUserData)
-      const apiError = handleApiError(error);
-      showErrorToast(error, "Error while logging in");
+      // Keep the address. The code is spent by any attempt that reached the password check, so ask for a new one
+      // (before, the whole form was emptied and a retry with the same code said "Invalid verification code").
+      setUserData({ ...emptyLoginUserData, email: userData?.email ?? "" })
+      const apiError = showErrorToast(error, "Error while logging in");
+      if (apiError.status === 400) {
+        countdown.stop()
+        toast.info("Each verification code works once: request a new code, then sign in again.")
+      }
     }
     finally{
+        setSubmitting(false)
         toast.dismiss(toastId)
     }
   }
   
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const problem = newPasswordProblem(newPassword)
+    if (problem) {
+      toast.error(problem)
+      return
+    }
+    if (newPassword !== newPasswordAgain) {
+      toast.error("The two passwords do not match.")
+      return
+    }
+    setSubmitting(true)
+    try {
+      const response = await api.post("/change_password", { change_token: changeToken, password: newPassword })
+      localStorage.setItem("access_token", response.data.access_token)
+      localStorage.setItem("refresh_token", response.data.refresh_token)
+      toast.success("Password changed")
+      router.push(redirectUrl || "/home")
+    } catch (error: any) {
+      const apiError = showErrorToast(error, "Error while changing the password")
+      if (apiError.status === 400 && /sign in again/i.test(apiError.message)) {
+        setChangeToken(null) // expired or used: back to the sign-in form
+      }
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  if (method === "login" && changeToken) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-background px-4">
+        <Card className="mx-auto max-w-sm w-full">
+          <CardHeader className="space-y-1 text-center">
+            <CardTitle className="text-2xl font-bold">Choose a new password</CardTitle>
+            <CardDescription data-testid="change-password-reason">{changeMessage}</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={handleChangePassword} className="space-y-4" data-testid="change-password-form">
+              <input type="email" autoComplete="username" value={userData?.email} readOnly hidden />
+              <div className="space-y-2">
+                <Label htmlFor="new_password">New password</Label>
+                <Input id="new_password" type="password" autoComplete="new-password" aria-describedby="new-password-rules"
+                  value={newPassword} onChange={(e) => setNewPassword(e.target.value)} required />
+                <p id="new-password-rules" className="text-xs text-muted-foreground">{NEW_PASSWORD_HINT}, not the one you were sent</p>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="new_password_again">Repeat the new password</Label>
+                <Input id="new_password_again" type="password" autoComplete="new-password"
+                  value={newPasswordAgain} onChange={(e) => setNewPasswordAgain(e.target.value)} required />
+              </div>
+              <Button type="submit" className="w-full cursor-pointer" disabled={submitting}>
+                {submitting ? "Saving..." : "Save and continue"}
+              </Button>
+              <button type="button" className="w-full text-sm text-muted-foreground hover:underline cursor-pointer"
+                onClick={() => setChangeToken(null)}>
+                Cancel
+              </button>
+            </form>
+          </CardContent>
+        </Card>
+      </div>
+    )
+  }
 
   return (
     <div className="flex items-center justify-center min-h-screen bg-background">
@@ -203,6 +291,7 @@ export default function LoginPage({
                 <Input
                   id="email"
                   type="email"
+                  autoComplete="username"
                   placeholder="email address"
                   className="pl-9"
                   value={userData?.email}
@@ -219,6 +308,8 @@ export default function LoginPage({
                 <Input
                   id="password"
                   type="password"
+                  autoComplete={method === "login" ? "current-password" : "new-password"}
+                  aria-describedby={method === "signup" ? "password-rules" : undefined}
                   placeholder="Password"
                   className="pl-9"
                   value={userData?.password}
@@ -226,6 +317,9 @@ export default function LoginPage({
                   required
                 />
               </div>
+              {method === "signup" && (
+                <p id="password-rules" className="text-xs text-muted-foreground">{NEW_PASSWORD_HINT}</p>
+              )}
             </div>
 
             {/* first name section*/}
@@ -235,6 +329,7 @@ export default function LoginPage({
                 <Input
                   id="first_name"
                   type="text"
+                  autoComplete="given-name"
                   placeholder="First Name"
                   className="pl-2"
                   value={userData?.first_name}
@@ -250,6 +345,7 @@ export default function LoginPage({
                 <Input
                   id="last_name"
                   type="text"
+                  autoComplete="family-name"
                   placeholder="Last Name"
                   className="pl-2"
                   value={userData?.last_name}
@@ -265,6 +361,8 @@ export default function LoginPage({
                   <Input
                     id="verification_code"
                     type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
                     placeholder="Verification Code"
                     className="pl-2"
                     value={userData?.verification_code}
@@ -274,17 +372,20 @@ export default function LoginPage({
                 </div>
                 <div className="flex items-center w-full ">
                   <button 
-                    disabled={timerStarted}
+                    type="button"
+                    disabled={countdown.running || sendingCode}
                     className="w-fit cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed text-sm items-center ml-auto flex flex-row gap-2 hover:text-blue-300 hover:underline" onClick={handleSendVerificationCode}>
-                    {timerStarted ? `Resend in ${timer/1000}s` : "Send Verification Code"} <ArrowUpRight size={18}/>
+                    {resendLabel(sendingCode, countdown.left)} <ArrowUpRight size={18}/>
                   </button>
                 </div>
               </div>
   
             
             {/* submit button */}
-            <Button type="submit" className="w-full cursor-pointer">
-              {method === "login" ? "Login" : "Register"}
+            <Button type="submit" className="w-full cursor-pointer" disabled={submitting}>
+              {submitting
+                ? (method === "login" ? "Logging in..." : "Creating account...")
+                : (method === "login" ? "Login" : "Register")}
             </Button>
 
             {/* forgot password section */}

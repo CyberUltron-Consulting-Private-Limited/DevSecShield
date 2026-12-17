@@ -3,8 +3,9 @@
 import { Dispatch, SetStateAction, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScanInputHint } from "@/components/scan-input-hint";
 import { Separator } from "@/components/ui/separator";
-import { Label } from "@/components/ui/label";
+import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
 import {
   Select,
   SelectContent,
@@ -27,7 +28,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { useMutation, useQueryClient, UseQueryResult } from "@tanstack/react-query";
 import {
   SastConversationResponse,
-  getExportResults,
   reinitializeSastScan,
   estimateCreditsForScan,
   startScan,
@@ -35,9 +35,18 @@ import {
   type SastAppLang,
   type RepoMode,
 } from "@/utils/backend_api";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
+import { useExportPdf } from "@/components/reports/ExportPdfDialog";
 import { useParams, useRouter } from "next/navigation";
 import { handleApiError } from "@/utils/error-handler";
+import { refreshCreditBalance } from "@/utils/creditBalance";
+import { stateAfterError } from "@/utils/scanErrorRecovery";
+import { ScanRequestError } from "@/components/scan-request-error";
+import { scanFailureMessage } from "@/utils/scanFailure";
+import { refreshCredits } from "@/utils/creditRefresh";
+import { RerunNotice, RunAgainButton, useRerunPrefill } from "@/components/scan-run-again";
+import { CancelledScanPanel, CancelScanButton } from "@/components/scan-cancel";
+import { everythingExcludeMessage } from "@/utils/pathPatterns";
 
 
 
@@ -90,7 +99,7 @@ export function SASTOptionsSidebar({
     setBranch(branch);
   }, [app_lang, mode, repo_url, PAT, branch]);
 
-  const [ optionsSidebarState , setOptionsSidebarState ] = useState<"ready" | "scanning" | "error" | "done" >("ready");
+  const [ optionsSidebarState , setOptionsSidebarState ] = useState<"ready" | "scanning" | "error" | "done" | "cancelled">("ready");
   const [ error_message, setErrorMessage ] = useState<string | null>(null);
   const [ estimatedCredits, setEstimatedCredits ] = useState<number | null>(null);
   /** True only after estimation has been run successfully this session; ensures user must re-estimate when they come back. */
@@ -111,6 +120,10 @@ export function SASTOptionsSidebar({
   const validateScanInputs = (): { valid: true } | { valid: false; message: string } => {
     if (app_lang === "unknown") {
       return { valid: false, message: "Please select an application language." };
+    }
+    const everything = everythingExcludeMessage(exclude_path_arrays);  // "**" alone would scan nothing
+    if (everything) {
+      return { valid: false, message: everything };
     }
     if (uploaded_file) {
       return { valid: true };
@@ -152,6 +165,17 @@ export function SASTOptionsSidebar({
     return JSON.stringify(payload);
   };
 
+  // a scan opened by "Run again" on a failed scan: its settings, except an uploaded file and an access token
+  const rerun = useRerunPrefill("sast", scan_id, (p) => {
+    if (p.repo_url) setRepoUrl(p.repo_url);
+    if (p.mode) setMode(p.mode);
+    if (p.branch) setBranch(p.branch);
+    const lang = p.options.app_lang;
+    if (typeof lang === "string" && languages.includes(lang)) setAppLang(lang as AppLang);
+    const exclude = p.options.exclude_path_arrays;
+    if (Array.isArray(exclude)) setExcludePathArrays(exclude.filter(Array.isArray).map((a) => a.map(String)));
+  });
+
   const estimateCreditsMutation = useMutation({
     mutationFn: () => estimateCreditsForScan(team_id, "sast", scan_id, buildStartScanPayloadString(), uploaded_file ?? undefined),
     onSuccess: (data) => {
@@ -160,12 +184,11 @@ export function SASTOptionsSidebar({
       if (data.credits_required !== -1) {
         toast.success(`This scan will use ${data.credits_required} credits`);
       } else {
-        toast.error("Invalid Input from user");
+        toast.error("These settings cannot be scanned. Check them and estimate again.");
       }
     },
     onError: (err) => {
       setErrorMessage(handleApiError(err).message);
-      setOptionsSidebarState("error");
     },
   });
 
@@ -179,7 +202,12 @@ export function SASTOptionsSidebar({
     },
     onError: (err) => {
       setErrorMessage(handleApiError(err).message);
-      setOptionsSidebarState("error");
+      setOptionsSidebarState("ready");
+    },
+    // the start charges credits (a refusal still shows the server's balance): one GET /teams (#13)
+    onSettled: () => {
+      refreshCredits(queryClient);
+      return refreshCreditBalance(queryClient);
     },
   });
 
@@ -207,6 +235,7 @@ export function SASTOptionsSidebar({
   useEffect(() => {
     setEstimationProcessDone(false);
     setEstimatedCredits(null);
+    setErrorMessage(null);
   }, [app_lang, mode, repo_url, PAT, branch, uploaded_file]);
 
   /** Run scan allowed only after estimation process has been run this session (credits from estimate response only). */
@@ -214,6 +243,7 @@ export function SASTOptionsSidebar({
   const creditsInvalid = estimatedCredits === -1;
   const canRunScan = estimationProcessDone && !creditsInvalid;
 
+  const failureMessage = scanFailureMessage(query.data);
   useEffect(() => {
     if (query.data?.scan_status === "success") {
       setOptionsSidebarState("done");
@@ -223,8 +253,12 @@ export function SASTOptionsSidebar({
       setOptionsSidebarState("scanning");
       setErrorMessage(null);
     }
+    if (query.data?.scan_status === "cancelled") {
+      setOptionsSidebarState("cancelled");
+      setErrorMessage(null);
+    }
     if (query.data?.scan_status === "failure") {
-      const msg = (query.data?.scan_metadata as { error_message?: string } | undefined)?.error_message ?? "The scan failed.";
+      const msg = failureMessage;
       setErrorMessage(msg);
       setOptionsSidebarState("error");
     }
@@ -232,29 +266,16 @@ export function SASTOptionsSidebar({
       setOptionsSidebarState("ready");
       setErrorMessage(null);
     }
-  }, [query.data?.scan_status, query.data?.scan_metadata]);
+  }, [query.data?.scan_status, query.data?.scan_metadata, failureMessage]);
 
-
-
-  const exportMutation = useMutation({
-    mutationFn: () => getExportResults(team_id, scan_id),
-    onSuccess: (data, variables , context) => {
-      const blob = new Blob([data], { type: "application/pdf" });
-      const url = URL.createObjectURL(blob);
-
-      // download the pdf file
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${query.data?.title}_scan_report.pdf`;
-      a.click();
-
-      setOptionsSidebarState("done");
-    },
-    onError: (err) => {
-      setErrorMessage(handleApiError(err).message);
-      setOptionsSidebarState("error");
-    }
-  })
+  // The PDF report: its options in a dialog that shows a refused build itself (never this sidebar's error view) and
+  // says the outcome once (components/reports/ExportPdfDialog.tsx). The file keeps its name.
+  const pdf = useExportPdf({
+    teamId: team_id,
+    target: { family: "scan", type: "sast", scanId: scan_id },
+    fileName: () => `${query.data?.title}_scan_report.pdf`,
+    successText: "SAST report downloaded",
+  });
 
   const handleReinitializeScan = ({
     team_id,
@@ -309,12 +330,17 @@ export function SASTOptionsSidebar({
     onError: (err) => {
       setErrorMessage(handleApiError(err).message);
       setOptionsSidebarState("error");
-    }
+    },
+    // a re-run can move credits (PR #57 charges the price difference): the balance shows what the server did
+    onSettled: () => {
+      refreshCredits(queryClient);
+      return refreshCreditBalance(queryClient);
+    },
   });
 
 
   return (
-    <ScrollArea className="w-96 h-screen bg-neutral-900/70 border-l border-zinc-800">
+    <ScrollArea className="w-full md:w-96 shrink-0 md:h-screen bg-neutral-900/70 border-t md:border-t-0 md:border-l border-zinc-800">
       <div className="p-6">
         <div className="flex items-center gap-2 flex-row mb-2">
           <h2 className="text-xl font-bold text-white">SAST Configuration</h2>
@@ -330,6 +356,7 @@ export function SASTOptionsSidebar({
       {optionsSidebarState === "ready" && (
         <>
           <div className="p-6 space-y-4">
+            <RerunNotice prefill={rerun} />
             <RepositoryCard
               uploadedFile={uploaded_file}
               setUploadedFile={setUploadedFile}
@@ -349,6 +376,7 @@ export function SASTOptionsSidebar({
                 <CardTitle className="text-sm font-medium text-zinc-300 flex items-center gap-2">
                   <Filter className="h-4 w-4 text-zinc-400 shrink-0" />
                   Scan scope
+                  <InfoTip id="sast.cfg.scope" />
                 </CardTitle>
                 <CardDescription className="text-zinc-500 text-xs">
                   Paths or patterns to exclude from the scan (e.g. vendor, node_modules).
@@ -357,6 +385,7 @@ export function SASTOptionsSidebar({
               <CardContent className="px-4 pt-0">
                 <PathArraysInput
                   label="Exclude path patterns"
+                  infoId="sast.cfg.exclude"
                   value={exclude_path_arrays}
                   onChange={setExcludePathArrays}
                   segmentPlaceholder="ex: directory or file_name.extension"
@@ -370,13 +399,14 @@ export function SASTOptionsSidebar({
                 <CardTitle className="text-sm font-medium text-zinc-300 flex items-center gap-2">
                   <Code className="h-4 w-4 text-zinc-400 shrink-0" />
                   App language
+                  {/* infotip-shared: the language field below carries the tip */}
                 </CardTitle>
                 <CardDescription className="text-zinc-500 text-xs">
                   Primary language of the application being scanned (used for analysis).
                 </CardDescription>
               </CardHeader>
               <CardContent className="px-4 pt-0">
-                <Label htmlFor="primary-language" className="text-zinc-300 text-sm">Primary app language <span className="text-red-500">*</span></Label>
+                <FieldLabel htmlFor="primary-language" infoId="sast.cfg.language" labelClassName="text-zinc-300 text-sm" required>Primary app language</FieldLabel>
                 <Select value={app_lang} onValueChange={(value) => setAppLang(value as AppLang)}>
                   <SelectTrigger
                     id="primary-language"
@@ -400,7 +430,7 @@ export function SASTOptionsSidebar({
 
           {/* Estimate scan credits */}
           <div className="p-6">
-            <h3 className="text-sm font-semibold text-zinc-200 mb-2">Estimate scan credits</h3>
+            <h3 className="text-sm font-semibold text-zinc-200 mb-2 flex items-center gap-1">Estimate scan credits <InfoTip id="sast.cfg.estimate" /></h3>
             <Button
               variant="ghost"
               size="sm"
@@ -414,10 +444,12 @@ export function SASTOptionsSidebar({
                 <>Estimate credits required</>
               )}
             </Button>
+            {optionsSidebarState === "ready" && <ScanRequestError message={error_message} />}
+            <ScanInputHint validation={validateScanInputs()} />
             {displayCredits != null && (
               <p className="text-sm text-zinc-300 mt-3">
                 {creditsInvalid ? (
-                  <span className="font-semibold text-amber-400">Invalid Input from user</span>
+                  <span className="font-semibold text-amber-400">These settings cannot be scanned. Check them and estimate again.</span>
                 ) : (
                   <>Credits required: <span className="font-semibold text-blue-400">{displayCredits}</span></>
                 )}
@@ -429,7 +461,7 @@ export function SASTOptionsSidebar({
 
           {/* Run scan — allowed only after estimation process has been run this session */}
           <div className="p-6">
-            <h3 className="text-sm font-semibold text-zinc-200 mb-2">Run scan</h3>
+            <h3 className="text-sm font-semibold text-zinc-200 mb-2 flex items-center gap-1">Run scan <InfoTip id="scan.cfg.run" /></h3>
             {canRunScan ? (
               <div className="space-y-2">
                 <Button
@@ -464,6 +496,9 @@ export function SASTOptionsSidebar({
           <p className="text-zinc-300 text-center">
             Scan has started, this might take a while
           </p>
+          <div className="w-full mt-4">
+            <CancelScanButton type="sast" teamId={team_id} scanId={scan_id} scan={query.data} />
+          </div>
         </div>
       )}
 
@@ -487,34 +522,46 @@ export function SASTOptionsSidebar({
             <Button 
               variant="ghost" 
               size="sm"
-              onClick={async () => {
-                exportMutation.mutate();
-              }}
+              onClick={pdf.open}
+              disabled={pdf.pending}
+              data-testid="sidebar-download-report"
               className="w-full h-8 px-2 bg-zinc-700 hover:bg-zinc-600 text-white cursor-pointer hover:text-white"
             >
-              <Download className="size-4" />
-              <span className="ml-1">Download Scan Report</span>
+              {pdf.pending ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
+              <span className="ml-1">{pdf.pending ? "Building report..." : "Download Scan Report"}</span>
             </Button>
+            {pdf.dialog}
           </div>
         </div>
+      )}
+
+      {optionsSidebarState === "cancelled" && (
+        <CancelledScanPanel type="sast" teamId={team_id} scan={query.data} />
       )}
 
       {optionsSidebarState === "error" && (
         <div className="p-6 flex flex-col items-center justify-center min-h-[200px] space-y-4">
           <p className="text-red-400 text-center">
-            {error_message ?? "An error occurred during the scan. Please try again."}
+            {query.data?.scan_status === "failure" ? scanFailureMessage(query.data) : (error_message ?? "The request failed. Try again.")}
           </p>
-          <Button 
-            variant="ghost" 
-            size="sm"
-            onClick={() => {
-              // refresh the entire page to reset the state
-              window.location.reload();
-            }}
-            className="w-full h-8 px-2 bg-zinc-700 hover:bg-zinc-600 text-white cursor-pointer hover:text-white"
-          >
-            <span>Try Again</span>
-          </Button>
+          {query.data?.scan_status === "failure" ? (
+            <RunAgainButton type="sast" teamId={team_id} scan={query.data} />
+          ) : (
+            <Button 
+              variant="ghost" 
+              size="sm"
+              data-testid="scan-try-again"
+              onClick={() => {
+                // back to the view that matches the scan, with the form still filled in (no reload)
+                setErrorMessage(null);
+                setOptionsSidebarState(stateAfterError(query.data?.scan_status, true));
+                void query.refetch();
+              }}
+              className="w-full h-8 px-2 bg-zinc-700 hover:bg-zinc-600 text-white cursor-pointer hover:text-white"
+            >
+              <span>Try again</span>
+            </Button>
+          )}
         </div>
       )}
 

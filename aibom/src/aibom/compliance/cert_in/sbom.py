@@ -27,6 +27,7 @@ from aibom.compliance.cert_in.common import CERTIN_DISCLAIMER, load_ledger
 from aibom.compliance.cert_in.predicates import has_nonempty, prop
 from aibom.model.component import FrameworkComponent
 from aibom.model.result import ScanResult
+from aibom.sbom.frameworks_supply import has_license, has_supplier, has_unique_id
 
 _FW = "cert_in_sbom"
 
@@ -61,18 +62,20 @@ def _field_value(r: ScanResult, c: FrameworkComponent, rid: str) -> str | None:
         return str(c.version).strip() if has_nonempty(c.version) else None
     if rid == "T5-Component-Description":
         return prop(c, "sbom:description")
+    # Supplier, licence and unique identifier read the same facts as the NTIA
+    # checks and the SBOM page's element table (staging QA round 3, N-Q2-6): a purl
+    # is no supplier, a licence category ("not_declared") is no licence, a bom-ref
+    # is no unique identifier.
     if rid == "T5-Component-Supplier":
-        return (
-            prop(c, "sbom:purl")
-            or prop(c, "sbom:supplier")
-            or (str(c.purl).strip() if has_nonempty(c.purl) else None)
-            or (str(c.publisher).strip() if has_nonempty(c.publisher) else None)
-        )
+        return "yes" if has_supplier(c) else None
     if rid == "T5-Component-License":
-        return prop(c, "sbom:license") or prop(c, "sbom:license_type")
+        return "yes" if has_license(c) else None
     if rid == "T5-Component-Origin":
         return prop(c, "sbom:origin")
     if rid == "T5-Component-Dependencies":
+        graph = _bom_prop(r, "sbom:dependency_graph")
+        if graph is not None:  # the CycloneDX document's `dependencies` (FIX-C1)
+            return "yes" if graph == "complete" else None
         # Inventory of projected deps IS the dependency set of the scanned artifact.
         return "yes" if _sbom_components(r) else None
     if rid == "T5-Vulnerabilities":
@@ -102,11 +105,7 @@ def _field_value(r: ScanResult, c: FrameworkComponent, rid: str) -> str | None:
     if rid == "T5-Structured-Property":
         return prop(c, "sbom:structured")
     if rid == "T5-Unique-Identifier":
-        return (
-            prop(c, "sbom:purl")
-            or (str(c.purl).strip() if has_nonempty(c.purl) else None)
-            or (str(c.bom_ref).strip() if has_nonempty(c.bom_ref) else None)
-        )
+        return "yes" if has_unique_id(c) else None
     if rid == "T5-Automation-SPDX":
         return "yes" if _bom_prop(r, "sbom:automation_spdx") == "true" else None
     if rid == "T5-Automation-CycloneDX":
@@ -141,6 +140,10 @@ _BOM_LEVEL = frozenset(
 )
 
 
+# Facts the SBOM document carries per component (hashes): partial is a counted gap.
+_COUNTED = frozenset({"T5-Checksums-or-Hashes"})
+
+
 def _make_auto_check(
     *,
     missing: str,
@@ -156,6 +159,29 @@ def _make_auto_check(
             val = _field_value(r, comps[0], rid)
             if has_nonempty(val):
                 return PASS(f"{rid} present on SBOM scan metadata", _refs(comps))
+            if (
+                rid == "T5-Component-Dependencies"
+                and _bom_prop(r, "sbom:dependency_graph_source") == "declared"
+            ):
+                # review 6028132826 M1: only declared edges, part of the inventory
+                # reached -> PARTIAL, never a pass; the BOM graph shows it, so it is
+                # a gap with its counts, not "not BOM-evidenceable" (stg3 N-Q2-6)
+                reached = _bom_prop(r, "sbom:dependency_graph_reached") or "?"
+                if _bom_prop(r, "sbom:dependency_graph_flat") == "true":
+                    # QA round 3, N20: reachable, but not a dependency graph
+                    return FAIL(
+                        f"{rid}: partial — {reached} component(s), flat: every "
+                        "component is listed as a direct dependency of the subject "
+                        "and none has relationships of its own (no lock file "
+                        "resolved them)",
+                        _refs(comps),
+                    )
+                return FAIL(
+                    f"{rid}: partial — {reached} component(s) reachable through "
+                    "dependency edges the inventory tools declared; the rest are "
+                    "unknown (CycloneDX compositions: incomplete)",
+                    _refs(comps),
+                )
             if missing == "nbe":
                 return NOT_EVIDENCEABLE(
                     f"{rid}: not BOM-evidenceable from SBOM findings "
@@ -172,6 +198,17 @@ def _make_auto_check(
             else:
                 absent.append(c)
 
+        from_document = _bom_prop(r, "sbom:dependency_graph") is not None
+        if rid in _COUNTED and absent and from_document:
+            # read off the SBOM document, which carries the fact per component (or
+            # does not): a gap the element table shows, with its counts (N-Q2-6);
+            # finding rows alone (an older scan) cannot show it: NBE below
+            label = "partial" if present else "none"
+            return FAIL(
+                f"{rid}: {label} — {len(present)}/{len(comps)} dependenc(ies) "
+                f"carry it; {len(absent)} do not",
+                _refs(absent),
+            )
         if missing == "nbe":
             if not absent:
                 return PASS(

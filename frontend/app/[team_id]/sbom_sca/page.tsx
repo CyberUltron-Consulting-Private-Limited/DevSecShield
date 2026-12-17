@@ -29,8 +29,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
+import { RISK_TIER_LABELS, matchesRiskTier, postureSortValue, riskCellHint, riskCellNote, riskCellText, riskScopeNames, riskScopeText, riskTone, toneScore, triageScore } from "@/utils/riskPosture";
 import { Plus, MoreVertical, Pencil, Trash2, RefreshCcw, Loader2, Eye, Clock, CheckCircle, CalendarPlus, CalendarCheck, Search, X, GitBranch, FileArchive, MinusCircle, Shield, AlertTriangle, Activity, BookOpen, Crosshair, ChevronDown, ArrowUpDown, Check, Filter, DollarSign, TrendingUp, TrendingDown } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { singleFlight } from "@/utils/single_flight";
+import { useListTab } from "@/utils/useListTab";
 import {
   deleteSBOMSCAScan,
   getSBOMSCAScans,
@@ -40,7 +44,7 @@ import {
 import type { SCASBOMConversation } from "@/utils/backend_api";
 import type { SBOMSCADashboardData } from "@/utils/backend_api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
 import { showErrorToast } from "@/utils/error-handler";
 import { formatDateIst as formatDate, formatChartDateIst } from "@/utils/datetime";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -77,10 +81,11 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { IfAllowed } from "@/components/rbac/team-access";
 
-type ScanStatus = "pending" | "started" | "retry" | "failure" | "success" | "not_started";
+type ScanStatus = "pending" | "started" | "retry" | "failure" | "success" | "not_started" | "cancelled";
 
-/** Risk score tiers for filtering: Critical ≥9, High 7–9, Medium 5–7, Low <5 */
+/** Risk score tiers for filtering: on the 0-100 grade bands (utils/riskPosture.ts) */
 type RiskScoreFilter = "all" | "critical" | "high" | "medium" | "low";
 type TableSortBy =
   | "none"
@@ -109,19 +114,15 @@ const SORT_BY_LABELS: Record<TableSortBy, string> = {
   credits_asc: "Credits (low first)",
 };
 
+/** The score the Risk score filter reads: the scan's one 0-100 risk score (risk_posture), or the worst case of its
+ * guessed-version matches when that is higher (triagePosture: 1 confirmed Low + guessed Criticals is shown 4 · A and
+ * also listed under Critical); null: no score. */
 function getDisplayRiskScore(c: SCASBOMConversation): number | null {
-  if (c.average_risk_score == null) return null;
-  return Math.round(Math.min(10, Math.max(0, c.average_risk_score)) * 10) / 10;
+  return triageScore(c);
 }
 
 function matchesRiskScoreFilter(score: number | null, filter: RiskScoreFilter): boolean {
-  if (filter === "all") return true;
-  if (score == null) return false;
-  if (filter === "critical") return score >= 9;
-  if (filter === "high") return score >= 7 && score < 9;
-  if (filter === "medium") return score >= 5 && score < 7;
-  if (filter === "low") return score < 5;
-  return true;
+  return matchesRiskTier(score, filter);
 }
 
 // ─── Dashboard Tab ──────────────────────────────────────────────────────────────
@@ -218,7 +219,7 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
                 <AlertTriangle className="h-4 w-4 text-amber-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Total Vulnerabilities</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Total Vulnerabilities <InfoTip id="sbom.kpi.total" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_vulnerabilities}</p>
               </div>
             </div>
@@ -231,7 +232,7 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
                 <AlertTriangle className="h-4 w-4 text-red-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Critical Vulnerabilities</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Critical Vulnerabilities <InfoTip id="sbom.kpi.critical" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_critical_vulnerabilities}</p>
               </div>
             </div>
@@ -244,7 +245,7 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
                 <Shield className="h-4 w-4 text-red-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Policy Violations</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Policy Violations <InfoTip id="sbom.kpi.policy" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_policy_violations}</p>
               </div>
             </div>
@@ -257,7 +258,7 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
                 <BookOpen className="h-4 w-4 text-amber-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">License Risks</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">License Risks <InfoTip id="sbom.kpi.license_risks" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_license_risks}</p>
               </div>
             </div>
@@ -270,7 +271,7 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
                 <BookOpen className="h-4 w-4 text-red-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">High Risk Licenses</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">High Risk Licenses <InfoTip id="sbom.kpi.high_risk_licenses" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_high_risk_licenses}</p>
               </div>
             </div>
@@ -279,12 +280,15 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
         <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
           <CardContent className="p-0">
             <div className="flex flex-col items-start gap-2">
-              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${card.average_risk_score >= 7 ? "bg-red-500/15 dark:bg-red-500/10" : card.average_risk_score >= 5 ? "bg-amber-500/15 dark:bg-amber-500/10" : "bg-green-500/15 dark:bg-green-500/10"}`}>
-                <Activity className={`h-4 w-4 ${card.average_risk_score >= 7 ? "text-red-500" : card.average_risk_score >= 5 ? "text-amber-500" : "text-green-500"}`} />
+              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(toneScore(card)).box}`}>
+                <Activity className={`h-4 w-4 ${riskTone(toneScore(card)).icon}`} />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Avg Risk Score</p>
-                <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.average_risk_score.toFixed(1)}</p>
+                {/* the one risk score (0-100, grade, words) over the known vulnerabilities, as the rows and the PDF */}
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Risk score <InfoTip id="sbom.kpi.avg_risk" /></p>
+                <p className="text-xl font-bold text-zinc-900 dark:text-white" data-testid="sbom-kpi-risk-score">{riskCellText(card)}</p>
+                {riskCellHint(card) && <p className="text-[11px] text-zinc-500">{riskCellHint(card)}</p>}
+                {riskScopeText(card) && <p className="text-[11px] text-zinc-500" data-testid="risk-scope" title={riskScopeNames(card) ?? undefined}>{riskScopeText(card)}</p>}
               </div>
             </div>
           </CardContent>
@@ -296,7 +300,7 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
                 <Crosshair className="h-4 w-4 text-blue-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Reachable Issues</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Reachable Issues <InfoTip id="sbom.kpi.reachable" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_reachable_issues}</p>
               </div>
             </div>
@@ -307,7 +311,7 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
       {/* Section 1: Remediation Actions Required */}
       <Card className="border-zinc-200 dark:border-zinc-800">
         <CardHeader className="pb-2">
-          <CardTitle className="text-base">Remediation Actions Required</CardTitle>
+          <CardTitle className="text-base flex items-center gap-1">Remediation Actions Required <InfoTip id="sbom.chart.remediation" /></CardTitle>
           <CardDescription>Finding status breakdown (total: {remediation.total_findings})</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -346,7 +350,7 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="items-center pb-2">
-            <CardTitle className="text-base">Severity Distribution</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Severity Distribution <InfoTip id="sbom.chart.severity" /></CardTitle>
             <CardDescription>Critical / High / Medium / Low</CardDescription>
           </CardHeader>
           <CardContent>
@@ -367,7 +371,7 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
 
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Reachability Distribution</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Reachability Distribution <InfoTip id="sbom.chart.reachability" /></CardTitle>
             <CardDescription>Issues by reachability status</CardDescription>
           </CardHeader>
           <CardContent>
@@ -393,7 +397,7 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
 
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Vulnerability Trends Over Time</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Vulnerability Trends Over Time <InfoTip id="sbom.chart.trends" /></CardTitle>
             <CardDescription>By scan date</CardDescription>
           </CardHeader>
           <CardContent>
@@ -422,7 +426,7 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Licenses Distribution</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Licenses Distribution <InfoTip id="sbom.chart.licenses" /></CardTitle>
             <CardDescription>By license type</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -443,7 +447,7 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
 
         <Card className="border-zinc-200 dark:border-zinc-800 flex flex-col">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Top Vulnerabilities by Risk Score</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Top Vulnerabilities by Risk Score <InfoTip id="sbom.chart.top" /></CardTitle>
             <CardDescription>Sorted by impact</CardDescription>
           </CardHeader>
           <CardContent className="flex-1 min-h-0">
@@ -471,7 +475,7 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
 
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="items-center pb-2">
-            <CardTitle className="text-base">Average Risk Score per Reachability</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Average Risk Score per Reachability <InfoTip id="sbom.chart.risk_by_reach" /></CardTitle>
             <CardDescription>Weighted by impact</CardDescription>
           </CardHeader>
           <CardContent>
@@ -518,6 +522,7 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
               <Shield className="h-4 w-4 text-violet-600 dark:text-violet-400" />
             </div>
             Policy Compliance Data
+            <InfoTip id="sbom.chart.policy" />
           </CardTitle>
           <CardDescription>Issues by compliance standard</CardDescription>
         </CardHeader>
@@ -578,8 +583,12 @@ function SBOMSCAScanListDashboard({ dashboardData }: { dashboardData: SBOMSCADas
 
 // ─── Main Page ──────────────────────────────────────────────────────────────────
 
+const LIST_TABS = ["dashboard", "table"] as const;
+
 export default function SBOMSCAPage() {
   const router = useRouter();
+  // the Dashboard / Table tab lives in the URL (?tab=table), so Back from a scan's results returns to it (m4-5)
+  const [listTab, setListTab] = useListTab(LIST_TABS, "dashboard");
   const params = useParams();
   const team_id = params?.team_id as string;
   const [conversations, setConversations] = useState<SCASBOMConversation[]>([]);
@@ -616,7 +625,7 @@ export default function SBOMSCAPage() {
     mutationFn: ({ team_id, scan_id }: { team_id: number; scan_id: number }) => deleteSBOMSCAScan(team_id, scan_id),
     onSuccess: (data, variables) => {
       queryClient.invalidateQueries({ queryKey: ["sbom_sca-conversations", variables.team_id.toString()] });
-      toast.success("SCA + SBOM scan deleted successfully");
+      toast.success("SCA + SBOM scan deleted");
     },
     onError: (error) => { showErrorToast(error); },
   });
@@ -625,11 +634,13 @@ export default function SBOMSCAPage() {
     mutationFn: renameSBOMSCAScan,
     onSuccess: (data, variables) => {
       queryClient.invalidateQueries({ queryKey: ["sbom_sca-conversations", variables.team_id.toString()] });
-      toast.success("SCA + SBOM scan renamed successfully");
+      toast.success("SCA + SBOM scan renamed");
     },
     onError: (error) => { showErrorToast(error); },
   });
 
+  // One create per click burst (double-click, Enter twice): isPending disables Create only after a re-render.
+  const [createGuard] = useState(singleFlight);
   const createSBOMSCAScanMutation = useMutation({
     mutationFn: ({ team_id, title }: { team_id: number; title: string }) => createSBOMSCAScan(team_id, title),
     onSuccess: (scan_id, variables) => {
@@ -649,9 +660,10 @@ export default function SBOMSCAPage() {
       retry: { variant: "secondary" as const, className: "bg-yellow-500 hover:bg-yellow-600 text-white" },
       failure: { variant: "destructive" as const, className: "" },
       success: { variant: "default" as const, className: "bg-green-500 hover:bg-green-600 text-white" },
+      cancelled: { variant: "outline" as const, className: "text-amber-600 dark:text-amber-400" },
     };
     const config = variants[status];
-    const labels = { not_started: "Not Started", pending: "Pending", started: "Started", retry: "Retry", failure: "Failure", success: "Success" };
+    const labels = { not_started: "Not Started", pending: "Pending", started: "Started", retry: "Retry", failure: "Failure", success: "Success", cancelled: "Cancelled" };
     return <Badge variant={config.variant} className={config.className}>{labels[status]}</Badge>;
   };
 
@@ -674,7 +686,8 @@ export default function SBOMSCAPage() {
 
   const confirmCreate = () => {
     if (newScanTitle.trim() && team_id) {
-      createSBOMSCAScanMutation.mutate({ team_id: parseInt(team_id), title: newScanTitle.trim() });
+      if (!createGuard.tryStart()) return;
+      createSBOMSCAScanMutation.mutate({ team_id: parseInt(team_id), title: newScanTitle.trim() }, { onSettled: () => createGuard.done() });
     }
   };
 
@@ -695,8 +708,9 @@ export default function SBOMSCAPage() {
     .sort((a, b) => {
       if (sortBy === "created_asc") return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
       if (sortBy === "created_desc") return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-      const scoreA = getDisplayRiskScore(a) ?? -1;
-      const scoreB = getDisplayRiskScore(b) ?? -1;
+      // the score, then the uncapped weighted sum: scans the score cannot tell apart (4 Highs vs 1000) still sort
+      const scoreA = postureSortValue(a);
+      const scoreB = postureSortValue(b);
       if (sortBy === "risk_desc") return scoreB - scoreA;
       if (sortBy === "risk_asc") return scoreA - scoreB;
       const credA = a.estimated_credits != null ? Number(a.estimated_credits) : -1;
@@ -723,12 +737,14 @@ export default function SBOMSCAPage() {
           <div className="flex items-center justify-between mb-6">
             <div>
               <h1 className="text-3xl font-bold text-zinc-900 dark:text-white mb-2">SCA + SBOM Scans</h1>
-              <p className="text-zinc-600 dark:text-zinc-400">Manage and view all your SCA + SBOM scan conversations.</p>
+              <p className="text-zinc-600 dark:text-zinc-400">Manage and view all your SCA + SBOM scans.</p>
             </div>
             <div className="flex flex-row items-center gap-2">
+              <IfAllowed permission="scan.create">
               <Button className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer" onClick={() => setCreateDialogOpen(true)}>
                 <Plus className="h-4 w-4 mr-2" />New Scan
               </Button>
+              </IfAllowed>
               <Button className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer" onClick={() => queryClient.invalidateQueries({ queryKey: ["sbom_sca-conversations", team_id] })}>
                 <RefreshCcw className="h-4 w-4 mr-2" />Refresh
               </Button>
@@ -746,7 +762,7 @@ export default function SBOMSCAPage() {
             </div>
           ) : (
             /* Tabs: Dashboard & Table */
-            <Tabs defaultValue="dashboard" className="w-full">
+            <Tabs value={listTab} onValueChange={setListTab} className="w-full">
               <TabsList className="mb-4 bg-transparent">
                 <TabsTrigger value="dashboard" className="cursor-pointer data-[state=active]:bg-blue-600 data-[state=active]:text-white ">Dashboard</TabsTrigger>
                 <TabsTrigger value="table" className="cursor-pointer data-[state=active]:bg-blue-600 data-[state=active]:text-white ">Table</TabsTrigger>
@@ -770,6 +786,7 @@ export default function SBOMSCAPage() {
                       <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-400" />
                       <Input placeholder="Search by title..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="pl-9 h-9 cursor-text" />
                     </div>
+                    <InfoTip id="scan.filter.search" className="-ml-2" />
                     <Select value={statusFilter} onValueChange={setStatusFilter}>
                       <SelectTrigger className="h-9 min-w-[150px] cursor-pointer"><SelectValue placeholder="Scan status" /></SelectTrigger>
                       <SelectContent>
@@ -780,8 +797,10 @@ export default function SBOMSCAPage() {
                         <SelectItem value="retry">Retry</SelectItem>
                         <SelectItem value="success">Success</SelectItem>
                         <SelectItem value="failure">Failure</SelectItem>
+                        <SelectItem value="cancelled">Cancelled</SelectItem>
                       </SelectContent>
                     </Select>
+                    <InfoTip id="scan.status" className="-ml-2" />
 
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
@@ -805,6 +824,7 @@ export default function SBOMSCAPage() {
                           <ChevronDown className="h-3 w-3 opacity-70 shrink-0" />
                         </Button>
                       </DropdownMenuTrigger>
+                      <InfoTip id="scan.filter.risk" className="-ml-2" />
                       <DropdownMenuContent align="start" className="min-w-[180px]">
                         <DropdownMenuLabel className="text-xs font-normal text-zinc-500">Filter by risk score</DropdownMenuLabel>
                         <DropdownMenuSeparator />
@@ -814,19 +834,19 @@ export default function SBOMSCAPage() {
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("critical")}>
                           {riskScoreFilter === "critical" ? <Check className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4 text-red-500" />}
-                          Critical (≥9)
+                          {RISK_TIER_LABELS.critical}
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("high")}>
                           {riskScoreFilter === "high" ? <Check className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4 text-orange-500" />}
-                          High (7–9)
+                          {RISK_TIER_LABELS.high}
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("medium")}>
                           {riskScoreFilter === "medium" ? <Check className="h-4 w-4" /> : <Shield className="h-4 w-4 text-amber-500" />}
-                          Medium (5–7)
+                          {RISK_TIER_LABELS.medium}
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("low")}>
                           {riskScoreFilter === "low" ? <Check className="h-4 w-4" /> : <Shield className="h-4 w-4 text-blue-500" />}
-                          Low (&lt;5)
+                          {RISK_TIER_LABELS.low}
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
@@ -847,6 +867,7 @@ export default function SBOMSCAPage() {
                           <ChevronDown className="h-3 w-3 opacity-70 shrink-0" />
                         </Button>
                       </DropdownMenuTrigger>
+                      <InfoTip id="scan.filter.sort" className="-ml-2" />
                       <DropdownMenuContent align="start" className="min-w-[200px]">
                         <DropdownMenuLabel className="text-xs font-normal text-zinc-500">Sort by</DropdownMenuLabel>
                         <DropdownMenuSeparator />
@@ -892,9 +913,11 @@ export default function SBOMSCAPage() {
                 {conversations.length === 0 ? (
                   <div className="text-center py-12">
                     <p className="text-zinc-600 dark:text-zinc-400 mb-4">No scans yet. Create your first SCA + SBOM scan to get started.</p>
+                    <IfAllowed permission="scan.create">
                     <Button className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer" onClick={() => setCreateDialogOpen(true)}>
                       <Plus className="h-4 w-4 mr-2" />Create New Scan
                     </Button>
+                    </IfAllowed>
                   </div>
                 ) : filteredConversations.length === 0 ? (
                   <div className="text-center py-12">
@@ -908,15 +931,15 @@ export default function SBOMSCAPage() {
                         <TableHeader>
                           <TableRow>
                             <TableHead className="w-[160px] min-w-[120px]">Title</TableHead>
-                            <TableHead>Created at</TableHead>
-                            <TableHead>Last updated</TableHead>
-                            <TableHead>Scan status</TableHead>
-                            <TableHead className="w-[180px]">Vulnerabilities</TableHead>
-                            <TableHead className="w-[90px]">Risk score</TableHead>
-                            <TableHead className="w-[160px]">Repo / Source</TableHead>
-                            <TableHead className="w-[100px]">Branch</TableHead>
-                            <TableHead className="w-[90px]">Credits</TableHead>
-                            <TableHead>Owner</TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Created at <InfoTip id="scan.table.created" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Last updated <InfoTip id="scan.table.updated" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Scan status <InfoTip id="scan.status" /></span></TableHead>
+                            <TableHead className="w-[180px]"><span className="inline-flex items-center gap-1">Vulnerabilities <InfoTip id="sbom.table.vulns" /></span></TableHead>
+                            <TableHead className="w-[90px]"><span className="inline-flex items-center gap-1">Risk score <InfoTip id="sbom.table.risk" /></span></TableHead>
+                            <TableHead className="w-[160px]"><span className="inline-flex items-center gap-1">Repo / Source <InfoTip id="sbom.table.source" /></span></TableHead>
+                            <TableHead className="w-[100px]"><span className="inline-flex items-center gap-1">Branch <InfoTip id="scan.table.branch" /></span></TableHead>
+                            <TableHead className="w-[90px]"><span className="inline-flex items-center gap-1">Credits <InfoTip id="scan.table.credits" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Owner <InfoTip id="scan.table.owner" /></span></TableHead>
                             <TableHead className="text-right w-[80px]">Actions</TableHead>
                           </TableRow>
                         </TableHeader>
@@ -974,7 +997,12 @@ export default function SBOMSCAPage() {
                                 ) : "—"}
                               </TableCell>
                               <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm tabular-nums">
-                                {getDisplayRiskScore(conversation) != null ? getDisplayRiskScore(conversation) : "—"}
+                                {riskCellText(conversation)}
+                                {riskCellNote(conversation) && (
+                                  <span className="block text-[11px] text-amber-600 dark:text-amber-400" data-testid="sbom-row-unverified">
+                                    {riskCellNote(conversation)}
+                                  </span>
+                                )}
                               </TableCell>
                               <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm max-w-[160px]" title={conversation.repo_url ?? undefined}>
                                 {conversation.zip_file_used ? (
@@ -1024,7 +1052,7 @@ export default function SBOMSCAPage() {
                               <TableCell className="text-right">
                                 <DropdownMenu>
                                   <DropdownMenuTrigger asChild>
-                                    <Button variant="ghost" size="icon" className="h-8 w-8 cursor-pointer"><MoreVertical className="h-4 w-4" /></Button>
+                                    <Button variant="ghost" size="icon" className="h-8 w-8 cursor-pointer" aria-label={`Actions for ${conversation.title || `scan #${conversation.id}`}`}><MoreVertical className="h-4 w-4" /></Button>
                                   </DropdownMenuTrigger>
                                   <DropdownMenuContent align="end">
                                     {(conversation.scan_status?.toLowerCase() ?? "") === "success" && (
@@ -1035,12 +1063,16 @@ export default function SBOMSCAPage() {
                                     <DropdownMenuItem className="cursor-pointer" onClick={(e) => { e.stopPropagation(); setMetadataScan(conversation); setMetadataDialogOpen(true); }}>
                                       <Eye className="h-4 w-4 mr-2" />View metadata
                                     </DropdownMenuItem>
+                                    <IfAllowed permission="scan.update">
                                     <DropdownMenuItem className="cursor-pointer" onClick={() => handleRename(conversation)}>
-                                      <Pencil className="h-4 w-4 mr-2" />Rename
+                                      <Pencil className="h-4 w-4 mr-2" />Rename scan
                                     </DropdownMenuItem>
+                                    </IfAllowed>
+                                    <IfAllowed permission="scan.update">
                                     <DropdownMenuItem className="cursor-pointer" onClick={() => handleDelete(conversation)} variant="destructive">
-                                      <Trash2 className="h-4 w-4 mr-2" />Delete
+                                      <Trash2 className="h-4 w-4 mr-2" />Delete scan
                                     </DropdownMenuItem>
+                                    </IfAllowed>
                                   </DropdownMenuContent>
                                 </DropdownMenu>
                               </TableCell>
@@ -1062,11 +1094,12 @@ export default function SBOMSCAPage() {
       <Dialog open={renameDialogOpen} onOpenChange={setRenameDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Rename Conversation</DialogTitle>
-            <DialogDescription>Enter a new name for this conversation.</DialogDescription>
+            <DialogTitle>Rename scan</DialogTitle>
+            <DialogDescription>Enter a new name for this scan.</DialogDescription>
           </DialogHeader>
-          <div className="py-4">
-            <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Conversation name" onKeyDown={(e) => { if (e.key === "Enter") confirmRename(); }} />
+          <div className="py-4 space-y-2">
+            <FieldLabel htmlFor="rename-scan-title" infoId="scan.rename.title">Scan name</FieldLabel>
+            <Input id="rename-scan-title" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Scan name" onKeyDown={(e) => { if (e.key === "Enter") confirmRename(); }} />
           </div>
           <DialogFooter>
             <Button variant="outline" className="cursor-pointer" onClick={() => { setRenameDialogOpen(false); setNewName(""); }}>Cancel</Button>
@@ -1079,7 +1112,7 @@ export default function SBOMSCAPage() {
       <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Delete Conversation</DialogTitle>
+            <DialogTitle>Delete scan</DialogTitle>
             <DialogDescription>Are you sure you want to delete &quot;{selectedConversation?.title}&quot;? This action cannot be undone.</DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -1118,10 +1151,11 @@ export default function SBOMSCAPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create New Scan</DialogTitle>
-            <DialogDescription>Enter a title for your new SCA + SBOM scan conversation.</DialogDescription>
+            <DialogDescription>Enter a title for your new SCA + SBOM scan.</DialogDescription>
           </DialogHeader>
-          <div className="py-4">
-            <Input value={newScanTitle} onChange={(e) => setNewScanTitle(e.target.value)} placeholder="Scan title" onKeyDown={(e) => { if (e.key === "Enter") confirmCreate(); }} />
+          <div className="py-4 space-y-2">
+            <FieldLabel htmlFor="new-scan-title" infoId="scan.new.title">Scan title</FieldLabel>
+            <Input id="new-scan-title" value={newScanTitle} onChange={(e) => setNewScanTitle(e.target.value)} placeholder="Scan title" onKeyDown={(e) => { if (e.key === "Enter") confirmCreate(); }} />
           </div>
           <DialogFooter>
             <Button variant="outline" className="cursor-pointer" onClick={() => { setCreateDialogOpen(false); setNewScanTitle(""); }}>Cancel</Button>

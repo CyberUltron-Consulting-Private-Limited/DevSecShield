@@ -56,9 +56,12 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { useRouter, useSearchParams, useParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { getSBOMExportResults, updateScan, createTicket, toggleFindingState, postCertInAttestation, postCertInSign, getCertInVex, getCertInEvidencePack, type SbomScanDashboardData, type SbomFinding, type SbomScanMetadata, type ScanTicketingIntegrationSettings } from "@/utils/backend_api";
+import { updateScan, createTicket, toggleFindingState, postCertInAttestation, postCertInSign, getCertInEvidencePack, type SbomScanDashboardData, type SbomFinding, type SbomScanMetadata, type ScanTicketingIntegrationSettings } from "@/utils/backend_api";
+import { downloadDetachedBomSignature, downloadOutcome, downloadServedBom, downloadServedVex, signatureNote } from "@/utils/api/bomDownload";
 import { showErrorToast } from "@/utils/error-handler";
 import { filterFindingsByRelatedRefs } from "@/utils/relatedFindingMatch";
+import { overlayBomCompliance } from "@/utils/overlayBomCompliance";
+import SbomBillOfMaterialsTable from "@/components/sbom/SbomBillOfMaterialsTable";
 import {
   ChartContainer,
   ChartTooltip,
@@ -80,14 +83,20 @@ import {
   YAxis,
 } from "recharts";
 import { BarChart3, TrendingUp, Search, Filter, Check, X, ChevronDown } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
+import { useExportPdf } from "@/components/reports/ExportPdfDialog";
 import TicketingIntegrationsSettings from "@/components/ticketing-integrations-settings";
 import FindingSelectionMenu from "@/components/finding-selection-menu";
 import { ComplianceCoverage, type Compliance } from "@/components/ai-bom/AiBomVisualizations";
 import { FRAMEWORK_GROUPS_SBOM_WITH_INDIA } from "@/components/compliance/frameworkLabels";
+import { teamCompliance, type ComplianceApplicability } from "@/components/compliance/teamApplicability";
 import { RbiCsfRollup, type RbiCsfRollupData } from "@/components/rbi/RbiCsfRollup";
 import { CertInLanePosture } from "@/components/certin/CertInLanePosture";
+import { InfoTip } from "@/components/ui/info-tip";
+import { riskCellHint, riskCellText, riskTone, toneScore } from "@/utils/riskPosture";
 import { type CertInRollupData } from "@/components/certin/certinShared";
+import { RESULTS_HEADER } from "@/components/resultsHeaderLayout";
+import { percentHalfUp } from "@/utils/percent";
 
 // SBOM agent output format (from worker_sbom_agent_results_testing.json): array of flat vulnerability objects
 type OwaspOrCompliance = Record<string, string> | null | undefined;
@@ -169,10 +178,10 @@ function getReachabilityBoxClass(reachability: string | null | undefined): strin
 }
 
 function getRiskScoreBoxClass(score: number | null | undefined): string {
-  const s = score ?? 0;
-  if (s >= 4) return "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200";
-  if (s >= 3) return "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200";
-  if (s >= 2) return "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200";
+  const s = score ?? 0; // the CVSS filter tiers, 0-10 (#35)
+  if (s >= 9) return "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200";
+  if (s >= 7) return "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200";
+  if (s >= 4) return "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200";
   return "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200";
 }
 
@@ -208,6 +217,32 @@ const trendsChartConfig = {
   low: { label: "Low", color: "hsl(142 71% 45%)" },
 } satisfies ChartConfig;
 
+/** The SBOM compliance matrix: the frameworks that bind the team (server compliance_applicability) and chips named
+ * after them ("India / CERT-In" for a bank SEBI does not regulate); every framework and the pinned chips without a view. */
+export function SbomComplianceCoverage({ compliance, view, onAttest }: {
+  compliance: Compliance;
+  view?: ComplianceApplicability | null;
+  onAttest?: Parameters<typeof ComplianceCoverage>[0]["onAttest"];
+}) {
+  const team = teamCompliance(compliance, FRAMEWORK_GROUPS_SBOM_WITH_INDIA, view);
+  return (
+    <>
+      <ComplianceCoverage compliance={team.compliance} groups={team.groups} defaultGroup="all" onAttest={onAttest} />
+      {team.note && <p className="col-span-full -mt-4 text-xs text-zinc-500" data-testid="sbom-applicability-note">{team.note}</p>}
+    </>
+  );
+}
+
+/** What produced the findings: Syft / cdxgen inventory and Grype matches, deterministic; "agent" only when the optional
+ * LLM pass ran on them (``dss:llm_enrichment`` = applied; staging QA round 3, m-Q2-17). */
+export function analysisSubtitle(bom: unknown): string {
+  const props = ((bom as { metadata?: { properties?: { name?: string; value?: string }[] } } | null)?.metadata?.properties) ?? [];
+  const llm = props.find((p) => p?.name === "dss:llm_enrichment")?.value;
+  return llm === "applied"
+    ? "Dependency vulnerabilities from Grype, with an AI agent's mappings"
+    : "Deterministic analysis of dependency vulnerabilities (inventory tools and Grype; no AI agent)";
+}
+
 function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }) {
   const card = dashboard.card_data ?? {};
   const remediation = dashboard.remediation_actions_required ?? {};
@@ -241,22 +276,22 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
   const licensesTotal = LICENSE_CATEGORIES.reduce((a, k) => a + (Number(licenses[k]) || 0), 0) || 1;
 
   const totalFindings = remediation.total_findings ?? 0;
-  const fixedPct = totalFindings > 0 ? Math.round(((remediation.total_fixed ?? 0) / totalFindings) * 100) : 0;
-  const inProgressPct = totalFindings > 0 ? Math.round(((remediation.total_in_progress ?? 0) / totalFindings) * 100) : 0;
-  const notStartedPct = totalFindings > 0 ? Math.round(((remediation.total_not_started ?? 0) / totalFindings) * 100) : 0;
-  const ignoredPct = totalFindings > 0 ? Math.round(((remediation.total_ignored ?? 0) / totalFindings) * 100) : 0;
+  const fixedPct = totalFindings > 0 ? percentHalfUp((remediation.total_fixed ?? 0) / totalFindings) : 0;
+  const inProgressPct = totalFindings > 0 ? percentHalfUp((remediation.total_in_progress ?? 0) / totalFindings) : 0;
+  const notStartedPct = totalFindings > 0 ? percentHalfUp((remediation.total_not_started ?? 0) / totalFindings) : 0;
+  const ignoredPct = totalFindings > 0 ? percentHalfUp((remediation.total_ignored ?? 0) / totalFindings) : 0;
 
   return (
     <div className="space-y-6">
       {/* 1. Card data */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-8 gap-4">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardContent className="pt-4 pb-4 flex items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400">
               <AlertTriangle className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Total vulnerabilities</p>
+              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Total vulnerabilities <InfoTip id="sbom.res.kpi.total" /></p>
               <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">{card.total_vulnerabilities ?? 0}</p>
             </div>
           </CardContent>
@@ -267,7 +302,7 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
               <AlertCircle className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Critical</p>
+              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Critical <InfoTip id="sbom.res.kpi.critical" /></p>
               <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">{card.total_critical_vulnerabilities ?? 0}</p>
             </div>
           </CardContent>
@@ -278,7 +313,7 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
               <Scale className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Policy violations</p>
+              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Policy violations <InfoTip id="sbom.res.kpi.policy" /></p>
               <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">{card.total_policy_violations ?? 0}</p>
             </div>
           </CardContent>
@@ -289,7 +324,7 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
               <Shield className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">License risks</p>
+              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">License risks <InfoTip id="sbom.res.kpi.license_risks" /></p>
               <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">{card.total_license_risks ?? 0}</p>
             </div>
           </CardContent>
@@ -300,19 +335,24 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
               <Package className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">High-risk licenses</p>
+              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">High-risk licenses <InfoTip id="sbom.res.kpi.high_risk_licenses" /></p>
               <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">{card.total_high_risk_licenses ?? 0}</p>
             </div>
           </CardContent>
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardContent className="pt-4 pb-4 flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400">
-              <Target className="h-5 w-5" />
+            {/* the icon takes the score's band, grey while the score is only the worst case of unverified versions
+                (staging QA round 3, m-Q2-17: an F and an "Unverified" showed the same blue) */}
+            <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${riskTone(toneScore(card)).box}`}
+                 data-testid="sbom-res-risk-icon">
+              <Target className={`h-5 w-5 ${riskTone(toneScore(card)).icon}`} />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Avg risk score</p>
-              <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">{Number(card.average_risk_score ?? 0).toFixed(1)}</p>
+              {/* the scan's one risk score (0-100, grade, words), as its list row and its PDF */}
+              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Risk score <InfoTip id="sbom.res.kpi.avg_risk" /></p>
+              <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums" data-testid="sbom-res-risk-score">{riskCellText(card)}</p>
+              {riskCellHint(card) && <p className="text-[11px] text-zinc-500">{riskCellHint(card)}</p>}
             </div>
           </CardContent>
         </Card>
@@ -322,8 +362,19 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
               <Activity className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Reachable issues</p>
+              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Reachable issues <InfoTip id="sbom.res.kpi.reachable" /></p>
               <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">{card.total_reachable_issues ?? 0}</p>
+            </div>
+          </CardContent>
+        </Card>
+        <Card className="border-zinc-200 dark:border-zinc-800" data-testid="sbom-kpi-unverified">
+          <CardContent className="pt-4 pb-4 flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
+              <HelpCircle className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Unverified version <InfoTip id="sbom.res.kpi.unverified" /></p>
+              <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums" title="Matched on a version guessed from a manifest range; not counted in the totals">{card.total_unverified_version_findings ?? 0}</p>
             </div>
           </CardContent>
         </Card>
@@ -332,7 +383,7 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
       {/* 2. Remediation actions */}
       <Card className="border-zinc-200 dark:border-zinc-800">
         <CardHeader>
-          <CardTitle className="text-base">Remediation actions</CardTitle>
+          <CardTitle className="text-base flex items-center gap-1">Remediation actions <InfoTip id="sbom.res.remediation" /></CardTitle>
           <CardDescription>Finding status breakdown</CardDescription>
         </CardHeader>
         <CardContent>
@@ -367,6 +418,7 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
             <CardTitle className="text-base flex items-center gap-2">
               <AlertTriangle className="w-4 h-4" />
               Severity distribution
+              <InfoTip id="sbom.res.severity" />
             </CardTitle>
             <CardDescription>By impact level</CardDescription>
           </CardHeader>
@@ -392,6 +444,7 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
             <CardTitle className="text-base flex items-center gap-2">
               <BarChart3 className="w-4 h-4" />
               Reachability distribution
+              <InfoTip id="sbom.res.reachability" />
             </CardTitle>
             <CardDescription>Reachable vs not reachable</CardDescription>
           </CardHeader>
@@ -419,6 +472,7 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
           <CardTitle className="text-base flex items-center gap-2">
             <TrendingUp className="w-4 h-4" />
             Vulnerability trends over time
+            <InfoTip id="sbom.res.trends" />
           </CardTitle>
           <CardDescription>Findings by severity (by discovery date)</CardDescription>
         </CardHeader>
@@ -449,7 +503,7 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
         {/* 6. Licenses distribution (card with progress bars) */}
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Licenses Distribution</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Licenses Distribution <InfoTip id="sbom.res.licenses" /></CardTitle>
             <CardDescription>
               Distribution of dependencies by license type. Risk levels: Low (permissive, public domain, unknown), Medium (weak copyleft, creative commons, commercial), High (strong copyleft, network copyleft, source available).
             </CardDescription>
@@ -473,7 +527,7 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
         {/* 8. Average risk score per reachability */}
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader>
-            <CardTitle className="text-base">Average risk score per reachability</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Average risk score per reachability <InfoTip id="sbom.res.risk_by_reach" /></CardTitle>
             <CardDescription>Weighted average by reachability level</CardDescription>
           </CardHeader>
           <CardContent>
@@ -507,7 +561,7 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
       {/* 7. Top vulnerabilities by risk score */}
       <Card className="border-zinc-200 dark:border-zinc-800">
         <CardHeader>
-          <CardTitle className="text-base">Top vulnerabilities by risk score</CardTitle>
+          <CardTitle className="text-base flex items-center gap-1">Top vulnerabilities by risk score <InfoTip id="sbom.res.top" /></CardTitle>
           <CardDescription>Sorted by impact (descending)</CardDescription>
         </CardHeader>
         <CardContent>
@@ -570,6 +624,7 @@ function SbomResultsView({
   const [selectedFinding, setSelectedFinding] = useState<SbomFinding | null>(null);
   const [activeTab, setActiveTab] = useState<"results" | "ticketing">("results");
   const [jiraProjectId, setJiraProjectId] = useState("");
+  const [autoCreateTickets, setAutoCreateTickets] = useState(false);
   const [selectedRows, setSelectedRows] = useState<Set<number>>(new Set());
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set());
   const queryClient = useQueryClient();
@@ -585,12 +640,12 @@ function SbomResultsView({
     if (score == null) return false;
     if (filter === "critical") return score >= 9;
     if (filter === "high") return score >= 7 && score < 9;
-    if (filter === "medium") return score >= 5 && score < 7;
-    if (filter === "low") return score < 5;
+    if (filter === "medium") return score >= 4 && score < 7;
+    if (filter === "low") return score < 4;
     return true;
   }
   const RISK_SCORE_LABELS: Record<RiskScoreFilter, string> = {
-    all: "Risk score",
+    all: "CVSS",
     critical: "Critical",
     high: "High",
     medium: "Medium",
@@ -626,6 +681,14 @@ function SbomResultsView({
     list = list.filter((f) => matchesRiskScoreFilter(f.risk_score ?? null, filterRiskScore));
     return list;
   }, [findingsList, useFindings, findingsSearchQuery, relatedFindingRefs, filterImpact, filterRiskScore]);
+  const inventoryBom = useMemo(
+    () =>
+      overlayBomCompliance(
+        (scanMetadata as SbomScanMetadata | null)?.sbom_json,
+        (scanMetadata as SbomScanMetadata | null)?.sbom_compliance,
+      ),
+    [scanMetadata],
+  );
   const hasActiveFindingsFilters =
     findingsSearchQuery.trim() !== "" ||
     relatedFindingRefs.length > 0 ||
@@ -648,13 +711,16 @@ function SbomResultsView({
 
   const jiraFromSettings =
     integrationSettings && typeof integrationSettings === "object" && "jira" in integrationSettings
-      ? (integrationSettings.jira as { jira_project_id?: string } | undefined)
+      ? (integrationSettings.jira as { jira_project_id?: string; auto_create_tickets?: boolean } | undefined)
       : undefined;
   const initialJiraProjectId = jiraFromSettings?.jira_project_id ?? "";
 
   useEffect(() => {
     setJiraProjectId(initialJiraProjectId);
   }, [initialJiraProjectId]);
+  useEffect(() => {
+    setAutoCreateTickets(jiraFromSettings?.auto_create_tickets === true);
+  }, [jiraFromSettings?.auto_create_tickets]);
 
   const updateIntegrationMutation = useMutation({
     mutationFn: (payload: { integration_settings: ScanTicketingIntegrationSettings }) =>
@@ -725,22 +791,46 @@ function SbomResultsView({
     });
   };
 
+  // The server's signed CycloneDX document, byte for byte (GET /bom): the file bom_signature and X-ZS-Signature
+  // cover. A copy rebuilt here from scan_metadata.sbom_json had other bytes and none of the server's stamps.
+  const handleDownloadSbomJson = async () => {
+    const tid = parseInt(teamId ?? "0", 10);
+    if (!conversationId || Number.isNaN(tid) || tid <= 0) return;
+    try {
+      const saved = await downloadServedBom(tid, "sbom_sca", conversationId, "json");
+      const said = downloadOutcome("CycloneDX SBOM", saved);
+      toast[said.level](said.text);
+    } catch (err) {
+      showErrorToast(err, "Failed to download the CycloneDX SBOM");
+    }
+  };
+
   const handleDownloadVex = async () => {
     const tid = parseInt(teamId ?? "0", 10);
     if (!conversationId || Number.isNaN(tid)) return;
     try {
-      const cached = (scanMetadata as SbomScanMetadata | null)?.vex_json;
-      const vex = cached ?? (await getCertInVex(tid, "sbom_sca", conversationId));
-      downloadBlob(
-        new Blob([JSON.stringify(vex, null, 2)], { type: "application/json" }),
-        `sbom-vex-${conversationId}.json`,
-      );
-      toast.success("VEX downloaded");
+      // always the API, saved as served: it rebuilds a VEX stored by older rules and signs it like the BOM
+      const saved = await downloadServedVex(tid, "sbom_sca", conversationId);
+      const said = downloadOutcome("VEX", saved);
+      toast[said.level](said.text);
       queryClient.invalidateQueries({
         queryKey: ["sbom_sca-conversation-data", tid, conversationId],
       });
     } catch (err) {
       showErrorToast(err, "Failed to download VEX");
+    }
+  };
+
+  // the detached ES256 signature over the served CycloneDX JSON, what zs_bom_verify.py and POST /signature/verify
+  // check (staging QA round 3, m-Q2-11); the HMAC record stays available as the secondary item
+  const handleDownloadDetachedSignature = async () => {
+    const tid = parseInt(teamId ?? "0", 10);
+    if (!conversationId || Number.isNaN(tid)) return;
+    try {
+      const saved = await downloadDetachedBomSignature(tid, "sbom_sca", conversationId);
+      toast.success(`Signature downloaded (${saved.filename}, ${signatureNote(saved)})`);
+    } catch (err) {
+      showErrorToast(err, "Failed to download the ES256 signature");
     }
   };
 
@@ -858,6 +948,9 @@ function SbomResultsView({
         ticket_type: "jira",
         summary,
         description,
+        finding_ids: selectedFindingsList
+          .map((f) => ("id" in f ? f.id : undefined))
+          .filter((id): id is string => typeof id === "string" && id.length > 0),
       });
     },
     onMutate: () => {
@@ -889,12 +982,13 @@ function SbomResultsView({
 
   return (
     <div className="container mx-auto p-6 space-y-6">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
+      <div className={RESULTS_HEADER.row}>
+        <div className={RESULTS_HEADER.lead}>
           {(conversationId != null || teamId) && (
             <Button
               variant="outline"
               size="icon"
+                aria-label="Back"
               onClick={() => {
                 const backRoute =
                   origin === "chat" && teamId && conversationId != null
@@ -909,19 +1003,29 @@ function SbomResultsView({
               <ArrowLeft className="h-4 w-4" />
             </Button>
           )}
-          <div>
+          <div className={RESULTS_HEADER.title}>
             <h1 className="text-3xl font-bold text-zinc-900 dark:text-white">SCA + SBOM Scan Results</h1>
-            <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
-              Agent analysis of dependency vulnerabilities
+            <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1" data-testid="sbom-res-subtitle">
+              {analysisSubtitle((scanMetadata as SbomScanMetadata | null)?.sbom_json)}
             </p>
           </div>
         </div>
         {teamId && conversationId != null && (
-          <div className="flex items-center gap-2 flex-wrap justify-end">
+          <div className={RESULTS_HEADER.actions}>
+            <Button
+              variant="outline"
+              className="cursor-pointer"
+              onClick={() => void handleDownloadSbomJson()}
+              data-testid="sbom-download-bom"
+            >
+              <Download className="h-4 w-4 mr-2" />
+              Download SBOM
+            </Button>
             <Button
               variant="outline"
               className="cursor-pointer"
               onClick={() => void handleDownloadVex()}
+              data-testid="sbom-download-vex"
             >
               <Download className="h-4 w-4 mr-2" />
               VEX
@@ -929,10 +1033,24 @@ function SbomResultsView({
             <Button
               variant="outline"
               className="cursor-pointer"
-              onClick={() => void handleDownloadSignature()}
+              onClick={() => void handleDownloadDetachedSignature()}
+              title="The detached ES256 signature (DER) of the JSON BOM download: zs_bom_verify.py detached FILE FILE.sig"
+              data-testid="sbom-download-signature"
             >
               <Download className="h-4 w-4 mr-2" />
               Signature
+            </Button>
+            {/* a download like its neighbours, outlined with its icon (staging QA round 4 q2 m4-6: a bare ghost link
+                read as text, not a button); still secondary to the ES256 signature */}
+            <Button
+              variant="outline"
+              className="cursor-pointer text-zinc-600 dark:text-zinc-400"
+              onClick={() => void handleDownloadSignature()}
+              title="Secondary: the HMAC-SHA256 record the server keeps for the BOM (JSON)"
+              data-testid="sbom-download-hmac"
+            >
+              <Download className="h-4 w-4 mr-2" />
+              HMAC record
             </Button>
             <Button
               variant="outline"
@@ -1002,10 +1120,12 @@ function SbomResultsView({
         <TicketingIntegrationsSettings
           jiraProjectId={jiraProjectId}
           onJiraProjectIdChange={setJiraProjectId}
+          autoCreateTickets={autoCreateTickets}
+          onAutoCreateTicketsChange={setAutoCreateTickets}
           onSave={() => {
             updateIntegrationMutation.mutate({
               integration_settings: {
-                jira: { jira_project_id: jiraProjectId.trim() || null },
+                jira: { jira_project_id: jiraProjectId.trim() || null, auto_create_tickets: autoCreateTickets },
               },
             });
           }}
@@ -1023,7 +1143,7 @@ function SbomResultsView({
                   <Github className="h-5 w-5" />
                 </div>
                 <div className="min-w-0 flex-1 overflow-hidden">
-                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Repository</p>
+                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Repository <InfoTip id="results.meta.repository" /></p>
                   <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate" title={String(scanMetadata.repo_url)}>{String(scanMetadata.repo_url)}</p>
                 </div>
               </CardContent>
@@ -1036,7 +1156,7 @@ function SbomResultsView({
                   <GitBranch className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Branch</p>
+                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Branch <InfoTip id="results.meta.branch" /></p>
                   <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">{String(scanMetadata.branch)}</p>
                 </div>
               </CardContent>
@@ -1049,8 +1169,8 @@ function SbomResultsView({
                   <Archive className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Source</p>
-                  <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{scanMetadata.zip_file_used ? "ZIP upload" : "Repository"}</p>
+                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Source <InfoTip id="results.meta.source" /></p>
+                  <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{scanMetadata.zip_file_used ? "ZIP upload" : (scanMetadata as { sbom_file_used?: boolean | null }).sbom_file_used ? "SBOM file" : "Repository"}</p>
                 </div>
               </CardContent>
             </Card>
@@ -1063,10 +1183,9 @@ function SbomResultsView({
         typeof scanMetadata === "object" &&
         "sbom_compliance" in scanMetadata &&
         scanMetadata.sbom_compliance != null && (
-          <ComplianceCoverage
+          <SbomComplianceCoverage
             compliance={scanMetadata.sbom_compliance as Compliance}
-            groups={FRAMEWORK_GROUPS_SBOM_WITH_INDIA}
-            defaultGroup="all"
+            view={(scanMetadata as { compliance_applicability?: ComplianceApplicability | null }).compliance_applicability}
             onAttest={handleCertInAttest}
           />
         )}
@@ -1093,9 +1212,11 @@ function SbomResultsView({
           />
         )}
 
+      <SbomBillOfMaterialsTable bom={inventoryBom} onDownload={() => void handleDownloadSbomJson()} />
+
       <Card id="bom-findings">
         <CardHeader>
-          <CardTitle>Findings</CardTitle>
+          <CardTitle className="flex items-center gap-1">Findings <InfoTip id="results.findings" /></CardTitle>
           <CardDescription>
             {useFindings
               ? `${totalFindings} findings. Select rows to create Jira tickets; use Action to change finding state.`
@@ -1120,6 +1241,7 @@ function SbomResultsView({
                     aria-label="Search findings table"
                   />
                 </div>
+                <InfoTip id="sbom.res.search" className="-ml-2" />
                 <Select value={filterImpact} onValueChange={setFilterImpact}>
                   <SelectTrigger className="h-9 min-w-[150px] cursor-pointer">
                     <SelectValue placeholder="Impact" />
@@ -1132,6 +1254,7 @@ function SbomResultsView({
                     <SelectItem value="Low">Low</SelectItem>
                   </SelectContent>
                 </Select>
+                <InfoTip id="results.filter.impact" className="-ml-2" />
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button
@@ -1154,6 +1277,7 @@ function SbomResultsView({
                       <ChevronDown className="h-3 w-3 opacity-70 shrink-0" />
                     </Button>
                   </DropdownMenuTrigger>
+                  <InfoTip id="sbom.res.filter.risk" className="-ml-2" />
                   <DropdownMenuContent align="start" className="min-w-[180px]">
                     <DropdownMenuLabel className="text-xs font-normal text-zinc-500">Filter by risk score</DropdownMenuLabel>
                     <DropdownMenuSeparator />
@@ -1205,24 +1329,27 @@ function SbomResultsView({
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-[48px]">
-                      <Checkbox
-                        checked={filteredFindingsList.length > 0 && selectedRowIds.size === filteredFindingsList.length}
-                        onCheckedChange={toggleSelectAll}
-                        aria-label="Select all rows"
-                        className="cursor-pointer"
-                      />
+                    <TableHead className="w-[64px]">
+                      <div className="flex items-center gap-0.5">
+                        <Checkbox
+                          checked={filteredFindingsList.length > 0 && selectedRowIds.size === filteredFindingsList.length}
+                          onCheckedChange={toggleSelectAll}
+                          aria-label="Select all rows"
+                          className="cursor-pointer"
+                        />
+                        <InfoTip id="results.select_all" />
+                      </div>
                     </TableHead>
                     <TableHead className="min-w-[180px]">Title</TableHead>
-                    <TableHead className="min-w-[120px]">Dependency</TableHead>
-                    <TableHead className="min-w-[90px]">Impact</TableHead>
-                    <TableHead className="min-w-[90px] text-center">Risk score</TableHead>
-                    <TableHead className="min-w-[100px]">Status</TableHead>
-                    <TableHead className="min-w-[100px]">Reachability</TableHead>
-                    <TableHead className="min-w-[90px]">License</TableHead>
-                    <TableHead className="min-w-[80px] text-center">OWASP</TableHead>
-                    <TableHead className="min-w-[80px] text-center">Compliance</TableHead>
-                    <TableHead className="min-w-[100px] text-right">Actions</TableHead>
+                    <TableHead className="min-w-[120px]"><span className="inline-flex items-center gap-1">Dependency <InfoTip id="sbom.res.table.dependency" /></span></TableHead>
+                    <TableHead className="min-w-[90px]"><span className="inline-flex items-center gap-1">Impact <InfoTip id="results.table.impact" /></span></TableHead>
+                    <TableHead className="min-w-[90px] text-center"><span className="inline-flex items-center gap-1">CVSS <InfoTip id="sbom.res.table.risk" /></span></TableHead>
+                    <TableHead className="min-w-[100px]"><span className="inline-flex items-center gap-1">Status <InfoTip id="results.table.status" /></span></TableHead>
+                    <TableHead className="min-w-[100px]"><span className="inline-flex items-center gap-1">Reachability <InfoTip id="sbom.res.table.reachability" /></span></TableHead>
+                    <TableHead className="min-w-[90px]"><span className="inline-flex items-center gap-1">License <InfoTip id="sbom.res.table.license" /></span></TableHead>
+                    <TableHead className="min-w-[80px] text-center"><span className="inline-flex items-center gap-1">OWASP <InfoTip id="results.table.owasp" /></span></TableHead>
+                    <TableHead className="min-w-[80px] text-center"><span className="inline-flex items-center gap-1">Compliance <InfoTip id="results.table.compliance" /></span></TableHead>
+                    <TableHead className="min-w-[100px] text-right"><span className="inline-flex items-center gap-1">Actions <InfoTip id="results.finding.action" /></span></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -1243,7 +1370,8 @@ function SbomResultsView({
                         key={f.id}
                         className={`hover:bg-zinc-50 dark:hover:bg-zinc-800/50 ${selectedRowIds.has(f.id) ? "bg-zinc-100 dark:bg-zinc-800/70" : ""}`}
                       >
-                        <TableCell onClick={(e) => e.stopPropagation()} className="w-[48px]">
+                        <TableCell onClick={(e) => e.stopPropagation()} className="w-[64px]">
+                          {/* infotip-shared: row selection, explained by the (i) on the select-all box in the header */}
                           <Checkbox
                             checked={selectedRowIds.has(f.id)}
                             onCheckedChange={() => toggleFindingRowSelection(f.id)}
@@ -1259,6 +1387,20 @@ function SbomResultsView({
                           >
                             {(f.title ?? "").trim() || "Untitled"}
                           </button>
+                          {f.version_guessed_from ? (
+                            <Badge
+                              variant="outline"
+                              className="ml-2 border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                              title={
+                                f.version_guessed_from.startsWith("ref ")
+                                  ? `Uses ${f.version_guessed_from.slice(4)}; not counted in the totals. Pin it to a commit SHA or a fixed version and rescan.`
+                                  : `Matched on the lower bound of the manifest range ${f.version_guessed_from}; not counted in the totals. Pin the dependency and rescan.`
+                              }
+                              data-testid="sbom-finding-unverified"
+                            >
+                              Unverified version
+                            </Badge>
+                          ) : null}
                         </TableCell>
                         <TableCell className="text-sm text-zinc-600 dark:text-zinc-400 max-w-[120px] truncate" title={f.dependency ?? undefined}>
                           {(f.dependency ?? "").trim() || "—"}
@@ -1269,7 +1411,7 @@ function SbomResultsView({
                         <TableCell className="text-center">
                           <span
                             className={`inline-flex items-center justify-center min-w-9 px-2 py-1 rounded-md text-xs font-semibold tabular-nums ${getRiskScoreBoxClass(f.risk_score)}`}
-                            title="Risk score"
+                            title="CVSS"
                           >
                             {f.risk_score ?? "—"}
                           </span>
@@ -1307,6 +1449,7 @@ function SbomResultsView({
                         </TableCell>
                         <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
                           <DropdownMenu>
+                            {/* infotip-shared: explained by the (i) on the Actions column header */}
                             <DropdownMenuTrigger asChild>
                               <Button variant="outline" size="sm" className="cursor-pointer gap-1.5 h-8 shrink-0" aria-label="Finding actions">
                                 <Pencil className="h-3.5 w-3.5 opacity-70" />
@@ -1339,19 +1482,22 @@ function SbomResultsView({
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-[48px]">
-                      <Checkbox
-                        checked={vulnerabilities.length > 0 && selectedRows.size === vulnerabilities.length}
-                        onCheckedChange={toggleSelectAll}
-                        aria-label="Select all rows"
-                        className="cursor-pointer"
-                      />
+                    <TableHead className="w-[64px]">
+                      <div className="flex items-center gap-0.5">
+                        <Checkbox
+                          checked={vulnerabilities.length > 0 && selectedRows.size === vulnerabilities.length}
+                          onCheckedChange={toggleSelectAll}
+                          aria-label="Select all rows"
+                          className="cursor-pointer"
+                        />
+                        <InfoTip id="sbom.res.vuln.select" />
+                      </div>
                     </TableHead>
-                    <TableHead className="w-[280px]">Vulnerability</TableHead>
-                    <TableHead className="w-[200px]">Dependencies</TableHead>
-                    <TableHead className="w-[80px] text-center">OWASP Top 10</TableHead>
-                    <TableHead className="w-[80px] text-center">Compliance Controls</TableHead>
-                    <TableHead className="w-[100px]">Impact</TableHead>
+                    <TableHead className="w-[280px]"><span className="inline-flex items-center gap-1">Vulnerability <InfoTip id="sbom.res.vuln.title" /></span></TableHead>
+                    <TableHead className="w-[200px]"><span className="inline-flex items-center gap-1">Dependencies <InfoTip id="sbom.res.vuln.deps" /></span></TableHead>
+                    <TableHead className="w-[80px] text-center"><span className="inline-flex items-center gap-1">OWASP Top 10 <InfoTip id="results.table.owasp" /></span></TableHead>
+                    <TableHead className="w-[80px] text-center"><span className="inline-flex items-center gap-1">Compliance Controls <InfoTip id="results.table.compliance" /></span></TableHead>
+                    <TableHead className="w-[100px]"><span className="inline-flex items-center gap-1">Impact <InfoTip id="results.table.impact" /></span></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -1374,7 +1520,8 @@ function SbomResultsView({
                           key={idx}
                           className={`cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800/50 ${selectedRows.has(idx) ? "bg-zinc-100 dark:bg-zinc-800/70" : ""}`}
                         >
-                          <TableCell onClick={(e) => e.stopPropagation()} className="w-[48px]">
+                          <TableCell onClick={(e) => e.stopPropagation()} className="w-[64px]">
+                            {/* infotip-shared: row selection, explained by the (i) on the select-all box in the header */}
                             <Checkbox
                               checked={selectedRows.has(idx)}
                               onCheckedChange={() => toggleRowSelection(idx)}
@@ -1615,27 +1762,16 @@ export default function SbomResults({ data, conversationId, teamId, dashboard, f
   const searchParams = useSearchParams();
   const origin = searchParams.get("origin");
 
-  const exportMutation = useMutation({
-    mutationFn: () => {
-      const tid = teamId ? parseInt(teamId, 10) : NaN;
-      if (conversationId == null || Number.isNaN(tid)) throw new Error("Missing team or scan");
-      return getSBOMExportResults(tid, conversationId);
-    },
-    onSuccess: (blob) => {
-      const url = URL.createObjectURL(new Blob([blob], { type: "application/pdf" }));
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `sbom_sca_scan_${conversationId}_report.pdf`;
-      a.click();
-      URL.revokeObjectURL(url);
-    },
-    onError: (err) => {
-      showErrorToast(err, "Failed to download scan report");
-    },
+  // The PDF report: its options in a dialog that shows a refused build itself and says the outcome once
+  // (components/reports/ExportPdfDialog.tsx). The file keeps its name.
+  const pdf = useExportPdf({
+    teamId: teamId ? parseInt(teamId, 10) : 0,
+    target: { family: "scan", type: "sbom_sca", scanId: conversationId ?? 0 },
+    fileName: `sbom_sca_scan_${conversationId}_report.pdf`,
+    successText: "SCA + SBOM report downloaded",
   });
-
-  const handleDownloadReport = () => exportMutation.mutate();
-  const isExporting = exportMutation.isPending;
+  const handleDownloadReport = pdf.open;
+  const isExporting = pdf.pending;
 
   const hasFindings = findings && findings.length > 0;
   const hasData = data != null && (!Array.isArray(data) || data.length > 0);
@@ -1644,12 +1780,13 @@ export default function SbomResults({ data, conversationId, teamId, dashboard, f
   if (isEmpty) {
     return (
       <div className="container mx-auto p-6 space-y-6">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-4">
+        <div className={RESULTS_HEADER.row}>
+          <div className={RESULTS_HEADER.lead}>
             {(conversationId != null || teamId) && (
               <Button
                 variant="outline"
                 size="icon"
+                aria-label="Back"
                 onClick={() => {
                   const backRoute =
                     origin === "chat" && teamId && conversationId != null
@@ -1664,7 +1801,7 @@ export default function SbomResults({ data, conversationId, teamId, dashboard, f
                 <ArrowLeft className="h-4 w-4" />
               </Button>
             )}
-            <h1 className="text-3xl font-bold text-zinc-900 dark:text-white">SCA + SBOM Scan Results</h1>
+            <h1 className="min-w-0 break-words text-3xl font-bold text-zinc-900 dark:text-white">SCA + SBOM Scan Results</h1>
           </div>
           {teamId && conversationId != null && (
             <Button
@@ -1686,23 +1823,26 @@ export default function SbomResults({ data, conversationId, teamId, dashboard, f
     );
   }
 
-  const vulnerabilities = (Array.isArray(data) ? data : []) as SbomAgentVulnerability[];
+  const vulnerabilities = (Array.isArray(data) ? data : []).filter((row) => !(row as { inventory_only?: unknown } | null)?.inventory_only) as SbomAgentVulnerability[]; // packages with no known vulnerability are the bill of materials, not findings (#46)
 
   return (
-    <SbomResultsView
-      vulnerabilities={vulnerabilities}
-      findings={findings}
-      conversationId={conversationId}
-      teamId={teamId}
-      origin={origin}
-      router={router}
-      onDownloadReport={teamId && conversationId != null ? handleDownloadReport : undefined}
-      isExporting={isExporting}
-      dashboard={dashboard}
-      scanMetadata={scanMetadata}
-      integrationSettings={integrationSettings}
-      onIntegrationSettingsUpdated={onIntegrationSettingsUpdated}
-      onFindingsUpdated={onFindingsUpdated}
-    />
+    <>
+      <SbomResultsView
+        vulnerabilities={vulnerabilities}
+        findings={findings}
+        conversationId={conversationId}
+        teamId={teamId}
+        origin={origin}
+        router={router}
+        onDownloadReport={teamId && conversationId != null ? handleDownloadReport : undefined}
+        isExporting={isExporting}
+        dashboard={dashboard}
+        scanMetadata={scanMetadata}
+        integrationSettings={integrationSettings}
+        onIntegrationSettingsUpdated={onIntegrationSettingsUpdated}
+        onFindingsUpdated={onFindingsUpdated}
+      />
+      {pdf.dialog}
+    </>
   );
 }

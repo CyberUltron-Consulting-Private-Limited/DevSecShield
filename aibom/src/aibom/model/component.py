@@ -145,6 +145,13 @@ class Considerations(BaseModel):
     technical_limitations: list[str] = Field(default_factory=list)
     ethical_considerations: list[EthicalConsideration] = Field(default_factory=list)
     fairness_assessments: list[FairnessAssessment] = Field(default_factory=list)
+    # Uses the model's licence or provider excludes (CERT-In Table 10 "Out of Scope
+    # Usage"). CycloneDX 1.6 has no field of its own for them: the serializer writes
+    # each as a ``technicalLimitations`` entry starting "Out of scope: ".
+    out_of_scope: list[str] = Field(default_factory=list)
+    # True when the scanner filled this block from known facts (model KB, the
+    # serving graph, the reference itself), not from an author's model card.
+    derived: bool = False
 
 
 class PedigreeAncestor(BaseModel):
@@ -281,6 +288,21 @@ class ModelComponent(_BaseComponent):
     model_card: ModelCard = Field(
         default_factory=ModelCard,
         description="Model card, incl. clinical extensions.",
+    )
+
+
+#: ``model:reference_type`` values of a model NAMED but not used by the scanned
+#: application: listed in a catalog / doc / example file, or only in test code.
+MENTION_REFERENCE_TYPES = frozenset({"catalog", "test"})
+
+
+def is_model_mention(comp: object) -> bool:
+    """A model reference kept in the BOM for completeness that the application does
+    not use (``model:reference_type`` catalog / test). Findings, the score, the
+    compliance checks and the reports count models in use only."""
+    return getattr(comp, "kind", None) == "model" and (
+        (getattr(comp, "properties", None) or {}).get("model:reference_type")
+        in MENTION_REFERENCE_TYPES
     )
 
 

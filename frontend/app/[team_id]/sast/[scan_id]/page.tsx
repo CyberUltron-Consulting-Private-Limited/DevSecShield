@@ -14,8 +14,8 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getSastConversationMessages } from "@/utils/backend_api";
 import { useParams } from "next/navigation";
-import { toast } from "sonner";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ReadOnlyGate } from "@/components/rbac/team-access";
 
 const dashboardCards = [
   {
@@ -117,9 +117,9 @@ export default function SASTPage() {
   const isInProgress = scan_status === "pending" || scan_status === "started";
 
   return (
-    <div className="flex h-screen">
+    <div className="flex flex-col md:flex-row h-screen overflow-y-auto md:overflow-hidden">
       {/* Main Content Area */}
-      <div className="flex-1 bg-white dark:bg-zinc-900 overflow-auto flex flex-col">
+      <div className="flex-1 min-h-[75vh] md:min-h-0 min-w-0 bg-white dark:bg-zinc-900 overflow-auto flex flex-col">
         <div className="mx-auto flex-1 w-full">
           <ChatWindow
             query={query}
@@ -129,7 +129,9 @@ export default function SASTPage() {
       </div>
 
       {/* Right Sidebar - SAST Options */}
+      <ReadOnlyGate permission="scan.run" className="contents">
       <SASTOptionsSidebar query={query} app_lang={app_lang} setAppLang={setAppLang} mode={mode} setMode={setMode} repo_url={repo_url} setRepoUrl={setRepoUrl} PAT={PAT} setPAT={setPAT} branch={branch} setBranch={setBranch} />
+      </ReadOnlyGate>
     </div>
   );
 }

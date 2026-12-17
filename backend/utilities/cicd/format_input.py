@@ -4,6 +4,8 @@ from backend.utilities.db.s3_utils import upload_file
 from io import BytesIO
 from rich.console import Console
 from backend.utilities.scan.sanitize_path_patterns import sanitize_path_patterns
+from backend.utilities.scan.path_patterns import cicd_sast_excludes
+from backend.utilities.log_redaction import safe_repr
 console = Console()
 
 # SECURITY: Maximum upload size (50MB)
@@ -84,6 +86,14 @@ async def format_cicd_input(
         
         validated_file_content = await validate_zip_file(uploaded_file)
         bytes_io_zip_file_object = BytesIO(validated_file_content)
+
+        # Refuse a SAST exclude matching every file before the zip is stored (pre-#443 excludes are translated first)
+        sast_excludes = None
+        if scan_type == "sast" and isinstance((scan_settings or {}).get("sast"), dict):
+            try:
+                sast_excludes = cicd_sast_excludes(scan_settings["sast"])
+            except ValueError as e:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
         
         s3_upload_response = upload_file(bytes_io_zip_file_object)
         if not s3_upload_response:
@@ -100,24 +110,33 @@ async def format_cicd_input(
                 if sast_scan_settings is None:
                     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Sast scan settings not found")
                 cicd_kwargs["app_lang"] = sast_scan_settings.get("app_lang")
-                cicd_kwargs["exclude_path_arrays"] = sanitize_path_patterns(sast_scan_settings.get("exclude_path_arrays")) if sast_scan_settings.get("exclude_path_arrays") else None
+                # saved before #443: translated to what they skipped then (checked above, before the upload)
+                cicd_kwargs["exclude_path_arrays"] = sanitize_path_patterns(sast_excludes) if sast_excludes else None
                 
-                console.print(f"Cicd kwargs assembled successfully: {cicd_kwargs}",style="dim bold yellow")
+                console.print(f"Cicd kwargs assembled successfully: {safe_repr(cicd_kwargs)}", style="dim bold yellow",
+                              markup=False)
                 return cicd_kwargs
             case "cbom":
                 cbom_scan_settings: dict | None = scan_settings.get("cbom") if scan_settings else None
                 cicd_kwargs["scan_binaries"] = cbom_scan_settings.get("scan_binaries", False) if cbom_scan_settings else False
+                # Sent only when on (as the code-scan path): a default CI scan's kwargs stay what an older worker accepts.
+                if cbom_scan_settings and cbom_scan_settings.get("include_vendored") is True:
+                    cicd_kwargs["include_vendored"] = True
 
-                console.print(f"Cicd kwargs assembled successfully: {cicd_kwargs}",style="dim bold yellow")
+                console.print(f"Cicd kwargs assembled successfully: {safe_repr(cicd_kwargs)}", style="dim bold yellow",
+                              markup=False)
                 return cicd_kwargs
             case "ai_bom":
                 ai_bom_scan_settings: dict | None = scan_settings.get("ai_bom") if scan_settings else None
                 cicd_kwargs["scan_binaries"] = ai_bom_scan_settings.get("scan_binaries", False) if ai_bom_scan_settings else False
 
-                console.print(f"Cicd kwargs assembled successfully: {cicd_kwargs}",style="dim bold yellow")
+                console.print(f"Cicd kwargs assembled successfully: {safe_repr(cicd_kwargs)}", style="dim bold yellow",
+                              markup=False)
                 return cicd_kwargs
 
                 
+    except HTTPException:
+        raise  # a refusal (400) stays one, not a 500
     except Exception as e:
         console.print(f"Error in format_cicd_input: {e}",style="bold red")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Error in format_cicd_input: {e}")

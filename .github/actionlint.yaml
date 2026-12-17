@@ -1,0 +1,3 @@
+# Every workflow runs on GitHub-hosted runners (deploy/staging/README.md, "Runners"): no self-hosted runner labels.
+self-hosted-runner:
+  labels: []

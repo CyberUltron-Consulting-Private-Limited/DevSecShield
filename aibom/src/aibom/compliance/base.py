@@ -18,16 +18,19 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
-from aibom.emit._disclaimer import ADVISORY_DISCLAIMER
+from aibom.emit._disclaimer import ADVISORY_DISCLAIMER, CBOM_DISCLAIMER
 from aibom.model.component import (
+    CloudServiceComponent,
     DatasetComponent,
+    EndpointComponent,
     FrameworkComponent,
     InfraComponent,
     ModelComponent,
     ServiceComponent,
     is_deidentified,
+    is_model_mention,
 )
 from aibom.model.result import (
     REL_DEPENDS_ON,
@@ -39,6 +42,7 @@ from aibom.model.result import (
 
 __all__ = [
     "ADVISORY_DISCLAIMER",
+    "CBOM_DISCLAIMER",
     "Verdict",
     "Requirement",
     "CheckResult",
@@ -53,8 +57,13 @@ __all__ = [
     "NA",
     "OUT_OF_SCOPE",
     "NOT_EVIDENCEABLE",
+    "healthcare_profile",
+    "vendor_accountability",
     "models",
     "clinical_models",
+    "unidentified_models",
+    "needs_identification",
+    "UNIDENTIFIED_NOTE",
     "datasets",
     "frameworks",
     "services",
@@ -65,6 +74,7 @@ __all__ = [
     "deployed_sites",
     "depends_on_frameworks",
     "is_deidentified",
+    "external_serving_services",
     "has_license",
 ]
 
@@ -86,6 +96,22 @@ class Requirement:
     framework: str  # canonical key, e.g. "hipaa", "eu_ai_act_annexIV"
     title: str
     source: str  # citation, e.g. "Annex IV §2 / Art 10"
+    # The healthcare profile's wording (BAA, MDR, PHI), shown only for an AI BOM
+    # with clinical / regulatory metadata; every other AI BOM gets ``title``.
+    healthcare_title: str | None = None
+    healthcare_source: str | None = None
+
+    def title_for(self, r: object) -> str:
+        """The title shown for this scan's profile."""
+        if self.healthcare_title and healthcare_profile(r):
+            return self.healthcare_title
+        return self.title
+
+    def source_for(self, r: object) -> str:
+        """The citation shown for this scan's profile."""
+        if self.healthcare_source and healthcare_profile(r):
+            return self.healthcare_source
+        return self.source
 
 
 @dataclass(frozen=True)
@@ -177,6 +203,57 @@ def OUT_OF_SCOPE(evidence: str, refs: list[str] | None = None) -> CheckResult:
     return CheckResult("out_of_scope", evidence, tuple(refs or ()))
 
 
+def vendor_accountability(r: ScanResult, ms: list[ModelComponent]) -> CheckResult:
+    """Outside the healthcare profile: is each externally-served model's vendor
+    contractually accountable (a DPA / outsourcing agreement)? A service node that
+    records the contract (``service:dpa``, ``service:contract`` or ``service:baa``
+    = ``"true"``) passes. The contract itself is never visible in code, so without
+    that fact the requirement needs evidence (attestable), never a fail."""
+    served = [m for m in ms if external_serving_services(r, m)]
+    if not served:
+        return NA("no externally-served models to assess vendor accountability")
+    keys = ("service:dpa", "service:contract", "service:baa")
+
+    def self_hosted(m: ModelComponent) -> bool:
+        # every service outside the machine is a self-hosted model server (a remote
+        # Ollama): there is no vendor; who operates the host is the evidence
+        # (review 6063080163 of #498, m3)
+        return all(
+            (s.properties or {}).get("service:kind") == "model_server"
+            for s in external_serving_services(r, m)
+        )
+
+    missing = [
+        m
+        for m in served
+        if not any(
+            (s.properties or {}).get(k) == "true"
+            for s in external_serving_services(r, m)
+            for k in keys + ("service:operator_attested",)
+        )
+    ]
+    if not missing:
+        return PASS(
+            "every externally-served model's vendor records a contract "
+            "(DPA / outsourcing agreement) or its self-hosted operator",
+            [m.bom_ref for m in served],
+        )
+    hosted = [m.bom_ref for m in missing if self_hosted(m)]
+    vendor = [m.bom_ref for m in missing if not self_hosted(m)]
+    parts = []
+    if vendor:
+        parts.append(
+            f"{len(vendor)} served model(s): the vendor contract (DPA / outsourcing "
+            "agreement) is not visible in code; attach it as evidence"
+        )
+    if hosted:
+        parts.append(
+            f"{len(hosted)} model(s) on a self-hosted model server: no vendor; attest "
+            "who operates the host and its access controls (hosting evidence)"
+        )
+    return NOT_EVIDENCEABLE("; ".join(parts), vendor + hosted)
+
+
 def NOT_EVIDENCEABLE(evidence: str, refs: list[str] | None = None) -> CheckResult:
     """Process evidence a BOM scan cannot see (attestable -> pass_with_evidence)."""
     return CheckResult("not_bom_evidenceable", evidence, tuple(refs or ()))
@@ -187,8 +264,127 @@ def NOT_EVIDENCEABLE(evidence: str, refs: list[str] | None = None) -> CheckResul
 # --------------------------------------------------------------------------- #
 
 
+def healthcare_profile(r: object) -> bool:
+    """An AI BOM with clinical / regulatory healthcare metadata: the one profile whose
+    reports may use healthcare terms (BAA, MDR, PHI, HIPAA, FDA). The same test as
+    the disclaimer's (``emit/_disclaimer.disclaimer_of``)."""
+    # imported here: the module import line above is #484's verbatim (one merge, no
+    # conflict)
+    from aibom.emit._disclaimer import HEALTHCARE_AIBOM_DISCLAIMER, disclaimer_of
+
+    return disclaimer_of(r) == HEALTHCARE_AIBOM_DISCLAIMER
+
+
 def models(r: ScanResult) -> list[ModelComponent]:
-    return [c for c in r.components if isinstance(c, ModelComponent)]
+    """The models the application uses (catalog / test mentions are not checked)."""
+    return [
+        c
+        for c in r.components
+        if isinstance(c, ModelComponent) and not is_model_mention(c)
+    ]
+
+
+def model_components(r: ScanResult) -> list[Any]:
+    """Every model component the BOM lists as ``machine-learning-model``: the models the
+    application uses and every weight file (QA stg3 Q3-05: the licence, model-card and
+    integrity checks read the one model in use while the BOM listed four unlicensed,
+    uncarded weight files). The checks' counts then match the BOM's "Models"."""
+    files = [c for c in r.components if getattr(c, "kind", None) == "model_file"]
+    return [*models(r), *files]
+
+
+_PARENTS: dict[tuple[int, int, int], dict[str, list[ModelComponent]]] = {}
+
+
+def _parent_models(r: ScanResult, comp: Any) -> list[ModelComponent]:
+    """The models in use that depend on a weight file (an edge from the model). One
+    index per result (the checks ask for every weight file: a scan per call was
+    quadratic on a large imported BOM; review 6184914027 of #549, M3)."""
+    key = (id(r), len(r.components), len(r.edges))
+    index = _PARENTS.get(key)
+    if index is None:
+        by_ref = {m.bom_ref: m for m in models(r)}
+        index = {}
+        for e in r.edges:
+            m = by_ref.get(e.src)
+            if m is not None and m not in index.setdefault(e.dst, []):
+                index[e.dst].append(m)
+        _PARENTS.clear()  # one result at a time: never grows
+        _PARENTS[key] = index
+    return list(index.get(getattr(comp, "bom_ref", None) or "", []))
+
+
+def model_licensed(r: ScanResult, comp: Any) -> bool:
+    """A model declares a licence; a weight file declares one or takes the licence of
+    the licensed model it belongs to."""
+    if has_license(comp):
+        return True
+    if getattr(comp, "kind", None) == "model_file":
+        return any(has_license(m) for m in _parent_models(r, comp))
+    return False
+
+
+def _card_described(m: Any) -> bool:
+    card = getattr(m, "model_card", None)
+    return bool(card and (card.model_architecture or card.task))
+
+
+def model_carded(r: ScanResult, comp: Any) -> bool:
+    """A model's card gives a technical description (architecture or task); a weight
+    file is described by the card of the model it belongs to."""
+    if getattr(comp, "kind", None) == "model_file":
+        return any(_card_described(m) for m in _parent_models(r, comp))
+    return _card_described(comp)
+
+
+def model_hashed(comp: Any) -> bool:
+    """A model component carries an integrity hash (a weight file always does)."""
+    return bool(getattr(comp, "hashes", None))
+
+
+UNIDENTIFIED_NOTE = (
+    "AI model use detected; model not identified (library default applies)"
+)
+
+
+def unidentified_models(r: ScanResult) -> list[ModelComponent]:
+    """Models in use whose identity is unknown: a client built with no model argument
+    (``ChatOpenAI()``) runs the library's default model (``model:identified`` =
+    ``false``, recorded by the net-env scanner; #498 round 3)."""
+    return [
+        m for m in models(r) if (m.properties or {}).get("model:identified") == "false"
+    ]
+
+
+def needs_identification(r: ScanResult, cr: CheckResult) -> CheckResult:
+    """A PASS that vouches for an unidentified model cannot stand: nothing about the
+    model is known, so the requirement needs information (attestable), never a pass.
+    A FAIL whose every failing model is unidentified fails only because the model is
+    not known: it needs information too. A FAIL on an identified model stays a FAIL."""
+    if cr.verdict not in ("pass", "fail"):
+        return cr
+    unknown = {m.bom_ref: m for m in unidentified_models(r)}
+    hit = [ref for ref in cr.refs if ref in unknown]
+    if not hit or (cr.verdict == "fail" and len(hit) != len(cr.refs)):
+        return cr
+    calls = "; ".join(
+        (unknown[ref].properties or {}).get("discovery:snippet", unknown[ref].name)
+        for ref in hit
+    )
+    reasons = sorted({
+        r.strip()
+        for ref in hit
+        for r in (unknown[ref].properties or {})
+        .get("model:unidentified_reason", "library default applies")
+        .replace("library default model applies", "library default applies")
+        .split(";")
+    })
+    note = f"AI model use detected; model not identified ({', '.join(reasons)})"
+    return NOT_EVIDENCEABLE(
+        f"{note}: {calls}. Name the model to evidence this requirement "
+        f"for it (otherwise: {cr.evidence})",
+        list(cr.refs),
+    )
 
 
 def clinical_models(r: ScanResult) -> list[ModelComponent]:
@@ -265,11 +461,32 @@ def trained_datasets(r: ScanResult, m: ModelComponent) -> list[DatasetComponent]
     ]
 
 
-def serving_services(r: ScanResult, m: ModelComponent) -> list[ServiceComponent]:
+_SERVING_KINDS = (ServiceComponent, CloudServiceComponent, EndpointComponent)
+
+
+def serving_services(
+    r: ScanResult, m: ModelComponent
+) -> list[ServiceComponent | CloudServiceComponent | EndpointComponent]:
+    """The services a model is ``served_by``: a carded inference service, a vendor
+    API the code calls (net-env ``cloud_service``) or an endpoint. QA round 2 Q2-06:
+    only ``ServiceComponent`` counted, so a model served by the OpenAI API or Amazon
+    Bedrock read as "not externally served" (RBI FREEAI-19-1, NIST GV-2: na)."""
     return [
         c
         for c in r.neighbors(m.bom_ref, REL_SERVED_BY)
-        if isinstance(c, ServiceComponent)
+        if isinstance(c, _SERVING_KINDS)
+    ]
+
+
+def external_serving_services(
+    r: ScanResult, m: ModelComponent
+) -> list[ServiceComponent | CloudServiceComponent | EndpointComponent]:
+    """Serving services outside the application's trust boundary: a loopback
+    endpoint (``service:trust_zone`` local, e.g. Ollama) is not a third party."""
+    return [
+        c
+        for c in serving_services(r, m)
+        if (c.properties or {}).get("service:trust_zone") != "local"
     ]
 
 

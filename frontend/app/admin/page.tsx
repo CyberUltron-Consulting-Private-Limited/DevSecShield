@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
 import { ArrowLeft, Loader2, Shield, UserPlus, Trash2 } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -14,6 +15,8 @@ import {
   type AdminTeam,
 } from "@/utils/backend_api";
 import { showErrorToast } from "@/utils/error-handler";
+import { formatCreditBalance, MAX_CREDIT_BALANCE, parseCreditBalance } from "@/utils/adminCredits";
+import { newPasswordProblem, NEW_PASSWORD_HINT } from "@/utils/password_rules";
 import {
   Card,
   CardContent,
@@ -32,7 +35,6 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
@@ -80,6 +82,11 @@ function CreateAdminUserDialog({
       showErrorToast(new Error("Please fill in all required fields"), "Validation error");
       return;
     }
+    const problem = newPasswordProblem(password);
+    if (problem) {
+      showErrorToast(new Error(problem), "Validation error");
+      return;
+    }
     createMutation.mutate({ email: email.trim(), password, first_name: firstName.trim(), last_name: lastName.trim() });
   };
 
@@ -87,17 +94,22 @@ function CreateAdminUserDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="bg-zinc-900 border-zinc-800 sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="text-zinc-100">Create admin user</DialogTitle>
+          <DialogTitle className="text-zinc-100 flex items-center gap-1">Create admin user <InfoTip id="admin.create_user" /></DialogTitle>
+          {/* what POST /admin/create_admin_user does (backend routers/admin.py): it mails a single-use link to choose a
+              password, never the password, and the account must replace this one at its first sign-in (#15) */}
           <DialogDescription className="text-zinc-400">
-            Create a new user with superuser privileges. They will receive an email with their credentials.
+            Create a new user with superuser privileges. We email them a single-use link to choose their own password;
+            the email never contains a password. The password you set here is temporary: if they sign in with it, they
+            must choose a new one first.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4 py-2">
           <div className="space-y-2">
-            <Label htmlFor="admin-email" className="text-zinc-300">Email</Label>
+            <FieldLabel htmlFor="admin-email" infoId="admin.email" labelClassName="text-zinc-300">Email</FieldLabel>
             <Input
               id="admin-email"
               type="email"
+              autoComplete="off"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="admin@example.com"
@@ -107,10 +119,12 @@ function CreateAdminUserDialog({
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="admin-password" className="text-zinc-300">Password</Label>
+            <FieldLabel htmlFor="admin-password" infoId="admin.password" labelClassName="text-zinc-300">Temporary password</FieldLabel>
             <Input
               id="admin-password"
               type="password"
+              autoComplete="new-password"
+              aria-describedby="admin-password-rules"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
@@ -118,10 +132,11 @@ function CreateAdminUserDialog({
               disabled={createMutation.isPending}
               className="bg-zinc-800 border-zinc-700 text-zinc-200"
             />
+            <p id="admin-password-rules" className="text-xs text-zinc-500">{NEW_PASSWORD_HINT}</p>
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label htmlFor="admin-first-name" className="text-zinc-300">First name</Label>
+              <FieldLabel htmlFor="admin-first-name" infoId="admin.name" labelClassName="text-zinc-300">First name</FieldLabel>
               <Input
                 id="admin-first-name"
                 value={firstName}
@@ -133,7 +148,7 @@ function CreateAdminUserDialog({
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="admin-last-name" className="text-zinc-300">Last name</Label>
+              <FieldLabel htmlFor="admin-last-name" infoId="admin.name" labelClassName="text-zinc-300">Last name</FieldLabel>
               <Input
                 id="admin-last-name"
                 value={lastName}
@@ -160,7 +175,7 @@ function CreateAdminUserDialog({
               className="bg-blue-600 hover:bg-blue-700 text-white"
             >
               {createMutation.isPending && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-              Create admin user
+              {createMutation.isPending ? "Creating..." : "Create admin user"}
             </Button>
           </DialogFooter>
         </form>
@@ -303,10 +318,10 @@ function UsersTable() {
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead className="text-zinc-300">Email</TableHead>
+            <TableHead className="text-zinc-300">Email{/* infotip-shared: the card title's tip explains this column */}</TableHead>
           <TableHead className="text-zinc-300">Name</TableHead>
-          <TableHead className="text-zinc-300">Teams</TableHead>
-          <TableHead className="text-zinc-300">Admin Access</TableHead>
+          <TableHead className="text-zinc-300">Teams{/* infotip-shared: the card title's tip explains this column */}</TableHead>
+          <TableHead className="text-zinc-300">Admin Access{/* infotip-shared: the card title's tip explains this column */}</TableHead>
           <TableHead className="text-zinc-300 w-[80px]">Actions</TableHead>
         </TableRow>
       </TableHeader>
@@ -323,7 +338,9 @@ function UsersTable() {
                 : "—"}
             </TableCell>
             <TableCell>
+              {/* infotip-shared: the Users tip explains the admin-access switch */}
               <Switch
+                aria-label={`Admin access for ${user.user_email}`}
                 checked={user.user_is_superuser}
                 onCheckedChange={() => handleToggle(user.user_id)}
                 disabled={toggleMutation.isPending}
@@ -374,13 +391,16 @@ function TeamsTable() {
 
   const handleStartEdit = (team: AdminTeam) => {
     setEditingTeamId(team.team_id);
-    setCreditInput(String(team.team_credit_balance));
+    setCreditInput(formatCreditBalance(team.team_credit_balance));
   };
 
   const handleSave = (team_id: number) => {
-    const val = parseInt(creditInput, 10);
-    if (isNaN(val) || val < 0) {
-      showErrorToast(new Error("Please enter a valid non-negative number"), "Invalid credit balance");
+    const val = parseCreditBalance(creditInput);
+    if (val === null) {
+      showErrorToast(
+        new Error(`Enter a credit balance from 0 to ${MAX_CREDIT_BALANCE.toLocaleString("en-US")}, for example 4984.79`),
+        "Invalid credit balance",
+      );
       return;
     }
     updateMutation.mutate({ team_id, credit_balance: val });
@@ -413,10 +433,10 @@ function TeamsTable() {
     <Table>
       <TableHeader>
         <TableRow>
-          <TableHead className="text-zinc-300">Team</TableHead>
-          <TableHead className="text-zinc-300">Members</TableHead>
-          <TableHead className="text-zinc-300">Credit Balance</TableHead>
-          <TableHead className="text-zinc-300">Scans</TableHead>
+          <TableHead className="text-zinc-300">Team{/* infotip-shared: the card title's tip explains this column */}</TableHead>
+          <TableHead className="text-zinc-300">Members{/* infotip-shared: the card title's tip explains this column */}</TableHead>
+          <TableHead className="text-zinc-300">Credit Balance{/* infotip-shared: the card title's tip explains this column */}</TableHead>
+          <TableHead className="text-zinc-300">Scans{/* infotip-shared: the card title's tip explains this column */}</TableHead>
           <TableHead className="text-zinc-300">Actions</TableHead>
         </TableRow>
       </TableHeader>
@@ -439,12 +459,17 @@ function TeamsTable() {
             <TableCell>
               {editingTeamId === team.team_id ? (
                 <div className="flex items-center gap-2">
+                  {/* infotip-shared: the Teams tip explains the balance edit */}
                   <Input
                     type="number"
                     min={0}
+                    max={MAX_CREDIT_BALANCE}
+                    step="any"
+                    inputMode="decimal"
+                    aria-label={`Credit balance of ${team.team_name}`}
                     value={creditInput}
                     onChange={(e) => setCreditInput(e.target.value)}
-                    className="h-8 w-24 bg-zinc-900 border-zinc-700 text-zinc-200"
+                    className="h-8 w-32 bg-zinc-900 border-zinc-700 text-zinc-200"
                   />
                   <Button
                     size="sm"
@@ -459,7 +484,7 @@ function TeamsTable() {
                   </Button>
                 </div>
               ) : (
-                <span className="text-zinc-300">{team.team_credit_balance}</span>
+                <span className="text-zinc-300">{formatCreditBalance(team.team_credit_balance)}</span>
               )}
             </TableCell>
             <TableCell className="text-zinc-400">
@@ -506,7 +531,7 @@ export default function AdminPage() {
       <main className="mx-auto max-w-6xl px-6 py-8 space-y-8">
         <Card className="border-zinc-800 bg-zinc-900/50">
           <CardHeader>
-            <CardTitle className="text-zinc-100">Users</CardTitle>
+            <CardTitle className="text-zinc-100 flex items-center gap-1">Users <InfoTip id="admin.users" /></CardTitle>
             <CardDescription className="text-zinc-400">
               Manage user admin access. Toggle the switch to grant or revoke superuser privileges.
             </CardDescription>
@@ -518,7 +543,7 @@ export default function AdminPage() {
 
         <Card className="border-zinc-800 bg-zinc-900/50">
           <CardHeader>
-            <CardTitle className="text-zinc-100">Teams</CardTitle>
+            <CardTitle className="text-zinc-100 flex items-center gap-1">Teams <InfoTip id="admin.teams" /></CardTitle>
             <CardDescription className="text-zinc-400">
               Update credit balance for each team. Click &quot;Update Credits&quot; to edit.
             </CardDescription>

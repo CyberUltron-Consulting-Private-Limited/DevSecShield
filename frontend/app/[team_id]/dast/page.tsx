@@ -29,8 +29,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
+import { RISK_TIER_LABELS, matchesRiskTier, postureScore, postureSortValue, riskCellHint, riskCellText, riskScopeNames, riskScopeText, riskTone, toneScore } from "@/utils/riskPosture";
 import { Plus, MoreVertical, Pencil, Trash2, RefreshCcw, Loader2, Eye, Clock, Search, X, Shield, AlertTriangle, Check, ScanSearch, Target, Percent, AlertCircle, Activity, Filter, ChevronDown, ArrowUpDown, DollarSign, TrendingUp, TrendingDown } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { singleFlight } from "@/utils/single_flight";
 import {
   getDASTScans,
   deleteDASTScan,
@@ -40,7 +43,7 @@ import {
   type DASTListDashboardData,
 } from "@/utils/backend_api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
 import { showErrorToast } from "@/utils/error-handler";
 import { formatDateIst as formatDate, formatChartDateIst } from "@/utils/datetime";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -53,6 +56,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { DastProfilesTab } from "@/components/dast/DastProfilesTab";
 import { Progress } from "@/components/ui/progress";
 import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import {
@@ -79,6 +83,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { IfAllowed } from "@/components/rbac/team-access";
 
 type ScanStatus = "pending" | "started" | "retry" | "failure" | "success" | "not_started";
 
@@ -110,19 +115,13 @@ const SORT_BY_LABELS: Record<TableSortBy, string> = {
   credits_asc: "Credits (low first)",
 };
 
+/** The scan's one 0-100 risk score (risk_posture), as its tile, its results page and its PDF; null: no score. */
 function getDisplayRiskScore(c: DASTListItem): number | null {
-  if (c.average_risk_score == null) return null;
-  return Math.round(Math.min(10, Math.max(0, Number(c.average_risk_score))) * 10) / 10;
+  return postureScore(c);
 }
 
 function matchesRiskScoreFilter(score: number | null, filter: RiskScoreFilter): boolean {
-  if (filter === "all") return true;
-  if (score == null) return false;
-  if (filter === "critical") return score >= 9;
-  if (filter === "high") return score >= 7 && score < 9;
-  if (filter === "medium") return score >= 5 && score < 7;
-  if (filter === "low") return score < 5;
-  return true;
+  return matchesRiskTier(score, filter);
 }
 
 // ─── Dashboard Tab ──────────────────────────────────────────────────────────────
@@ -208,7 +207,7 @@ function DASTDashboard({ dashboardData }: { dashboardData: DASTListDashboardData
                 <ScanSearch className="h-4 w-4 text-blue-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Total scans</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Total scans <InfoTip id="dast.kpi.total_scans" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_scans}</p>
               </div>
             </div>
@@ -221,7 +220,7 @@ function DASTDashboard({ dashboardData }: { dashboardData: DASTListDashboardData
                 <Target className="h-4 w-4 text-red-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Total critical</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Total critical <InfoTip id="dast.kpi.severity" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_critical_issues}</p>
               </div>
             </div>
@@ -234,7 +233,7 @@ function DASTDashboard({ dashboardData }: { dashboardData: DASTListDashboardData
                 <AlertCircle className="h-4 w-4 text-orange-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Total high</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Total high <InfoTip id="dast.kpi.severity" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_high_issues}</p>
               </div>
             </div>
@@ -247,7 +246,7 @@ function DASTDashboard({ dashboardData }: { dashboardData: DASTListDashboardData
                 <AlertTriangle className="h-4 w-4 text-amber-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Total medium</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Total medium <InfoTip id="dast.kpi.severity" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_medium_issues}</p>
               </div>
             </div>
@@ -260,7 +259,7 @@ function DASTDashboard({ dashboardData }: { dashboardData: DASTListDashboardData
                 <Shield className="h-4 w-4 text-blue-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Total low</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Total low <InfoTip id="dast.kpi.severity" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_low_issues}</p>
               </div>
             </div>
@@ -269,24 +268,15 @@ function DASTDashboard({ dashboardData }: { dashboardData: DASTListDashboardData
         <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
           <CardContent className="p-0">
             <div className="flex flex-col items-start gap-2">
-              <div
-                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
-                  card.average_risk_score >= 7
-                    ? "bg-red-500/15 dark:bg-red-500/10"
-                    : card.average_risk_score >= 5
-                      ? "bg-amber-500/15 dark:bg-amber-500/10"
-                      : "bg-green-500/15 dark:bg-green-500/10"
-                }`}
-              >
-                <Activity
-                  className={`h-4 w-4 ${
-                    card.average_risk_score >= 7 ? "text-red-500" : card.average_risk_score >= 5 ? "text-amber-500" : "text-green-500"
-                  }`}
-                />
+              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(toneScore(card)).box}`}>
+                <Activity className={`h-4 w-4 ${riskTone(toneScore(card)).icon}`} />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Avg risk score</p>
-                <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.average_risk_score.toFixed(1)}</p>
+                {/* the one risk score (0-100, grade, words) over the findings, as the rows and the PDF */}
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Risk score <InfoTip id="dast.kpi.avg_risk" /></p>
+                <p className="text-xl font-bold text-zinc-900 dark:text-white" data-testid="dast-kpi-risk-score">{riskCellText(card)}</p>
+                {riskCellHint(card) && <p className="text-[11px] text-zinc-500">{riskCellHint(card)}</p>}
+                {riskScopeText(card) && <p className="text-[11px] text-zinc-500" data-testid="risk-scope" title={riskScopeNames(card) ?? undefined}>{riskScopeText(card)}</p>}
               </div>
             </div>
           </CardContent>
@@ -296,7 +286,7 @@ function DASTDashboard({ dashboardData }: { dashboardData: DASTListDashboardData
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="items-center pb-2">
-            <CardTitle className="text-base">Severity Distribution</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Severity Distribution <InfoTip id="dast.chart.severity" /></CardTitle>
             <CardDescription>Critical / High / Medium / Low</CardDescription>
           </CardHeader>
           <CardContent>
@@ -332,7 +322,7 @@ function DASTDashboard({ dashboardData }: { dashboardData: DASTListDashboardData
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Issues Over Time</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Issues Over Time <InfoTip id="dast.chart.over_time" /></CardTitle>
             <CardDescription>Stacked by severity</CardDescription>
           </CardHeader>
           <CardContent>
@@ -363,7 +353,7 @@ function DASTDashboard({ dashboardData }: { dashboardData: DASTListDashboardData
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="items-center pb-2">
-            <CardTitle className="text-base">Security Posture Overview</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Security Posture Overview <InfoTip id="dast.chart.posture" /></CardTitle>
             <CardDescription>By category</CardDescription>
           </CardHeader>
           <CardContent>
@@ -405,7 +395,7 @@ function DASTDashboard({ dashboardData }: { dashboardData: DASTListDashboardData
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">OWASP Top 10</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">OWASP Top 10 <InfoTip id="dast.chart.owasp" /></CardTitle>
             <CardDescription>Issue count by category</CardDescription>
           </CardHeader>
           <CardContent>
@@ -422,7 +412,7 @@ function DASTDashboard({ dashboardData }: { dashboardData: DASTListDashboardData
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Average Risk Score per Category</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Average Risk Score per Category <InfoTip id="dast.chart.risk_by_category" /></CardTitle>
             <CardDescription>Five vulnerability categories</CardDescription>
           </CardHeader>
           <CardContent>
@@ -442,7 +432,7 @@ function DASTDashboard({ dashboardData }: { dashboardData: DASTListDashboardData
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="items-center pb-2">
-            <CardTitle className="text-base">Average Risk Score per Confidence</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Average Risk Score per Confidence <InfoTip id="dast.chart.risk_by_confidence" /></CardTitle>
             <CardDescription>High / Medium / Low</CardDescription>
           </CardHeader>
           <CardContent>
@@ -477,7 +467,7 @@ function DASTDashboard({ dashboardData }: { dashboardData: DASTListDashboardData
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Compliance Violations</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Compliance Violations <InfoTip id="dast.chart.compliance" /></CardTitle>
             <CardDescription>PCI DSS, ISO 27001–27004</CardDescription>
           </CardHeader>
           <CardContent>
@@ -535,7 +525,7 @@ export default function DASTPage() {
     mutationFn: ({ team_id, scan_id }: { team_id: number; scan_id: number }) => deleteDASTScan(team_id, scan_id),
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ["dast-scans", variables.team_id.toString()] });
-      toast.success("DAST scan deleted successfully");
+      toast.success("DAST scan deleted");
     },
     onError: (error) => showErrorToast(error),
   });
@@ -544,11 +534,13 @@ export default function DASTPage() {
     mutationFn: renameDASTScan,
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ["dast-scans", variables.team_id.toString()] });
-      toast.success("DAST scan renamed successfully");
+      toast.success("DAST scan renamed");
     },
     onError: (error) => showErrorToast(error),
   });
 
+  // One create per click burst (double-click, Enter twice): isPending disables Create only after a re-render.
+  const [createGuard] = useState(singleFlight);
   const createDASTScanMutation = useMutation({
     mutationFn: ({ team_id, title }: { team_id: number; title: string }) => createDASTScan(team_id, title),
     onSuccess: (scan_id, variables) => {
@@ -615,7 +607,8 @@ export default function DASTPage() {
 
   const confirmCreate = () => {
     if (newScanTitle.trim() && team_id) {
-      createDASTScanMutation.mutate({ team_id: parseInt(team_id), title: newScanTitle.trim() });
+      if (!createGuard.tryStart()) return;
+      createDASTScanMutation.mutate({ team_id: parseInt(team_id), title: newScanTitle.trim() }, { onSettled: () => createGuard.done() });
     }
   };
 
@@ -633,8 +626,9 @@ export default function DASTPage() {
     .sort((a, b) => {
       if (sortBy === "created_asc") return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
       if (sortBy === "created_desc") return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-      const scoreA = getDisplayRiskScore(a) ?? -1;
-      const scoreB = getDisplayRiskScore(b) ?? -1;
+      // the score, then the uncapped weighted sum: scans the score cannot tell apart (4 Highs vs 1000) still sort
+      const scoreA = postureSortValue(a);
+      const scoreB = postureSortValue(b);
       if (sortBy === "risk_desc") return scoreB - scoreA;
       if (sortBy === "risk_asc") return scoreA - scoreB;
       const credA = a.estimated_credits != null ? Number(a.estimated_credits) : -1;
@@ -660,13 +654,15 @@ export default function DASTPage() {
           <div className="flex items-center justify-between mb-6">
             <div>
               <h1 className="text-3xl font-bold text-zinc-900 dark:text-white mb-2">DAST Scans</h1>
-              <p className="text-zinc-600 dark:text-zinc-400">Manage and view all your DAST scan conversations.</p>
+              <p className="text-zinc-600 dark:text-zinc-400">Manage and view all your DAST scans.</p>
             </div>
             <div className="flex flex-row items-center gap-2">
+              <IfAllowed permission="scan.create">
               <Button className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer" onClick={() => setCreateDialogOpen(true)}>
                 <Plus className="h-4 w-4 mr-2" />
                 New Scan
               </Button>
+              </IfAllowed>
               <Button
                 className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
                 onClick={() => query.refetch()}
@@ -694,6 +690,9 @@ export default function DASTPage() {
                 <TabsTrigger value="table" className="cursor-pointer data-[state=active]:bg-blue-600 data-[state=active]:text-white">
                   Table
                 </TabsTrigger>
+                <TabsTrigger value="profiles" className="cursor-pointer data-[state=active]:bg-blue-600 data-[state=active]:text-white">
+                  Profiles
+                </TabsTrigger>
               </TabsList>
 
               <TabsContent value="dashboard">
@@ -716,6 +715,7 @@ export default function DASTPage() {
                         className="pl-9 h-9 cursor-text"
                       />
                     </div>
+                    <InfoTip id="scan.filter.search" className="-ml-2" />
                     <Select value={statusFilter} onValueChange={setStatusFilter}>
                       <SelectTrigger className="h-9 min-w-[150px] cursor-pointer">
                         <SelectValue placeholder="Scan status" />
@@ -730,6 +730,7 @@ export default function DASTPage() {
                         <SelectItem value="failure">Failure</SelectItem>
                       </SelectContent>
                     </Select>
+                    <InfoTip id="scan.status" className="-ml-2" />
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button
@@ -752,6 +753,7 @@ export default function DASTPage() {
                           <ChevronDown className="h-3 w-3 opacity-70 shrink-0" />
                         </Button>
                       </DropdownMenuTrigger>
+                      <InfoTip id="scan.filter.risk" className="-ml-2" />
                       <DropdownMenuContent align="start" className="min-w-[180px]">
                         <DropdownMenuLabel className="text-xs font-normal text-zinc-500">Filter by risk score</DropdownMenuLabel>
                         <DropdownMenuSeparator />
@@ -761,19 +763,19 @@ export default function DASTPage() {
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("critical")}>
                           {riskScoreFilter === "critical" ? <Check className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4 text-red-500" />}
-                          Critical (≥9)
+                          {RISK_TIER_LABELS.critical}
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("high")}>
                           {riskScoreFilter === "high" ? <Check className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4 text-orange-500" />}
-                          High (7–9)
+                          {RISK_TIER_LABELS.high}
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("medium")}>
                           {riskScoreFilter === "medium" ? <Check className="h-4 w-4" /> : <Shield className="h-4 w-4 text-amber-500" />}
-                          Medium (5–7)
+                          {RISK_TIER_LABELS.medium}
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("low")}>
                           {riskScoreFilter === "low" ? <Check className="h-4 w-4" /> : <Shield className="h-4 w-4 text-blue-500" />}
-                          Low (&lt;5)
+                          {RISK_TIER_LABELS.low}
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
@@ -791,6 +793,7 @@ export default function DASTPage() {
                           <ChevronDown className="h-3 w-3 opacity-70 shrink-0" />
                         </Button>
                       </DropdownMenuTrigger>
+                      <InfoTip id="scan.filter.sort" className="-ml-2" />
                       <DropdownMenuContent align="start" className="min-w-[200px]">
                         <DropdownMenuLabel className="text-xs font-normal text-zinc-500">Sort by</DropdownMenuLabel>
                         <DropdownMenuSeparator />
@@ -830,10 +833,12 @@ export default function DASTPage() {
                 {scans.length === 0 ? (
                   <div className="text-center py-12">
                     <p className="text-zinc-600 dark:text-zinc-400 mb-4">No scans yet. Create your first DAST scan to get started.</p>
+                    <IfAllowed permission="scan.create">
                     <Button className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer" onClick={() => setCreateDialogOpen(true)}>
                       <Plus className="h-4 w-4 mr-2" />
                       Create New Scan
                     </Button>
+                    </IfAllowed>
                   </div>
                 ) : filteredScans.length === 0 ? (
                   <div className="text-center py-12">
@@ -850,16 +855,16 @@ export default function DASTPage() {
                         <TableHeader>
                           <TableRow>
                             <TableHead className="w-[160px] min-w-[120px]">Title</TableHead>
-                            <TableHead>Created at</TableHead>
-                            <TableHead>Last updated</TableHead>
-                            <TableHead>Scan status</TableHead>
-                            <TableHead className="w-[180px]">Vulnerabilities</TableHead>
-                            <TableHead className="w-[90px]">Risk score</TableHead>
-                            <TableHead className="w-[140px]">Target URL</TableHead>
-                            <TableHead className="w-[90px]">URLs scanned</TableHead>
-                            <TableHead className="w-[90px]">Coverage %</TableHead>
-                            <TableHead className="w-[80px]">Credits</TableHead>
-                            <TableHead>Owner</TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Created at <InfoTip id="scan.table.created" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Last updated <InfoTip id="scan.table.updated" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Scan status <InfoTip id="scan.status" /></span></TableHead>
+                            <TableHead className="w-[180px]"><span className="inline-flex items-center gap-1">Vulnerabilities <InfoTip id="dast.table.vulns" /></span></TableHead>
+                            <TableHead className="w-[90px]"><span className="inline-flex items-center gap-1">Risk score <InfoTip id="scan.table.risk" /></span></TableHead>
+                            <TableHead className="w-[140px]"><span className="inline-flex items-center gap-1">Target URL <InfoTip id="dast.table.target" /></span></TableHead>
+                            <TableHead className="w-[90px]"><span className="inline-flex items-center gap-1">URLs scanned <InfoTip id="dast.table.urls" /></span></TableHead>
+                            <TableHead className="w-[90px]"><span className="inline-flex items-center gap-1">Coverage % <InfoTip id="dast.table.coverage" /></span></TableHead>
+                            <TableHead className="w-[80px]"><span className="inline-flex items-center gap-1">Credits <InfoTip id="scan.table.credits" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Owner <InfoTip id="scan.table.owner" /></span></TableHead>
                             <TableHead className="text-right w-[80px]">Actions</TableHead>
                           </TableRow>
                         </TableHeader>
@@ -922,7 +927,7 @@ export default function DASTPage() {
                                 ) : "—"}
                               </TableCell>
                               <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm tabular-nums">
-                                {getDisplayRiskScore(scan) != null ? getDisplayRiskScore(scan) : "—"}
+                                {riskCellText(scan)}
                               </TableCell>
                               <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm max-w-[140px] truncate" title={scan.target_url ?? undefined}>
                                 {scan.target_url ?? "—"}
@@ -970,7 +975,7 @@ export default function DASTPage() {
                               <TableCell className="text-right">
                                 <DropdownMenu>
                                   <DropdownMenuTrigger asChild>
-                                    <Button variant="ghost" size="icon" className="h-8 w-8 cursor-pointer" onClick={(e) => e.stopPropagation()}>
+                                    <Button variant="ghost" size="icon" className="h-8 w-8 cursor-pointer" aria-label={`Actions for ${scan.title || `scan #${scan.id}`}`} onClick={(e) => e.stopPropagation()}>
                                       <MoreVertical className="h-4 w-4" />
                                     </Button>
                                   </DropdownMenuTrigger>
@@ -984,14 +989,18 @@ export default function DASTPage() {
                                         View Results
                                       </DropdownMenuItem>
                                     )}
+                                    <IfAllowed permission="scan.update">
                                     <DropdownMenuItem className="cursor-pointer" onClick={() => handleRename(scan)}>
                                       <Pencil className="h-4 w-4 mr-2" />
                                       Rename
                                     </DropdownMenuItem>
+                                    </IfAllowed>
+                                    <IfAllowed permission="scan.update">
                                     <DropdownMenuItem className="cursor-pointer" onClick={() => handleDelete(scan)} variant="destructive">
                                       <Trash2 className="h-4 w-4 mr-2" />
                                       Delete
                                     </DropdownMenuItem>
+                                    </IfAllowed>
                                   </DropdownMenuContent>
                                 </DropdownMenu>
                               </TableCell>
@@ -1004,6 +1013,10 @@ export default function DASTPage() {
                   </ScrollArea>
                 )}
               </TabsContent>
+
+              <TabsContent value="profiles">
+                <DastProfilesTab />
+              </TabsContent>
             </Tabs>
           )}
 
@@ -1013,8 +1026,10 @@ export default function DASTPage() {
                 <DialogTitle>Rename Scan</DialogTitle>
                 <DialogDescription>Enter a new name for this scan.</DialogDescription>
               </DialogHeader>
-              <div className="py-4">
+              <div className="py-4 space-y-2">
+                <FieldLabel htmlFor="rename-scan-title" infoId="scan.rename.title">Scan name</FieldLabel>
                 <Input
+                  id="rename-scan-title"
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="Scan name"
@@ -1055,8 +1070,10 @@ export default function DASTPage() {
                 <DialogTitle>Create New Scan</DialogTitle>
                 <DialogDescription>Enter a title for your new DAST scan.</DialogDescription>
               </DialogHeader>
-              <div className="py-4">
+              <div className="py-4 space-y-2">
+                <FieldLabel htmlFor="new-scan-title" infoId="scan.new.title">Scan title</FieldLabel>
                 <Input
+                  id="new-scan-title"
                   value={newScanTitle}
                   onChange={(e) => setNewScanTitle(e.target.value)}
                   placeholder="Scan title"

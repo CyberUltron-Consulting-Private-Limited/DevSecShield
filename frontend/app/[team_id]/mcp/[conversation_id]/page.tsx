@@ -7,8 +7,9 @@ import ChatWindow, { ChatMessage } from "@/components/ai/ChatWindow";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, usePathname } from "next/navigation";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
 import { getMCPConversationMessages } from "@/utils/backend_api";
+import { ReadOnlyGate } from "@/components/rbac/team-access";
 
 export default function MCPPage() {
   const params = useParams();
@@ -26,10 +27,10 @@ export default function MCPPage() {
   });
 
   if (team_id <= 0 || conversation_id <= 0) {
-    toast.error("Conversation id not found");
+    toast.error("Scan id not found");
     return (
       <div className="flex h-screen w-full items-center justify-center">
-        <p className="text-zinc-600 dark:text-zinc-400 mb-4">Conversation id not found</p>
+        <p className="text-zinc-600 dark:text-zinc-400 mb-4">Scan id not found</p>
       </div>
     );
   }
@@ -70,9 +71,9 @@ export default function MCPPage() {
   const isInProgress = scan_status === "pending" || scan_status === "started";
 
   return (
-    <div className="flex h-screen">
+    <div className="flex flex-col md:flex-row h-screen overflow-y-auto md:overflow-hidden">
       {/* Main Content Area */}
-      <div className="flex-1 bg-white dark:bg-zinc-900 overflow-auto">
+      <div className="flex-1 min-h-[75vh] md:min-h-0 min-w-0 bg-white dark:bg-zinc-900 overflow-auto">
         <div className="mx-auto">
           <ChatWindow
             query={query}
@@ -82,7 +83,9 @@ export default function MCPPage() {
       </div>
 
       {/* Right Sidebar - MCP Options */}
+      <ReadOnlyGate permission="scan.run" className="contents">
       <MCPOptionsSidebar query={query} team_id={team_id} scan_id={conversation_id} />
+      </ReadOnlyGate>
     </div>
   );
 }

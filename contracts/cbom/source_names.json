@@ -1,0 +1,400 @@
+{
+ "_doc": "CBOM Sources source name rule (PR #558 review M2/M3, staging QA round 4 R3-08). The backend (backend/utilities/cbom_sources/common.py source_name) and the frontend (frontend/components/cbom/sources/sourceName.ts) implement it and their tests read this file: the constants must equal theirs and every case must get the same verdict.",
+ "max_length": 64,
+ "max_marks_per_base": 4,
+ "default_ignorable": [
+  [
+   173,
+   173
+  ],
+  [
+   847,
+   847
+  ],
+  [
+   1564,
+   1564
+  ],
+  [
+   4447,
+   4448
+  ],
+  [
+   6068,
+   6069
+  ],
+  [
+   6155,
+   6159
+  ],
+  [
+   8203,
+   8207
+  ],
+  [
+   8234,
+   8238
+  ],
+  [
+   8288,
+   8303
+  ],
+  [
+   12644,
+   12644
+  ],
+  [
+   65024,
+   65039
+  ],
+  [
+   65279,
+   65279
+  ],
+  [
+   65440,
+   65440
+  ],
+  [
+   65520,
+   65528
+  ],
+  [
+   113824,
+   113827
+  ],
+  [
+   119155,
+   119162
+  ],
+  [
+   917504,
+   921599
+  ]
+ ],
+ "joiner_scripts": [
+  [
+   1536,
+   2047
+  ],
+  [
+   2144,
+   2303
+  ],
+  [
+   2304,
+   3583
+  ],
+  [
+   3840,
+   4095
+  ],
+  [
+   4096,
+   4255
+  ],
+  [
+   6016,
+   6319
+  ],
+  [
+   7376,
+   7423
+  ],
+  [
+   43232,
+   43263
+  ],
+  [
+   43392,
+   43487
+  ],
+  [
+   43616,
+   43647
+  ],
+  [
+   64336,
+   65023
+  ],
+  [
+   65136,
+   65278
+  ],
+  [
+   68096,
+   68191
+  ],
+  [
+   69632,
+   70783
+  ]
+ ],
+ "cases": [
+  {
+   "name": "\u092d\u0941\u0917\u0924\u093e\u0928-\u0b95\u0b9f\u0bcd\u0b9f\u0ba3",
+   "ok": true,
+   "why": "Hindi and Tamil"
+  },
+  {
+   "name": "Caf\u00e9",
+   "ok": true,
+   "why": "Latin with an accent"
+  },
+  {
+   "name": "\u0130stanbul DC",
+   "ok": true,
+   "why": "dotted capital I (lower case is one code point longer)"
+  },
+  {
+   "name": "\u3164",
+   "ok": false,
+   "why": "Hangul filler only: invisible"
+  },
+  {
+   "name": "\u3164\u3164\u3164",
+   "ok": false,
+   "why": "Hangul fillers only"
+  },
+  {
+   "name": "\uffa0",
+   "ok": false,
+   "why": "half-width Hangul filler only"
+  },
+  {
+   "name": "lab-mysql\ufe0f",
+   "ok": false,
+   "why": "variation selector 16 suffix"
+  },
+  {
+   "name": "lab-mysql\u034f",
+   "ok": false,
+   "why": "combining grapheme joiner suffix"
+  },
+  {
+   "name": "a\u17b4",
+   "ok": false,
+   "why": "Khmer inherent vowel (ignorable)"
+  },
+  {
+   "name": "lab\u0300\u0301\u0302\u0303\u0304\u0305\u0306\u0307\u0308\u0309\u030a\u030b\u030c\u030d\u030e\u030f\u0310\u0311\u0312\u0313",
+   "ok": false,
+   "why": "20 combining marks on one letter"
+  },
+  {
+   "name": "l\u0430b-mysql",
+   "ok": true,
+   "why": "Cyrillic a homoglyph (no confusable check)"
+  },
+  {
+   "name": "a\u202eb",
+   "ok": false,
+   "why": "right-to-left override"
+  },
+  {
+   "name": "a\u200bb",
+   "ok": false,
+   "why": "zero-width space"
+  },
+  {
+   "name": "a\u2066b",
+   "ok": false,
+   "why": "left-to-right isolate"
+  },
+  {
+   "name": "a\u00adb",
+   "ok": false,
+   "why": "soft hyphen"
+  },
+  {
+   "name": "a\u061cb",
+   "ok": false,
+   "why": "Arabic letter mark"
+  },
+  {
+   "name": "=cmd",
+   "ok": false,
+   "why": "CSV formula start"
+  },
+  {
+   "name": "+1",
+   "ok": false,
+   "why": "CSV formula start"
+  },
+  {
+   "name": "-x",
+   "ok": false,
+   "why": "CSV formula start"
+  },
+  {
+   "name": "@x",
+   "ok": false,
+   "why": "CSV formula start"
+  },
+  {
+   "name": "1=HYPERLINK(1)",
+   "ok": false,
+   "why": "symbol"
+  },
+  {
+   "name": "a\u200d",
+   "ok": false,
+   "why": "trailing joiner"
+  },
+  {
+   "name": "a\u200db",
+   "ok": false,
+   "why": "joiner between Latin letters"
+  },
+  {
+   "name": "\u0915\u094d\u200d\u0937",
+   "ok": true,
+   "why": "Devanagari half form"
+  },
+  {
+   "name": "a\udb40\udd00",
+   "ok": false,
+   "why": "variation selector 17"
+  },
+  {
+   "name": "x\u20dd",
+   "ok": true,
+   "why": "one enclosing mark"
+  },
+  {
+   "name": "\u2160\u2161",
+   "ok": false,
+   "why": "Roman numerals (letter numbers, no letter or digit)"
+  },
+  {
+   "name": "\u01c5",
+   "ok": true,
+   "why": "title-case digraph"
+  },
+  {
+   "name": "a\u0e3f",
+   "ok": false,
+   "why": "currency sign"
+  },
+  {
+   "name": "lab-linux-tier1",
+   "ok": true,
+   "why": "ASCII"
+  },
+  {
+   "name": "qa4-q1-\u092d\u0941\u0917\u0924\u093e\u0928-\u0b95\u0b9f\u0bcd\u0b9f\u0ba3",
+   "ok": true,
+   "why": "staging R3-08 name"
+  },
+  {
+   "name": "9lives",
+   "ok": true,
+   "why": "digit first"
+  },
+  {
+   "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "ok": true,
+   "why": "64 characters"
+  },
+  {
+   "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "ok": false,
+   "why": "65 characters"
+  },
+  {
+   "name": "\u0130aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "ok": false,
+   "why": "64 characters whose lower case is 65"
+  },
+  {
+   "name": "\u0130aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "ok": true,
+   "why": "63 characters whose lower case is 64"
+  },
+  {
+   "name": "\u0995\u09cd\u09b7\u200d\u09af",
+   "ok": true,
+   "why": "Bengali joiner"
+  },
+  {
+   "name": "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+   "ok": true,
+   "why": "Persian ZWNJ"
+  },
+  {
+   "name": "\u0645\u200cb",
+   "ok": false,
+   "why": "ZWNJ from Arabic to Latin"
+  },
+  {
+   "name": "\u200da",
+   "ok": false,
+   "why": "leading joiner"
+  },
+  {
+   "name": "\u0915\u093f\u0902\u0901\u0903",
+   "ok": true,
+   "why": "4 marks on one base"
+  },
+  {
+   "name": "\u0915\u093f\u0902\u0901\u0903\u094d",
+   "ok": false,
+   "why": "5 marks on one base"
+  },
+  {
+   "name": "",
+   "ok": false,
+   "why": "empty"
+  },
+  {
+   "name": " lead",
+   "ok": false,
+   "why": "space first"
+  },
+  {
+   "name": "a/b",
+   "ok": false,
+   "why": "slash"
+  },
+  {
+   "name": "a<b",
+   "ok": false,
+   "why": "angle bracket"
+  },
+  {
+   "name": "a\u0000b",
+   "ok": false,
+   "why": "NUL"
+  },
+  {
+   "name": "emoji \ud83d\ude00",
+   "ok": false,
+   "why": "emoji"
+  },
+  {
+   "name": "quote'",
+   "ok": false,
+   "why": "quote"
+  },
+  {
+   "name": "x;y",
+   "ok": false,
+   "why": "semicolon"
+  },
+  {
+   "name": "a\\b",
+   "ok": false,
+   "why": "backslash"
+  },
+  {
+   "name": "back`tick",
+   "ok": false,
+   "why": "backtick"
+  },
+  {
+   "name": "Cafe\u0301",
+   "ok": true,
+   "why": "decomposed accent (NFC 4)"
+  }
+ ]
+}

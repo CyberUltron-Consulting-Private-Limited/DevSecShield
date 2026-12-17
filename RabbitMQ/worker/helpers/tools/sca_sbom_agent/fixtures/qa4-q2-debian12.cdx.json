@@ -1,0 +1,107 @@
+{
+ "bomFormat": "CycloneDX",
+ "specVersion": "1.6",
+ "serialNumber": "urn:uuid:6ca6e472-e3cc-4057-a840-748c70245a23",
+ "version": 1,
+ "metadata": {
+  "timestamp": "2026-12-04T00:00:00Z",
+  "component": {
+   "type": "container",
+   "name": "qa4-q2-debian-image",
+   "version": "1.0"
+  }
+ },
+ "components": [
+  {
+   "type": "operating-system",
+   "bom-ref": "os",
+   "name": "debian",
+   "version": "12"
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:deb/debian/openssh-server@1:9.2p1-2+deb12u2?arch=amd64&distro=debian-12",
+   "name": "openssh-server",
+   "version": "1:9.2p1-2+deb12u2",
+   "purl": "pkg:deb/debian/openssh-server@1:9.2p1-2+deb12u2?arch=amd64&distro=debian-12",
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ],
+   "supplier": {
+    "name": "debian"
+   }
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:deb/debian/openssl@3.0.11-1~deb12u2?arch=amd64&distro=debian-12",
+   "name": "openssl",
+   "version": "3.0.11-1~deb12u2",
+   "purl": "pkg:deb/debian/openssl@3.0.11-1~deb12u2?arch=amd64&distro=debian-12",
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ],
+   "supplier": {
+    "name": "debian"
+   }
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:deb/debian/libssl3@3.0.11-1~deb12u2?arch=amd64&upstream=openssl&distro=debian-12",
+   "name": "libssl3",
+   "version": "3.0.11-1~deb12u2",
+   "purl": "pkg:deb/debian/libssl3@3.0.11-1~deb12u2?arch=amd64&upstream=openssl&distro=debian-12",
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ],
+   "supplier": {
+    "name": "debian"
+   }
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:deb/debian/tzdata@2023c-5?arch=all&distro=debian-12",
+   "name": "tzdata",
+   "version": "2023c-5",
+   "purl": "pkg:deb/debian/tzdata@2023c-5?arch=all&distro=debian-12",
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ],
+   "supplier": {
+    "name": "debian"
+   }
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:deb/debian/libc6@2.36-9+deb12u3?arch=amd64&upstream=glibc&distro=debian-12",
+   "name": "libc6",
+   "version": "2.36-9+deb12u3",
+   "purl": "pkg:deb/debian/libc6@2.36-9+deb12u3?arch=amd64&upstream=glibc&distro=debian-12",
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ],
+   "supplier": {
+    "name": "debian"
+   }
+  }
+ ]
+}

@@ -9,6 +9,7 @@ from datetime import datetime , timezone
 from bson import ObjectId
 from celery.result import AsyncResult
 from backend.utilities.celery.celery_connection import get_celery_app
+from backend.utilities.rbac.policy import machine
 from fastapi import FastAPI, Depends, APIRouter, HTTPException, status
 from sqlalchemy.engine import Engine
 from pymongo.database import Database
@@ -18,9 +19,9 @@ from backend.new_models import GuardrailsIntegration
 from backend.mongo_models import GuardrailLogs
 from sqlmodel import Session, select
 from rich.console import Console
-from fastapi_throttle import RateLimiter
+from backend.utilities.ratelimit import RateLimiter, ip_key
 from backend.get_db import get_db , get_mongo_client_db
-from backend.utilities.db.encryption import decrypt_value, is_encrypted
+from backend.utilities.db.encryption import decrypt_if_encrypted
 
 class StartScanData(BaseModel):
     input_prompt: str
@@ -30,10 +31,11 @@ console = Console()
 router = APIRouter(tags=["Guardrails Public API (deprecated)"])
 
 
-limiter = RateLimiter(times=2, seconds=10) # 2 requests per 60 seconds
+# Deprecated public API: 2 requests per 10 seconds per client address, per worker.
+limiter = RateLimiter("guardrails_public", times=2, seconds=10, key_func=ip_key)
 
 
-@router.post("/public/guardrails/start_scan", summary="Start a new guardrails scan", dependencies=[Depends(limiter)])
+@router.post("/public/guardrails/start_scan", summary="Start a new guardrails scan", dependencies=[Depends(limiter), machine("guardrails API key", "the API key is checked by get_user_and_integration_id", permission="scan.create")])
 async def start_scan(data: StartScanData, user_and_integration: dict = Depends(get_user_and_integration_id)):
     """
     developer notes : 
@@ -68,7 +70,7 @@ async def start_scan(data: StartScanData, user_and_integration: dict = Depends(g
                 if "jira" in team.integration_settings and "jira" in integration.integration_settings and integration.integration_settings["jira"]["jira_project_id"] and team.integration_settings["jira"]["api_token"] and team.integration_settings["jira"]["url"] and team.integration_settings["jira"]["email"]:
                     # SECURITY: Decrypt api_token if encrypted (supports both encrypted and legacy plaintext)
                     jira_api_token_raw = team.integration_settings["jira"]["api_token"]
-                    jira_api_token = decrypt_value(jira_api_token_raw) if is_encrypted(jira_api_token_raw) else jira_api_token_raw
+                    jira_api_token = decrypt_if_encrypted(jira_api_token_raw)
                     integration_kwargs = { "jira" : {
                         "jira_project_id": integration.integration_settings["jira"]["jira_project_id"],
                         "jira_api_token": jira_api_token,
@@ -83,7 +85,7 @@ async def start_scan(data: StartScanData, user_and_integration: dict = Depends(g
             
         
         # STEP [ 2 ] : ======================================== Start the guardrails scan and get status  ====================================
-        task_id , status = None , None 
+        task_id , task_status = None , None 
         celery_app = get_celery_app()
         if not integration_kwargs:
             console.print(f"Integration kwargs not found", style="bold orange1")
@@ -94,8 +96,8 @@ async def start_scan(data: StartScanData, user_and_integration: dict = Depends(g
         }
         task = celery_app.send_task(name="guardrail_worker.input_guardrail", kwargs=input_guardrail_kwargs , queue="guardrail_worker_queue")
         task_id = task.id
-        status = AsyncResult(task_id, app=celery_app).status.lower()
-        if not status or not task_id:
+        task_status = AsyncResult(task_id, app=celery_app).status.lower()
+        if not task_status or not task_id:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error starting guardrails scan")
 
         # STEP [ 3 ] : ======================================== Create a new mongo db log ====================================
@@ -103,7 +105,7 @@ async def start_scan(data: StartScanData, user_and_integration: dict = Depends(g
         result = guardrails_logs_collection.insert_one(GuardrailLogs(
             integration_id=integration.id,
             task_id=task.id,
-            status=status,
+            status=task_status,
             input_prompt=data.input_prompt,
             created_at=datetime.now(timezone.utc),
             settings=integration.settings,
@@ -122,7 +124,7 @@ async def start_scan(data: StartScanData, user_and_integration: dict = Depends(g
         
         return {
             "result_id": inserted_id,
-            "status": status,
+            "status": task_status,
         }
 
 
@@ -135,7 +137,7 @@ async def start_scan(data: StartScanData, user_and_integration: dict = Depends(g
 
 
 
-@router.get("/public/guardrails/{scan_id}", summary="Get the status of a guardrails scan", dependencies=[Depends(limiter)])
+@router.get("/public/guardrails/{scan_id}", summary="Get the status of a guardrails scan", dependencies=[Depends(limiter), machine("guardrails API key", "the API key is checked by get_user_and_integration_id", permission="scan.read")])
 async def get_scan_status(scan_id: str, user_and_integration: dict = Depends(get_user_and_integration_id)):
     """
     developer notes : 
@@ -173,23 +175,23 @@ async def get_scan_status(scan_id: str, user_and_integration: dict = Depends(get
         results = log["results"] if log["results"] else None
 
         celery_app = get_celery_app()
-        status = AsyncResult(log["task_id"], app=celery_app).status.lower()
+        task_status = AsyncResult(log["task_id"], app=celery_app).status.lower()
 
-        if not status:
+        if not task_status:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error getting scan status")
-        console.print(f"Scan status is {status}", style="bold yellow")
-        if status == "success" and log["results"] is None:
+        console.print(f"Scan status is {task_status}", style="bold yellow")
+        if task_status == "success" and log["results"] is None:
             console.print(f"Scan status is success, getting results", style="bold green")
             results = AsyncResult(log["task_id"], app=celery_app).result
             if not results:
                 raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error getting scan results")
-            guardrails_logs_collection.update_one({"_id": ObjectId(scan_id)}, {"$set": {"results": results , "status": status}})
+            guardrails_logs_collection.update_one({"_id": ObjectId(scan_id)}, {"$set": {"results": results , "status": task_status}})
         else:
-            guardrails_logs_collection.update_one({"_id": ObjectId(scan_id)}, {"$set": {"status": status}})
+            guardrails_logs_collection.update_one({"_id": ObjectId(scan_id)}, {"$set": {"status": task_status}})
         
         # STEP [ 3 ] : ======================================== Return the scan status and results  ====================================
         return {
-            "status": status,
+            "status": task_status,
             "results": results
         }
 

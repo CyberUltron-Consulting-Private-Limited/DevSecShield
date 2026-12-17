@@ -64,7 +64,11 @@ import {
   type Compliance,
   type FrameworkGroup,
 } from "@/components/compliance/ComplianceMatrix";
-import { FRAMEWORK_GROUPS_AIBOM_WITH_INDIA } from "@/components/compliance/frameworkLabels";
+import {
+  FRAMEWORK_GROUPS_AIBOM_WITH_INDIA,
+  groupsForFrameworks,
+  PROFILE_NOT_SET_SUFFIX,
+} from "@/components/compliance/frameworkLabels";
 import {
   buildModelCandidates,
   fillModelCardRows,
@@ -73,6 +77,21 @@ import {
 import { BomGraphCard } from "@/components/bom/BomGraphCard";
 import { pickBomGraph } from "@/components/bom/layout";
 import type { BomGraph } from "@/components/bom/types";
+import {
+  applicabilityNote,
+  assetTypeLabel,
+  bandChip,
+  bandChipGrey,
+  bindingCompliance,
+  componentNames,
+  governanceSubtitle,
+  headlineScoreText,
+  isShadowAi,
+  licenceLabel,
+  providerLabel,
+  riskCategoryLabel,
+  type AiBomApplicability,
+} from "@/components/ai-bom/aibomDisplay";
 
 export type { AttestHandler, Compliance } from "@/components/compliance/ComplianceMatrix";
 
@@ -90,8 +109,15 @@ const C = {
   critical: "#dc2626", // red-600
 };
 // 0-100 normalized -> band (the LOCKED scale: low<=33, medium<=66, else high)
+// The engine's band words (aibom/src/aibom/score/posture.py): critical / high /
+// elevated / moderate / low, the same words as the PDF grade. "medium" is the
+// CBOM / older scans' middle band.
 const bandColor = (band?: string) =>
-  band === "high" ? C.high : band === "medium" ? C.medium : C.low;
+  band === "critical" || band === "high"
+    ? C.high
+    : band === "elevated" || band === "moderate" || band === "medium"
+      ? C.medium
+      : C.low;
 
 // ── types (the FE-exposed run-object shapes) ────────────────────────────────
 interface GNode {
@@ -121,8 +147,10 @@ export interface Graph {
   };
 }
 export interface Scores {
-  risk_normalized?: number;
+  risk_normalized?: number | null;
   risk_band?: string;
+  /** "partial" when a scanner did not finish: grade and band withheld (review 6063929550 of #498, R5-M2) */
+  completeness?: string;
   by_component?: Record<string, number>;
 }
 type Json = Record<string, unknown>;
@@ -136,12 +164,22 @@ export function ComplianceCoverage({
   groups = FRAMEWORK_GROUPS_AIBOM_WITH_INDIA,
   defaultGroup = "all",
   onAttest,
+  hideOutOfScope = false,
+  profileSet = true,
 }: {
   compliance?: Compliance;
   groups?: FrameworkGroup[];
   defaultGroup?: string;
   onAttest?: AttestHandler;
+  /** Hide frameworks that do not apply at all (every requirement out of scope). */
+  hideOutOfScope?: boolean;
+  /** False when the team declared no regulatory profile: the India chip says it is not filtered. */
+  profileSet?: boolean;
 }) {
+  // the India chip names only the regulators whose frameworks this AI BOM shows: the compliance reaching here is the
+  // team's binding set (server ai_bom_applicability), so a bank SEBI does not regulate reads "India / CERT-In / RBI"
+  // (#498 round 3). The CBOM / SBOM matrices keep their pinned chips.
+  const keys = Object.keys(compliance ?? {}).filter((k) => k !== "disclaimer");
   return (
     <ComplianceMatrix
       compliance={compliance}
@@ -149,7 +187,8 @@ export function ComplianceCoverage({
       icon="shield"
       enableAttestation
       onAttest={onAttest}
-      groups={groups}
+      hideOutOfScope={hideOutOfScope}
+      groups={groupsForFrameworks(groups, keys, profileSet ? "" : PROFILE_NOT_SET_SUFFIX)}
       defaultGroup={defaultGroup}
       className="col-span-full"
     />
@@ -205,19 +244,21 @@ export function DependencyGraph({
 // ════════════════════════════════════════════════════════════════════════════
 // 3. Risk heatmap by component — the LOCKED 0-100 scale + band.
 // ════════════════════════════════════════════════════════════════════════════
-export function RiskHeatmap({ scores }: { scores?: Scores }) {
+export function RiskHeatmap({ scores, names }: { scores?: Scores; names?: Record<string, string> }) {
   const data = useMemo(() => {
     const byc = scores?.by_component ?? {};
+    // each component by its name, never its bom-ref (QA stg3 Q3-08)
     return Object.entries(byc)
-      .map(([id, v]) => ({ name: id, value: Number(v) }))
+      .map(([id, v]) => ({ name: names?.[id] ?? id, value: Number(v) }))
       .sort((a, b) => b.value - a.value)
       .slice(0, 12);
-  }, [scores]);
+  }, [scores, names]);
   if (data.length === 0) return null;
   const max = Math.max(1, ...data.map((d) => d.value));
   const tone = (v: number) =>
     v / max <= 0.34 ? C.low : v / max <= 0.66 ? C.medium : C.high;
   const band = scores?.risk_band;
+  const chip = bandChip(scores);
   return (
     <Card>
       <CardHeader>
@@ -227,16 +268,17 @@ export function RiskHeatmap({ scores }: { scores?: Scores }) {
         <CardDescription>
           Normalized risk{" "}
           <span className="font-semibold text-zinc-700 dark:text-zinc-300">
-            {scores?.risk_normalized ?? 0}/100
+            {headlineScoreText(scores)}{chip.withheld ? " (provisional)" : ""}
           </span>{" "}
           ·{" "}
           <span
             className="rounded px-1.5 py-0.5 text-xs font-semibold text-white"
-            style={{ background: bandColor(band) }}
+            style={{ background: bandChipGrey(scores) ? "#71717a" : bandColor(band) }}
+            data-testid="aibom-risk-band"
           >
-            {(band ?? "low").toUpperCase()}
+            {chip.label}
           </span>{" "}
-          band (locked scale)
+          {chip.withheld ? "(scan incomplete)" : "band (locked scale)"}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -263,15 +305,16 @@ export function RiskHeatmap({ scores }: { scores?: Scores }) {
 function humanizeRisk(raw: unknown): string {
   const s = String(raw ?? "").trim();
   if (!s) return "Ungoverned / third-party AI surface";
-  return s.replace(/_/g, " ");
+  return riskCategoryLabel(s);
 }
 
 function transparencyLines(f: Json): string[] {
   const lines: string[] = [];
   const compliance = f.compliance_controls;
   if (compliance && typeof compliance === "object" && !Array.isArray(compliance)) {
+    // the control's name only, never its stored key ("ISO42001_3: ISO 42001 - …"; QA stg3 Q3-08)
     for (const [k, v] of Object.entries(compliance as Record<string, unknown>)) {
-      if (k && v != null && String(v).trim()) lines.push(`${k}: ${String(v)}`);
+      if (k && v != null && String(v).trim()) lines.push(String(v));
     }
   }
   const owasp = f.owasp_top_10_llm;
@@ -282,7 +325,7 @@ function transparencyLines(f: Json): string[] {
     }
   }
   const license = String(f.license_type ?? "").trim();
-  if (license) lines.push(`License: ${license}`);
+  if (license) lines.push(`License: ${licenceLabel(license, 48)}`);
   return lines;
 }
 
@@ -293,11 +336,7 @@ export function ShadowAI({
   findings?: Json[];
   onOpenFinding?: (finding: Json) => void;
 }) {
-  const shadow = (findings ?? []).filter(
-    (f) =>
-      String(f.risk_category ?? "").includes("missing_model_card_lineage") ||
-      String(f.asset_type ?? "") === "external_provider"
-  );
+  const shadow = (findings ?? []).filter(isShadowAi);
   const [openKey, setOpenKey] = useState<string | null>(null);
   return (
     <Card data-testid="shadow-ai-card">
@@ -323,8 +362,8 @@ export function ShadowAI({
             {shadow.map((f, i) => {
               const key = String(f.id ?? i);
               const name = String(f.asset_name ?? f.title ?? "—");
-              const typeLine = `${String(f.asset_type ?? "")}${
-                f.provider ? ` · ${f.provider}` : ""
+              const typeLine = `${assetTypeLabel(f.asset_type)}${
+                f.provider ? ` · ${providerLabel(f.provider)}` : ""
               }`;
               const location = String(f.location ?? "").trim();
               const description = String(f.description ?? "").trim() || "—";
@@ -638,7 +677,7 @@ export function ModelCardPanel({
 
 // ── composer ────────────────────────────────────────────────────────────────
 export function AiBomVisualizations({
-  compliance,
+  compliance: computedCompliance,
   graph,
   graphCompact,
   graphExpanded,
@@ -647,6 +686,7 @@ export function AiBomVisualizations({
   findings,
   onAttest,
   onOpenFinding,
+  applicability,
 }: {
   compliance?: Compliance;
   graph?: Graph | BomGraph | null;
@@ -657,7 +697,11 @@ export function AiBomVisualizations({
   findings?: Json[];
   onAttest?: AttestHandler;
   onOpenFinding?: (finding: Json) => void;
+  /** The frameworks that bind the team (server ``ai_bom_applicability``): words the subtitle, filters the charts. */
+  applicability?: AiBomApplicability | null;
 }) {
+  // Only the frameworks that bind the team reach the matrix (every computed one when no profile is declared).
+  const compliance = bindingCompliance(computedCompliance, applicability) ?? undefined;
   const has =
     compliance ||
     graph ||
@@ -672,13 +716,22 @@ export function AiBomVisualizations({
         <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">
           AI Governance &amp; Lineage
         </h2>
-        <p className="text-sm text-zinc-500">
-          Healthcare AI-BOM insights — compliance readiness, supply-chain
-          lineage, deployment drift, and model provenance.
+        <p className="text-sm text-zinc-500" data-testid="aibom-governance-subtitle">
+          {governanceSubtitle(applicability?.regulatory_profile?.entity, aiBomJson)}
         </p>
+        {applicabilityNote(applicability) && (
+          <p className="mt-1 text-xs text-zinc-500" data-testid="aibom-applicability-note">
+            {applicabilityNote(applicability)}
+          </p>
+        )}
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <ComplianceCoverage compliance={compliance} onAttest={onAttest} />
+        <ComplianceCoverage
+          compliance={compliance}
+          onAttest={onAttest}
+          hideOutOfScope
+          profileSet={!applicability || Boolean(applicability.regulatory_profile)}
+        />
         <DependencyGraph
           graph={graph}
           graphCompact={graphCompact}
@@ -686,7 +739,7 @@ export function AiBomVisualizations({
         />
         <MultiSiteDrift aiBomJson={aiBomJson} />
         <ModelCardPanel aiBomJson={aiBomJson} findings={findings} />
-        <RiskHeatmap scores={scores} />
+        <RiskHeatmap scores={scores} names={componentNames(findings)} />
         <ShadowAI findings={findings} onOpenFinding={onOpenFinding} />
       </div>
     </section>

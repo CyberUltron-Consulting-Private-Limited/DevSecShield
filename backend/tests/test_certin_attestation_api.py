@@ -121,6 +121,8 @@ def test_evidence_map_from_attestations() -> None:
 
 
 def test_scan_metadata_surfaces_phase4_keys_cbom() -> None:
+    from backend.utilities.cbom_sources.vex_semantics import VEX_RULES
+
     scan = types.SimpleNamespace(
         scan_metadata={"repo_url": "https://ex/r", "branch": "main"},
         scan_data={
@@ -128,13 +130,23 @@ def test_scan_metadata_surfaces_phase4_keys_cbom() -> None:
             "cbom_compliance": {"cert_in_cbom": {"pass": 0}},
             "attestations": {"cert_in_cbom": {"8.4.1.1": {"filename": "a.pdf"}}},
             "bom_signature": {"alg": "HMAC-SHA256", "digest": "abc"},
-            "vex_json": {"bomFormat": "CycloneDX", "vulnerabilities": []},
+            "vex_json": {"bomFormat": "CycloneDX", "vulnerabilities": [],
+                         "metadata": {"properties": [{"name": "zs:vex_rules", "value": VEX_RULES}]}},
         },
     )
     out = get_scan_metadata("cbom", scan)
     assert out["attestations"]["cert_in_cbom"]["8.4.1.1"]["filename"] == "a.pdf"
     assert out["bom_signature"]["alg"] == "HMAC-SHA256"
     assert out["vex_json"]["bomFormat"] == "CycloneDX"
+    # a CBOM VEX stored by older rules is not served from metadata (CB-22): the page fetches /vex, which rebuilds it
+    scan.scan_data["vex_json"] = {"bomFormat": "CycloneDX", "vulnerabilities": []}
+    assert get_scan_metadata("cbom", scan)["vex_json"] is None
+
+
+# a VEX written by the current cert_in/vex.py rules (the one value vex_semantics pins)
+from backend.utilities.cbom_sources.vex_semantics import CERTIN_VEX_RULES as _CERTIN_VEX_RULES  # noqa: E402
+
+_CURRENT_VEX_RULES = {"metadata": {"properties": [{"name": "zs:vex_rules", "value": _CERTIN_VEX_RULES}]}}
 
 
 def test_scan_metadata_surfaces_phase4_keys_ai_bom_and_sbom() -> None:
@@ -144,7 +156,7 @@ def test_scan_metadata_surfaces_phase4_keys_ai_bom_and_sbom() -> None:
             "ai_bom_compliance": {"cert_in_aibom": {}},
             "attestations": {"cert_in_aibom": {"x": {"filename": "f"}}},
             "bom_signature": {"digest": "d"},
-            "vex_json": {"vulnerabilities": []},
+            "vex_json": {"vulnerabilities": [], **_CURRENT_VEX_RULES},
         },
     )
     out_ai = get_scan_metadata("ai_bom", ai)
@@ -158,9 +170,12 @@ def test_scan_metadata_surfaces_phase4_keys_ai_bom_and_sbom() -> None:
             "sbom_compliance": {"cert_in_sbom": {}},
             "attestations": {},
             "bom_signature": None,
-            "vex_json": {"vulnerabilities": [{"id": "CVE-1"}]},
+            "vex_json": {"vulnerabilities": [{"id": "CVE-1"}], **_CURRENT_VEX_RULES},
         },
     )
     out_sb = get_scan_metadata("sbom_sca", sb)
     assert out_sb["vex_json"]["vulnerabilities"][0]["id"] == "CVE-1"
+    # a VEX stored by the old rules (per-component not_affected stubs) is not served: the page refetches /vex
+    sb.scan_data["vex_json"] = {"vulnerabilities": [{"id": "not-affected:x"}]}
+    assert get_scan_metadata("sbom_sca", sb)["vex_json"] is None
     assert out_sb["attestations"] == {}

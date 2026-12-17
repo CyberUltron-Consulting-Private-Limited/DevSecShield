@@ -28,7 +28,7 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__f
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from backend.utilities.dashboard.scan_metadata import get_scan_metadata  # noqa: E402
+from backend.utilities.dashboard.scan_metadata import get_scan_metadata
 
 # The additive keys the reconciled aibom CBOM lane produces and the results page
 # reads from scan_metadata (see backend_api.ts CbomScanMetadata).
@@ -80,7 +80,14 @@ def test_reconciled_scan_surfaces_all_additive_keys() -> None:
     src = _reconciled_scan_data()
     for key in _ADDITIVE_KEYS:
         assert key in out, f"{key} missing from cbom scan_metadata"
+        if key == "cbom_scores":
+            continue
         assert out[key] == src[key], f"{key} altered in passthrough"
+    # cbom_scores keeps every stored member and carries the D3 risk score of the scan's findings (staging QA Q2-01:
+    # one number on every surface; a scan stored before the posture score gets it on read)
+    scores = out["cbom_scores"]
+    assert {k: scores[k] for k in src["cbom_scores"]} == src["cbom_scores"]
+    assert scores["risk_scale"] == "posture" and {"risk_normalized", "risk_grade", "risk_label"} <= set(scores)
 
 
 def test_graph_is_surfaced_with_nodes_and_edges() -> None:
@@ -93,9 +100,31 @@ def test_graph_is_surfaced_with_nodes_and_edges() -> None:
         assert e["source"] in ids and e["target"] in ids
 
 
+def test_cbom_posture_is_not_surfaced() -> None:
+    data = _reconciled_scan_data()
+    data["cbom_posture"] = {"schema_version": 1, "facts": [{"id": "fact"}]}
+    out = get_scan_metadata("cbom", _scan({}, data))
+    assert "cbom_posture" not in out
+
+
 def test_legacy_scan_keys_present_but_none() -> None:
     """Legacy worker CBOM scan_data lacks the aibom keys: the branch must still
     return them (as None) so the frontend degrades to the legacy charts."""
     out = get_scan_metadata("cbom", _scan({"branch": "main"}, {"results": []}))
     for key in _ADDITIVE_KEYS:
         assert key in out and out[key] is None
+
+
+def test_only_a_repository_scan_has_a_branch() -> None:
+    """A zip upload or an uploaded CBOM / AI-BOM file has no branch: the results page said "Branch: main" for both
+    (lab UI run u2, round 5). A repository scan without a stored branch still reads as main (the clone default)."""
+    for scan_type in ("cbom", "ai_bom", "sast"):
+        zip_scan = get_scan_metadata(scan_type, _scan({"repo_url": None, "branch": None, "zip_file_used": True}))
+        assert zip_scan["branch"] is None, scan_type
+        assert get_scan_metadata(scan_type, _scan({}))["branch"] is None, scan_type
+        repo = get_scan_metadata(scan_type, _scan({"repo_url": "https://github.com/o/r", "branch": None}))
+        assert repo["branch"] == "main", scan_type
+        dev = get_scan_metadata(scan_type, _scan({"repo_url": "https://github.com/o/r", "branch": "dev"}))
+        assert dev["branch"] == "dev", scan_type
+    cbom_file = get_scan_metadata("cbom", _scan({"cbom_file_used": True}))
+    assert cbom_file["branch"] is None and cbom_file["cbom_file_used"] is True

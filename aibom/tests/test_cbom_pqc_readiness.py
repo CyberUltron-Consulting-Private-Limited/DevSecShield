@@ -63,7 +63,7 @@ def test_every_expected_algorithm_is_inventoried() -> None:
     names = set(_algos(_scan()))
     for expected in (
         "ML-KEM-768", "ML-DSA-87", "SLH-DSA-256", "FALCON-512", "LMS", "XMSS",
-        "Hybrid ML-KEM-768", "Hybrid ML-KEM-1024", "AES-256", "SHA-384", "RSA-2048",
+        "X25519MLKEM768", "SecP384r1MLKEM1024", "AES-256", "SHA-384", "RSA-2048",
     ):
         assert expected in names, f"missing {expected} in {sorted(names)}"
 
@@ -125,7 +125,7 @@ def test_kem_primitive_is_distinct_from_pqc_signature() -> None:
 
 def test_hybrid_kex_is_one_quantum_safe_asset() -> None:
     algos = _algos(_scan())
-    hyb = algos["Hybrid ML-KEM-768"]
+    hyb = algos["X25519MLKEM768"]
     props = hyb.properties or {}
     assert props.get("crypto:hybrid") == "true"
     assert props.get("crypto:quantumVulnerable") == "false"  # NOT vulnerable
@@ -142,7 +142,7 @@ def test_hybrid_is_not_split_into_classical_and_pqc_halves() -> None:
 
 def test_higher_hybrid_grades_higher() -> None:
     algos = _algos(_scan())
-    assert _level(algos["Hybrid ML-KEM-1024"]) == "5"
+    assert _level(algos["SecP384r1MLKEM1024"]) == "5"
 
 
 # --------------------------------------------------------------------------- #

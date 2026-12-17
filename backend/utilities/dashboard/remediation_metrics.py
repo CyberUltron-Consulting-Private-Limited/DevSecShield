@@ -86,6 +86,9 @@ def get_remediation_metrics(findings: list[ScanFindings]) -> dict:
         "mean_time_to_remediate": mean_time_to_remediate,
         "critical_issues_fixed": critical_issues_fixed,
         "remediation_velocity": remediation_velocity,
-        "high_priority_backlog": high_priority_backlog
+        "high_priority_backlog": high_priority_backlog,
+        # how many findings the mean is over: 0 means nothing was resolved, so there is no MTTR to show ("—", never
+        # "<0.1 days"; QA stg3 Q3-14)
+        "resolved_count": len(array_of_time_deltas),
     }
 

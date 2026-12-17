@@ -25,20 +25,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from aibom.cbom.misuse import detect_material_misuse
+from aibom.cbom import java_flow
+from aibom.cbom.files import FileWalk, file_walk
+from aibom.cbom.misuse import detect_material_misuse, java_flow_misuse
+from aibom.cbom.project import project_index
 from aibom.cbom.registry import cbom_register
-from aibom.cbom.rules import LANGUAGE_EXTENSIONS
+from aibom.cbom.rules import source_language
 from aibom.model.component import CryptoAssetComponent
 from aibom.scan.registry import ScanContext, Scanner
-
-_IGNORE_DIRS = frozenset(
-    {
-        ".git", ".venv", "venv", "env", "node_modules", "__pycache__",
-        "dist", "build", ".next", ".nuxt", "target", "vendor", ".tox",
-        ".mypy_cache", ".pytest_cache",
-    }
-)
-_MAX_BYTES = 2_000_000
 
 # Cipher primitives an IV / key secures — used to attach the `used_by` edge.
 _CIPHER_PRIMITIVES = frozenset({"block-cipher", "stream-cipher"})
@@ -50,18 +44,8 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "x"
 
 
-def _iter_source_files(root: Path):
-    for p in sorted(root.rglob("*")):
-        if any(part in _IGNORE_DIRS for part in p.parts):
-            continue
-        if not p.is_file() or p.suffix.lower() not in LANGUAGE_EXTENSIONS:
-            continue
-        try:
-            if p.stat().st_size > _MAX_BYTES:
-                continue
-        except OSError:
-            continue
-        yield p
+def _iter_source_files(walk: FileWalk) -> list[Path]:
+    return walk.files(lambda p: source_language(p) is not None)
 
 
 @cbom_register
@@ -71,16 +55,55 @@ class CryptoMisuseScanner(Scanner):
     level = 1
 
     def scan(self, ctx: ScanContext) -> None:
-        for path in _iter_source_files(ctx.root):
-            rel = path.relative_to(ctx.root).as_posix()
-            try:
-                text = path.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
+        walk = file_walk(ctx)
+        project = project_index(ctx)
+        paths = _iter_source_files(walk)
+        # CB-27: Java literal flow over the whole project (constants passed between
+        # methods, fields and files); only the Java sources are held in memory
+        java: dict[str, str] = {}
+        for path in paths:
+            if source_language(path) == "java":
+                text = walk.read_text(path)
+                if text is not None:
+                    java[walk.rel(path)] = text
+        flow = java_flow.analyze(java)
+        for path in paths:
+            rel = walk.rel(path)
+            text = java.get(rel) or walk.read_text(path)
+            if text is None:
                 continue
-            lang = LANGUAGE_EXTENSIONS[path.suffix.lower()]
+            lang = source_language(path)
             cipher_refs = self._cipher_refs_in(ctx, rel)
-            for fact in detect_material_misuse(text, lang):
-                self._emit(ctx, fact, rel, cipher_refs)
+
+            def lookup(key: str, file_name: str | None, _rel: str = rel):
+                return project.config_value(key, near=_rel, file_name=file_name)
+
+            facts = detect_material_misuse(text, lang, lookup)
+            covered = {(f.line, f.kind) for f in facts}
+            facts += [f for f in java_flow_misuse(flow.get(rel, ()))
+                      if (f.line, f.kind) not in covered]
+            for fact in facts:
+                ref = self._emit(ctx, fact, rel, cipher_refs)
+                if fact.derived_with:
+                    self._mark_derived(ctx, rel, text, lang, fact, ref)
+
+    @staticmethod
+    def _mark_derived(ctx: ScanContext, rel: str, text: str, lang: str, fact, material_ref: str) -> None:
+        """The hash a hardcoded key is derived through (``MD5(constant)``) is that key's derivation, not a usage
+        of its own: when it is the file's only use of that hash, its row says so (``crypto:derived``) and carries
+        no finding; the key row carries the finding."""
+        from aibom.cbom.detect import detect_crypto
+        from aibom.cbom.rules import ALGORITHM_NORMALIZE
+
+        lines = {d.line_no for d in detect_crypto(text, lang)
+                 if ALGORITHM_NORMALIZE.get(d.key, d.key.upper()) == fact.derived_with}
+        if lines - {fact.line}:
+            return
+        for c in ctx.components:
+            props = c.properties or {}
+            if c.kind == "crypto_asset" and props.get("discovery:source") == rel and \
+                    props.get("crypto:assetType") == "algorithm" and c.name == fact.derived_with:
+                c.properties = {**props, "crypto:derived": "true", "crypto:derivedFrom": material_ref}
 
     @staticmethod
     def _cipher_refs_in(ctx: ScanContext, rel: str) -> list[str]:
@@ -98,19 +121,33 @@ class CryptoMisuseScanner(Scanner):
                 refs.append(c.bom_ref)
         return sorted(refs)
 
-    def _emit(
-        self, ctx: ScanContext, fact, rel: str, cipher_refs: list[str]
-    ) -> None:
-        var = fact.var or "inline"
-        ref = (
-            f"crypto-material-misuse-{fact.kind}-{_slug(var)}"
-            f"-{_slug(rel)}-l{fact.line}"
-        )
+    @staticmethod
+    def _ast_row(ctx: ScanContext, fact, rel: str):
+        """The AST scanner's row for the same literal (same file, kind and line)."""
+        line = str(getattr(fact, "line", "") or "")
+        if not line:
+            return None
+        for c in ctx.components:
+            props = c.properties or {}
+            if (
+                c.kind == "crypto_asset"
+                and props.get("crypto:detectionMethod") == "ast"
+                and props.get("crypto:materialKind") == fact.kind
+                and props.get("discovery:source") == rel
+                and props.get("crypto:line") == line
+            ):
+                return c
+        return None
+
+    @staticmethod
+    def _props(fact, rel: str, cipher_refs: list[str]) -> dict[str, str]:
         props: dict[str, str] = {
             "crypto:assetType": "related-crypto-material",
             "crypto:materialKind": fact.kind,
             "discovery:source": rel,
         }
+        if getattr(fact, "line", None):
+            props["crypto:line"] = str(fact.line)
         if fact.weak_rng:
             props["crypto:weakRng"] = "true"
             props["crypto:generatedBy"] = fact.weak_rng
@@ -120,6 +157,40 @@ class CryptoMisuseScanner(Scanner):
             props["crypto:staticIv"] = "true"
         if fact.reused:
             props["crypto:reused"] = "true"
+        if getattr(fact, "static_salt", False):
+            props["crypto:staticSalt"] = "true"
+        if getattr(fact, "iterations", None) is not None:
+            props["crypto:iterations"] = str(fact.iterations)
+            props["crypto:weakIterations"] = "true"
+        if getattr(fact, "via", None):
+            props["crypto:usedBy"] = fact.via
+        if getattr(fact, "derived_with", None):
+            props["crypto:derivedWith"] = fact.derived_with
+        if getattr(fact, "defined_at", None):
+            props["crypto:definedAt"] = fact.defined_at
+        return props
+
+    def _emit(
+        self, ctx: ScanContext, fact, rel: str, cipher_refs: list[str]
+    ) -> str:
+        var = fact.var or "inline"
+        ref = (
+            f"crypto-material-misuse-{fact.kind}-{_slug(var)}"
+            f"-{_slug(rel)}-l{fact.line}"
+        )
+        same = self._ast_row(ctx, fact, rel)
+        if same is not None:
+            # the AST scanner already inventoried this literal at this line (with its
+            # length and STATIC_SALT verdict): one row, carrying both lanes' facts and
+            # the variable's name (review of #491 m6)
+            merged = {**self._props(fact, rel, cipher_refs), **(same.properties or {})}
+            same.properties = merged
+            if fact.var:
+                same.name = f"{fact.kind} ({fact.var}, {Path(rel).name})"
+            for cipher_ref in cipher_refs:
+                ctx.add_edge(same.bom_ref, "used_by", cipher_ref)
+            return same.bom_ref
+        props = self._props(fact, rel, cipher_refs)
         name = f"{fact.kind} ({var}, {Path(rel).name})"
         ctx.add_component(
             CryptoAssetComponent(bom_ref=ref, name=name, properties=props)
@@ -127,6 +198,7 @@ class CryptoMisuseScanner(Scanner):
         # Link the misused material to the cipher(s) it secures in this file.
         for cipher_ref in cipher_refs:
             ctx.add_edge(ref, "used_by", cipher_ref)
+        return ref
 
 
 __all__ = ["CryptoMisuseScanner"]

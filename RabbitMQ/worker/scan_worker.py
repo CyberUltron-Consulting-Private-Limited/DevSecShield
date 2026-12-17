@@ -20,8 +20,41 @@ from helpers.tools.llm_agent.context import LLMBenchmarkingContext
 from helpers.tools.llm_agent.main import LLMBenchmarkingAgent
 from helpers.context.s3_utils import delete_file
 from helpers.context.scan_context import validate_dict_with_context, validate_dict_with_zip_context, validate_dict_with_file_context
+from helpers.context.cancellation import cancellable as _cancellable
+from celery import signals
 
 console = Console()
+
+
+def delete_uploads(kwargs: dict) -> None:
+    """Delete a scan's uploaded archive / file from the bucket when the scan body never runs (a cancelled task):
+    the scan tasks' own ``finally`` does this for every scan that ran."""
+    for key, validate in (("zip_dict_context", validate_dict_with_zip_context),
+                          ("file_dict_context", validate_dict_with_file_context)):
+        raw = (kwargs or {}).get(key)
+        if not raw:
+            continue
+        try:
+            ctx = validate(raw)
+            if delete_file(ctx.bucket_name, ctx.object_name):
+                console.print("Deleted the upload of a cancelled scan from the bucket", style="bold green")
+        except Exception as err:
+            console.print(f"Could not delete the upload of a cancelled scan: {type(err).__name__}", style="bold red")
+
+
+# Code scans the customer can cancel (backend utilities/scan/cancel_scan.py CANCELLABLE_TYPES), and every scan run
+# the backend can withdraw (a reinitialize replacing a queued run: MCP and LLM too).
+cancellable = _cancellable(on_skip=delete_uploads)
+CANCELLABLE_TASKS = {"scan_worker.sast", "scan_worker.sbom_sca", "scan_worker.iac", "scan_worker.cbom", "scan_worker.ai_bom"}
+
+
+@signals.task_revoked.connect
+def _delete_uploads_of_revoked_scan(sender=None, request=None, **_kwargs):
+    """A queued task that a running worker discards because it was revoked never reaches ``cancellable``: delete
+    its upload here (the worker's main process runs this)."""
+    name = getattr(sender, "name", None) or getattr(request, "task", None) or getattr(request, "name", None)
+    if name in CANCELLABLE_TASKS:
+        delete_uploads(getattr(request, "kwargs", None) or {})
 
 #====================================== Setting credentials to connect to broker ================================================================
 try:
@@ -91,6 +124,7 @@ try:
     """
     
     @app.task(track_started=True, bind=True, soft_time_limit=7200, time_limit=9000)
+    @cancellable
     def sast(
         self,
         app_lang:Literal["python", "javascript", "java", "php", "c", "ruby", "rust", "swift", "csharp", "kotlin"],
@@ -166,6 +200,7 @@ try:
 
      # ------------------------------------------- SBOM + SCA Scanning task -------------------------------------------------------------------------------------------
     @app.task(track_started=True , bind=True)
+    @cancellable
     def sbom_sca(
         self,
         repo_dict_context: dict | None = None , 
@@ -195,22 +230,13 @@ try:
             # STEP [ 3 ] : =========== Initialize the agent , and run the agent ======================
             def _finalize_sbom(agent: SCASBOMAgent, result):
                 from aibom.integrations.sbom_devsecshield import enrich_sbom_scan
+                from helpers.tools.sca_sbom_agent.main import combine_rows
 
-                vuln_rows = agent.to_dict_list(result) if result else []
-                inventory = list(getattr(agent, "inventory_rows", None) or [])
-                # Vuln-shaped rows win on dependency key; inventory fills gaps.
-                by_dep: dict = {}
-                for row in inventory:
-                    dep = str((row or {}).get("dependency") or "").strip()
-                    if dep:
-                        by_dep[dep] = row
-                for row in vuln_rows:
-                    dep = str((row or {}).get("dependency") or "").strip()
-                    if dep:
-                        by_dep[dep] = row
-                    else:
-                        by_dep[f"__vuln_{len(by_dep)}"] = row
-                parsed_output = list(by_dep.values())
+                # one row per Grype advisory (deterministic), then the packages with no known vulnerability
+                parsed_output = combine_rows(
+                    list(getattr(agent, "inventory_rows", None) or []),
+                    list(result or []),
+                )
                 end_time = time.time()
                 duration_of_scan = end_time - start_time
                 return enrich_sbom_scan(
@@ -265,6 +291,7 @@ try:
 
      # ------------------------------------------- IAC Scanning task -------------------------------------------------------------------------------------------
     @app.task(track_started=True , bind=True)
+    @cancellable
     def iac(
         self,
         iac_dict_contexts: list[dict],
@@ -345,7 +372,11 @@ try:
 
 
 
+    # MCP and LLM runs honour the backend's withdrawal mark too: a reinitialize withdraws the queued run it replaces
+    # (backend utilities/scan/reinitialize.py), and a revoke alone is lost when no worker is up, on a restart and
+    # after 3 h. A marked run is never started; a running one stops at its next progress write.
     @app.task(track_started=True, bind=True , soft_time_limit=1200 , time_limit=1800)
+    @cancellable
     def mcp_scan(
         self:Task,
         mcp_dict_context: dict,
@@ -372,6 +403,7 @@ try:
             raise e
     
     @app.task(track_started=True, bind=True)
+    @cancellable
     def llm_benchmark_scan(
         self:Task,
         llm_benchmark_dict_context: dict,
@@ -473,6 +505,8 @@ try:
 
         except Exception as e:
             console.print(f"Error in sast_estimation task: {str(e)}",style="bold red")
+            if isinstance(e, ValueError):
+                raise
             return -1 # return -1 to indicate that the estimation failed
         finally:
             if zip_context:
@@ -529,6 +563,8 @@ try:
 
         except Exception as e:
             console.print(f"Error in sbom_sca_estimation task: {str(e)}",style="bold red")
+            if isinstance(e, ValueError):
+                raise
             return -1 # return -1 to indicate that the estimation failed
         finally:
             if zip_context:
@@ -593,6 +629,8 @@ try:
         
         except Exception as e:
             console.print(f"Error in iac_estimation task: {str(e)}",style="bold red")
+            if isinstance(e, ValueError):
+                raise
             return -1 # return -1 to indicate that the estimation failed
         finally:
             if zip_context:
@@ -606,12 +644,15 @@ try:
 
      # ------------------------------------------- CBOM Scanning task -------------------------------------------------------------------------------------------
     @app.task(track_started=True, bind=True)
+    @cancellable
     def cbom(
         self,
         repo_dict_context: dict | None = None,
         zip_dict_context: dict | None = None,
         file_dict_context: dict | None = None,
         scan_binaries: bool = False,
+        include_vendored: bool = False,
+        scan_history: bool = False,
     ):
 
         try:
@@ -629,58 +670,24 @@ try:
 
             state_update_writer = StateUpdateWriter(self)
 
-            # STEP [ 2 ] : ===== Resolve the input to a local directory, then run
-            # the reconciled clinithread-aibom CBOM engine via the native adapter
-            # (lanes intact: scanners flag -> scorer weights -> compliance queries
-            # the graph -> reporter renders). CBOMAgent is reused ONLY to clone /
-            # extract the input into a directory and to keep the existing bucket
-            # cleanup in `finally`. The adapter returns the CBOM run-object
-            # (results + cbom_json + duration_of_scan, plus the additive
-            # cbom_compliance/cbom_scores/cbom_distributions chart payload, and the
-            # legacy per-row keys the dashboard + findings pages already read).
-            from aibom.integrations.cbom_devsecshield import (
-                scan_crypto_to_devsecshield,
-            )
-
-            def _progress(pct: float, message: str) -> None:
-                state_update_writer.write_progress_percentage(pct)
-
+            # STEP [ 2 ] : ===== Resolve the input (clone / extract / download), then run the
+            # deterministic aibom crypto engine. Repository and zip scans inventory the files;
+            # an uploaded CycloneDX CBOM is judged by the same rules. No language model and no
+            # network lookups on any CBOM path. run_agent() always removes the temp input.
             if repo_context:
-                agent = CBOMAgent(
-                    context=repo_context,
-                    scan_binaries=scan_binaries,
-                    state_update_writer=state_update_writer,
-                )
-                return scan_crypto_to_devsecshield(
-                    str(agent.directory), level=4, progress=_progress
-                )
+                agent = CBOMAgent(context=repo_context, state_update_writer=state_update_writer,
+                                  include_vendored=include_vendored, scan_binaries=scan_binaries,
+                                  scan_history=scan_history)
             elif zip_context:
-                agent = CBOMAgent(
-                    zip_context=zip_context,
-                    scan_binaries=scan_binaries,
-                    state_update_writer=state_update_writer,
-                )
-                return scan_crypto_to_devsecshield(
-                    str(agent.directory), level=4, progress=_progress
-                )
+                agent = CBOMAgent(zip_context=zip_context, state_update_writer=state_update_writer,
+                                  include_vendored=include_vendored, scan_binaries=scan_binaries)
             elif file_context:
-                agent = CBOMAgent(
-                    cbom_file_context=file_context,
-                    scan_binaries=scan_binaries,
-                    state_update_writer=state_update_writer,
-                )
-                result = agent.run_agent()
-                parsed_output = agent.to_dict_list(result)
-                cbom_json = agent.get_cyclonedx_cbom()
-                end_time = time.time()
-                duration_of_scan = end_time - start_time
-                return {
-                    "results": parsed_output,
-                    "cbom_json": cbom_json,
-                    "duration_of_scan": duration_of_scan,
-                }
+                agent = CBOMAgent(cbom_file_context=file_context, state_update_writer=state_update_writer)
             else:
                 raise Exception("Unable to run cbom scan with the provided context")
+            result = agent.run_agent()
+            result.setdefault("duration_of_scan", time.time() - start_time)
+            return result
 
         except Exception as e:
             console.print(f"Error in cbom task: {str(e)}", style="bold red")
@@ -702,6 +709,7 @@ try:
 
      # ------------------------------------------- AI BOM Scanning task -------------------------------------------------------------------------------------------
     @app.task(track_started=True, bind=True)
+    @cancellable
     def ai_bom(
         self,
         repo_dict_context: dict | None = None,
@@ -734,6 +742,9 @@ try:
             # duration_of_scan, plus additive ai_bom_spdx/sarif/graph/scores).
             from aibom.integrations.devsecshield import scan_to_devsecshield
 
+            # this scan run's id seeds the BOM's serialNumber: two scans of one inventory are two documents
+            document_id = str(getattr(self.request, "id", "") or "") or None
+
             def _progress(pct: float, message: str) -> None:
                 state_update_writer.write_progress_percentage(pct)
 
@@ -743,34 +754,39 @@ try:
                     scan_binaries=scan_binaries,
                     state_update_writer=state_update_writer,
                 )
-                return scan_to_devsecshield(
-                    str(agent.directory), level=4, progress=_progress
-                )
+                try:
+                    return scan_to_devsecshield(
+                        str(agent.directory), level=4, progress=_progress,
+                        document_id=document_id, name=agent.repo_name,
+                    )
+                finally:  # the clone is only needed for the scan
+                    agent.clean_up()
             elif zip_context:
+                # the agent extracts the upload and, for a one-folder archive (GitHub "Download ZIP"), moves that
+                # folder's content up: the scan starts at the repository's root (QA staging round 4, q3 N1)
                 agent = AIBOMAgent(
                     zip_context=zip_context,
                     scan_binaries=scan_binaries,
                     state_update_writer=state_update_writer,
                 )
-                return scan_to_devsecshield(
-                    str(agent.directory), level=4, progress=_progress
-                )
+                try:
+                    return scan_to_devsecshield(
+                        str(agent.directory), level=4, progress=_progress,
+                        document_id=document_id, name=agent.repo_name,
+                    )
+                finally:  # the extracted upload is only needed for the scan
+                    agent.clean_up()
             elif file_context:
-                # Re-ingesting an existing AI-BOM file is a distinct capability
-                # the directory-scanning engine does not cover; keep the in-tree
-                # agent for this path.
+                # An uploaded AI-BOM file: the engine imports it (results, counts, CycloneDX / SPDX / SARIF from the
+                # file; QA stg3 Q3-02); the LLM review only adds advisories grounded in the file's components.
                 agent = AIBOMAgent(
                     aibom_file_context=file_context,
                     scan_binaries=scan_binaries,
                     state_update_writer=state_update_writer,
                 )
-                result = agent.run_agent()
-                return {
-                    "results": agent.to_dict_list(result),
-                    "ai_bom_json": agent.get_aibom_json(),
-                    "ai_bom_compliance": agent.get_compliance_report(),
-                    "duration_of_scan": time.time() - start_time,
-                }
+                out = agent.run_file_import(document_id=document_id)
+                out["duration_of_scan"] = time.time() - start_time
+                return out
             else:
                 raise Exception("Unable to run ai_bom scan with the provided context")
 
@@ -799,6 +815,8 @@ try:
         zip_dict_context: dict | None = None,
         file_dict_context: dict | None = None,
         scan_binaries: bool = False,
+        include_vendored: bool = False,
+        scan_history: bool = False,
     ):
 
         try:
@@ -819,11 +837,14 @@ try:
                 agent = CBOMAgent(
                     context=repo_context,
                     scan_binaries=scan_binaries,
+                    include_vendored=include_vendored,
+                    scan_history=scan_history,
                 )
             elif zip_context:
                 agent = CBOMAgent(
                     zip_context=zip_context,
                     scan_binaries=scan_binaries,
+                    include_vendored=include_vendored,
                 )
             elif file_context:
                 agent = CBOMAgent(
@@ -840,6 +861,8 @@ try:
             console.print(f"Error in cbom_estimation task: {str(e)}", style="bold red")
             import traceback
             console.print(traceback.format_exc(), style="dim red")
+            if isinstance(e, ValueError):
+                raise
             return -1  # return -1 to indicate that the estimation failed
         finally:
             if zip_context:
@@ -904,6 +927,8 @@ try:
             console.print(f"Error in ai_bom_estimation task: {str(e)}", style="bold red")
             import traceback
             console.print(traceback.format_exc(), style="dim red")
+            if isinstance(e, ValueError):
+                raise
             return -1  # return -1 to indicate that the estimation failed
         finally:
             if zip_context:

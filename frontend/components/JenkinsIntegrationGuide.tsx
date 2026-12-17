@@ -4,164 +4,28 @@ import { useState, useMemo } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Copy, Check } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { apiBaseURL } from "@/utils/interceptors";
+import { CBOM_GATE_NOTE, isCbom, jenkinsfile } from "@/components/cicd/ciTemplates";
 
 interface JenkinsIntegrationGuideProps {
-  apiKey: string;
+  teamId: number;
+  scanType?: string;
 }
 
-export function JenkinsGuide({ apiKey }: JenkinsIntegrationGuideProps) {
+export function JenkinsGuide({ scanType = "sast" }: JenkinsIntegrationGuideProps) {
   const [copied, setCopied] = useState(false);
+  const kind = (scanType || "sast").toLowerCase();
+  const label = kind.toUpperCase();
+  const endpoint = `${apiBaseURL}/cicd/${kind}/scan`;
 
-  // Helper function to mask API key (show first 4 and last 4 characters)
-  const maskApiKey = (key: string) => {
-    if (key.length <= 8) {
-      return "•".repeat(key.length);
-    }
-    const start = key.substring(0, 4);
-    const end = key.substring(key.length - 4);
-    return `${start}${"•".repeat(12)}${end}`;
-  };
-
-  // Generate Jenkinsfile content based on selections (full content for copying)
-  const jenkinsfileContent = useMemo(() => {
-    // Escape $ to prevent template literal interpolation
-    const dollar = '$';
-    return `pipeline {
-    agent any
-
-    environment {
-        CICD_API_KEY = '${apiKey}'
-        SAST_API_URL = 'https://devsecshieldapi.zeroshield.ai/cicd/sast/scan'
-    }
-
-    stages {
-        stage('Clean Up Old Files') {
-            steps {
-                script {
-                    sh 'rm -rf venv'
-                    sh 'rm -rf project.zip'
-                    sh 'rm -rf *.json'
-                    sh 'rm -rf *.csv'
-                    sh 'rm -rf *.sh'
-                }
-            }
-        }
-
-        stage('Checkout Code') {
-            steps {
-                checkout scm
-            }
-        }
-
-        stage('Create ZIP Files') {
-            steps {
-                script {
-                    sh 'rm -rf project_folder'
-                    sh 'mkdir project_folder'
-                    sh 'find . -maxdepth 1 -not -name "." -not -name ".." -not -name ".git" -not -name "venv" -not -name "project_folder" -exec mv {} project_folder/ \\;'
-                    sh 'zip -r project.zip project_folder'
-                }
-            }
-        }
-
-
-        stage('Perform SAST Scan') {
-            steps {
-                script {
-                    def response = sh(script: """
-                        #!/bin/bash
-                        curl -v -X POST                         -H "cicd-api-key: ${dollar}{CICD_API_KEY}"                         -F "zip_file=@project.zip"                         "${dollar}{SAST_API_URL}"
-                    """, returnStdout: true).trim()
-
-                    def jsonResponse = readJSON(text: response)
-                    def vulnerabilities = jsonResponse.vulnerabilities
-
-                    echo "Vulnerabilities found during SAST:"
-                    echo "${dollar}{vulnerabilities}"
-
-                    env.VULNERABILITIES = vulnerabilities.toString()
-                }
-            }
-        }
-
-        // Additional stages (e.g., deploy) can be added here
-    }
-}`;
-  }, [apiKey]);
-
-  // Generate masked Jenkinsfile content for display
-  const displayedJenkinsfileContent = useMemo(() => {
-    const maskedKey = maskApiKey(apiKey);
-    // Escape $ to prevent template literal interpolation
-    const dollar = '$';
-    return `pipeline {
-    agent any
-
-    environment {
-        CICD_API_KEY = '${maskedKey}'
-        SAST_API_URL = 'https://devsecshieldapi.zeroshield.ai/cicd/sast/scan'
-    }
-
-    stages {
-        stage('Clean Up Old Files') {
-            steps {
-                script {
-                    sh 'rm -rf venv'
-                    sh 'rm -rf project.zip'
-                    sh 'rm -rf *.json'
-                    sh 'rm -rf *.csv'
-                    sh 'rm -rf *.sh'
-                }
-            }
-        }
-
-        stage('Checkout Code') {
-            steps {
-                checkout scm
-            }
-        }
-
-        stage('Create ZIP Files') {
-            steps {
-                script {
-                    sh 'rm -rf project_folder'
-                    sh 'mkdir project_folder'
-                    sh 'find . -maxdepth 1 -not -name "." -not -name ".." -not -name ".git" -not -name "venv" -not -name "project_folder" -exec mv {} project_folder/ \\;'
-                    sh 'zip -r project.zip project_folder'
-                }
-            }
-        }
-
-
-        stage('Perform SAST Scan') {
-            steps {
-                script {
-                    def response = sh(script: """
-                        #!/bin/bash
-                        curl -v -X POST                         -H "cicd-api-key: ${dollar}{CICD_API_KEY}"                         -F "zip_file=@project.zip"                         "${dollar}{SAST_API_URL}"
-                    """, returnStdout: true).trim()
-
-                    def jsonResponse = readJSON(text: response)
-                    def vulnerabilities = jsonResponse.vulnerabilities
-
-                    echo "Vulnerabilities found during SAST:"
-                    echo "${dollar}{vulnerabilities}"
-
-                    env.VULNERABILITIES = vulnerabilities.toString()
-                }
-            }
-        }
-
-        // Additional stages (e.g., deploy) can be added here
-    }
-}`;
-  }, [apiKey]);
+  // The Jenkinsfile (components/cicd/ciTemplates.ts) reads the key from the Jenkins credential CICD_API_KEY; it never
+  // contains the key. A CBOM Jenkinsfile ends with the policy gate stage.
+  const jenkinsfileContent = useMemo(() => jenkinsfile({ kind, endpoint }), [endpoint, kind]);
 
   const copyToClipboard = async () => {
     try {
-      // Copy the full content with unmasked API key
       await navigator.clipboard.writeText(jenkinsfileContent);
       setCopied(true);
       toast.success("Jenkinsfile content copied to clipboard!");
@@ -180,7 +44,7 @@ export function JenkinsGuide({ apiKey }: JenkinsIntegrationGuideProps) {
           Jenkins Integration
         </h3>
         <p className="text-sm text-zinc-600 dark:text-zinc-400 mb-6">
-          Follow these steps to integrate DevSecShield SAST scanning into your Jenkins pipeline.
+          Follow these steps to integrate DevSecShield {label} scanning into your Jenkins pipeline.
         </p>
       </div>
 
@@ -201,7 +65,7 @@ export function JenkinsGuide({ apiKey }: JenkinsIntegrationGuideProps) {
               Paste the copied Jenkinsfile content into this file.
             </li>
             <li>
-              Note: The API key is included in the Jenkinsfile. For enhanced security, you can use Jenkins credentials instead:
+              Add the CI/CD API key as a Jenkins credential (the Jenkinsfile reads it with <code className="bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 rounded text-xs font-mono">credentials(&apos;CICD_API_KEY&apos;)</code>):
               <ol className="list-decimal list-inside ml-4 mt-2 space-y-2 text-xs">
                 <li>
                   In your Jenkins dashboard, go to <strong>Manage Jenkins</strong> → <strong>Credentials</strong>
@@ -219,18 +83,10 @@ export function JenkinsGuide({ apiKey }: JenkinsIntegrationGuideProps) {
                   Enter <code className="bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 rounded text-xs font-mono">CICD_API_KEY</code> as the ID
                 </li>
                 <li>
-                  Paste your API key in the <strong>Secret</strong> field: <code className="bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 rounded text-xs font-mono">{apiKey.substring(0, 20)}...</code>
+                  Paste in the <strong>Secret</strong> field the API key DevSecShield showed once when this integration was created or its key was last rotated (rotate it on this page if you no longer have it)
                 </li>
                 <li>
                   Click <strong>OK</strong> to save
-                </li>
-                <li>
-                  Update the Jenkinsfile environment section to use credentials:
-                  <div className="mt-2 p-2 bg-zinc-50 dark:bg-zinc-800 rounded border border-zinc-200 dark:border-zinc-700">
-                    <p className="text-xs font-mono text-zinc-900 dark:text-zinc-100 break-all">
-                      <code className="text-xs">CICD_API_KEY = credentials('CICD_API_KEY')</code>
-                    </p>
-                  </div>
                 </li>
               </ol>
             </li>
@@ -261,7 +117,8 @@ export function JenkinsGuide({ apiKey }: JenkinsIntegrationGuideProps) {
               </ol>
             </li>
             <li>
-              Run the pipeline. The SAST scan will execute automatically as part of the pipeline.
+              Run the pipeline. The {label} scan will execute automatically as part of the pipeline.
+              {isCbom(kind) && <> {CBOM_GATE_NOTE}</>}
             </li>
           </ol>
         </CardContent>
@@ -298,7 +155,7 @@ export function JenkinsGuide({ apiKey }: JenkinsIntegrationGuideProps) {
         <CardContent>
           <ScrollArea className="h-[500px] w-full rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-4">
             <pre className="text-xs font-mono text-zinc-900 dark:text-zinc-100 whitespace-pre-wrap">
-              {displayedJenkinsfileContent}
+              {jenkinsfileContent}
             </pre>
           </ScrollArea>
         </CardContent>

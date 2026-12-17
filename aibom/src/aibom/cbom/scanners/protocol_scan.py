@@ -37,19 +37,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from aibom.cbom.files import FileWalk, file_walk
 from aibom.cbom.registry import cbom_register
-from aibom.cbom.rules import LANGUAGE_EXTENSIONS
+from aibom.cbom.rules import source_language
 from aibom.model.component import CryptoAssetComponent
 from aibom.scan.registry import ScanContext, Scanner
-
-_IGNORE_DIRS = frozenset(
-    {
-        ".git", ".venv", "venv", "env", "node_modules", "__pycache__",
-        "dist", "build", ".next", ".nuxt", "target", "vendor", ".tox",
-        ".mypy_cache", ".pytest_cache",
-    }
-)
-_MAX_BYTES = 2_000_000
 
 # --------------------------------------------------------------------------- #
 # Detection patterns. Versions normalize to a (family, minor) sort key so the
@@ -101,6 +93,48 @@ _SSH_ALGO = re.compile(
     _F,
 )
 
+# Key-file formats, not the SSH protocol: a PEM / RFC 4716 label, a collection bound
+# to a key-format / key-type / PEM table name, and a prefix test on key bytes.
+_PEM_LABEL = re.compile(
+    r"(?:-----(?:BEGIN|END) )?\b(?:OPENSSH|SSH2)(?: ENCRYPTED)?"
+    r" (?:PRIVATE|PUBLIC) KEY\b"
+    r"(?:-----)?",
+    _F,
+)
+_KEY_TABLE = re.compile(
+    r"\b\w*(?:KEY_?FORMATS?|KEY_?TYPES?|KEY_?PREFIX(?:ES)?|PEM_?LABELS?|PEMS)\w*\s*"
+    r"(?::[^=\n]*)?=\s*(?:\w+\s*\(\s*)?[\[({]",
+    _F,
+)
+_KEY_PREFIX_TEST = re.compile(r"\.startswith\s*\(\s*b?[\"'][^\"']*[\"']\s*\)")
+_CLOSE = {"[": "]", "(": ")", "{": "}"}
+
+
+def _strip_ssh_key_formats(code: str) -> str:
+    code = _PEM_LABEL.sub(lambda m: " " * len(m.group(0)), code)
+    code = _KEY_PREFIX_TEST.sub(lambda m: " " * len(m.group(0)), code)
+    out, pos = [], 0
+    for m in _KEY_TABLE.finditer(code):
+        if m.start() < pos:
+            continue
+        opener = code[m.end() - 1]
+        depth, i = 0, m.end() - 1
+        while i < len(code):
+            ch = code[i]
+            if ch == opener:
+                depth += 1
+            elif ch == _CLOSE[opener]:
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        out.append(code[pos:m.end()])
+        out.append(re.sub(r"[^\n]", " ", code[m.end():i]))
+        pos = i
+    out.append(code[pos:])
+    return "".join(out)
+
+
 # IPsec / IKE. Config files are matched by name; source is matched by a narrow
 # marker set (strongSwan/libreswan tooling, an explicit IKE version, or an
 # ``ipsec`` reference). ESP/AH alone are too generic to key detection on.
@@ -109,7 +143,13 @@ _IPSEC_CONFIG_NAMES = frozenset(
 )
 _IPSEC_USE = re.compile(
     r"\bstrongswan\b|\blibreswan\b|\bcharon\b|\bracoon\b|\bIKEv[12]\b|"
-    r"\bipsec\b|\bxfrm\b|\bsetkey\b|\bstroke\b",
+    # strongSwan's legacy "stroke" interface only as a command ("ipsec stroke ...", "stroke up|down|statusall"):
+    # a bare \bstroke\b matched every SVG/Recharts stroke= attribute in React charts.
+    r"\bipsec\b|\bxfrm\b|\bipsec\s+stroke\b|\bstroke\s+(?:up|down|status|statusall|loglevel|listall)\b"
+    # ipsec-tools' ``setkey`` only as the lowercase command (``setkey -f ...``): a
+    # case-insensitive \bsetkey\b matched every Java/JS ``setKey(`` / ``.setkey(``
+    # call (and POSIX crypt(3) ``setkey()``), which are not IPsec.
+    r"|(?-i:(?<![.\w])setkey\b(?!\s*\())",
     _F,
 )
 # Negotiated IKE version: ``IKEv1`` / ``keyexchange=ikev2`` (bare token) — a
@@ -160,37 +200,17 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "x"
 
 
-def _iter_source_files(root: Path):
-    for p in sorted(root.rglob("*")):
-        if any(part in _IGNORE_DIRS for part in p.parts):
-            continue
-        if not p.is_file() or p.suffix.lower() not in LANGUAGE_EXTENSIONS:
-            continue
-        try:
-            if p.stat().st_size > _MAX_BYTES:
-                continue
-        except OSError:
-            continue
-        yield p
+def _iter_source_files(walk: FileWalk) -> list[Path]:
+    return walk.files(lambda p: source_language(p) is not None)
 
 
-def _iter_ipsec_configs(root: Path):
+def _iter_ipsec_configs(walk: FileWalk) -> list[Path]:
     """IPsec config files matched by name (``ipsec.conf`` / ``swanctl.conf`` …).
 
     These carry no code extension so :func:`_iter_source_files` skips them; the
     IPsec lane reads them directly for the IKE version + transform proposals.
     """
-    for p in sorted(root.rglob("*")):
-        if any(part in _IGNORE_DIRS for part in p.parts):
-            continue
-        if not p.is_file() or p.name.lower() not in _IPSEC_CONFIG_NAMES:
-            continue
-        try:
-            if p.stat().st_size > _MAX_BYTES:
-                continue
-        except OSError:
-            continue
-        yield p
+    return walk.files(lambda p: p.name.lower() in _IPSEC_CONFIG_NAMES)
 
 
 class _TlsVersion:
@@ -204,11 +224,27 @@ class _TlsVersion:
         self.weak = weak
 
 
+# Pinned versions spelled as API constants the generic pattern cannot see (a letter or ``_`` glued to the version
+# leaves no word boundary): Go ``tls.VersionTLS10`` / ``tls.VersionSSL30``, OpenSSL ``TLSv1_method()`` /
+# ``TLSv1_1_client_method()`` / ``TLS1_VERSION`` / ``TLS1_1_VERSION`` / ``SSLv3_method()`` / ``SSL3_VERSION``.
+_TLS_VERSION_API = re.compile(
+    r"\bVersionTLS1([0-3])\b"
+    r"|\bTLSv1(?:_([0-3]))?_(?:client_|server_)?method\b"
+    r"|\bTLS1(?:_([0-3]))?_VERSION\b"
+)
+_SSL_VERSION_API = re.compile(r"\bVersionSSL30\b|\bSSLv3_(?:client_|server_)?method\b|\bSSL3_VERSION\b")
+
+
 def _tls_versions(code: str) -> list[_TlsVersion]:
     out: list[_TlsVersion] = []
     for m in _TLS_VERSION.finditer(code):
         minor = int(m.group(1)) if m.group(1) is not None else 0
         out.append(_TlsVersion((1, minor), f"1.{minor}", minor < 2))
+    for m in _TLS_VERSION_API.finditer(code):
+        minor = int(next((g for g in m.groups() if g is not None), "0"))
+        out.append(_TlsVersion((1, minor), f"1.{minor}", minor < 2))
+    for _m in _SSL_VERSION_API.finditer(code):
+        out.append(_TlsVersion((0, 3), "SSLv3", True))
     for m in _SSL_VERSION.finditer(code):
         ver = int(m.group(1))
         out.append(_TlsVersion((0, ver), f"SSLv{ver}", True))
@@ -222,24 +258,25 @@ class ProtocolScanner(Scanner):
     level = 1
 
     def scan(self, ctx: ScanContext) -> None:
-        for path in _iter_source_files(ctx.root):
-            rel = path.relative_to(ctx.root).as_posix()
-            try:
-                code = _strip_prose(path.read_text(encoding="utf-8", errors="ignore"))
-            except OSError:
+        walk = file_walk(ctx)
+        for path in _iter_source_files(walk):
+            rel = walk.rel(path)
+            text = walk.read_text(path)
+            if text is None:
                 continue
+            code = _strip_prose(text)
             self._emit_tls(ctx, rel, code)
             self._emit_ssh(ctx, rel, code)
             # Source-level IPsec references (strongSwan/libreswan API, IKEv2 …).
             if _IPSEC_USE.search(code):
                 self._emit_ipsec(ctx, rel, code, is_config=False)
         # Named IPsec config artifacts (ipsec.conf / swanctl.conf / …).
-        for path in _iter_ipsec_configs(ctx.root):
-            rel = path.relative_to(ctx.root).as_posix()
-            try:
-                code = _strip_prose(path.read_text(encoding="utf-8", errors="ignore"))
-            except OSError:
+        for path in _iter_ipsec_configs(walk):
+            rel = walk.rel(path)
+            text = walk.read_text(path)
+            if text is None:
                 continue
+            code = _strip_prose(text)
             self._emit_ipsec(ctx, rel, code, is_config=True)
 
     # --- TLS / SSL -------------------------------------------------------- #
@@ -274,6 +311,11 @@ class ProtocolScanner(Scanner):
     # --- SSH -------------------------------------------------------------- #
 
     def _emit_ssh(self, ctx: ScanContext, rel: str, code: str) -> None:
+        # PEM labels ("OPENSSH PRIVATE KEY", "SSH2 PUBLIC KEY") and key-format tables
+        # (pyjwt's _SSH_KEY_FORMATS, ``key.startswith(b"ssh-rsa")``) name key file
+        # formats a parser reads, not an SSH connection or its negotiated suites
+        # (staging QA round 3, N-Q2-3)
+        code = _strip_ssh_key_formats(code)
         if not _SSH_USE.search(code):
             return
         props: dict[str, str] = {

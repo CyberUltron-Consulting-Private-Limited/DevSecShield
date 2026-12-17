@@ -29,12 +29,15 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
+import { riskCellHint, riskCellText, riskScopeNames, riskScopeText, riskTone, toneScore } from "@/utils/riskPosture";
 import { Plus, MoreVertical, Pencil, Trash2, RefreshCcw, Loader2, Eye, Clock, Play, CheckCircle, XCircle, Search, X, Shield, Activity, AlertTriangle, ChevronDown, ArrowUpDown, Check, CalendarPlus, CalendarCheck } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { singleFlight } from "@/utils/single_flight";
 import { MCPConversation, deleteMCPConversation, getMCPConversations, renameMCPConversation, createMCPConversation } from "@/utils/backend_api";
 import type { MCPListDashboardData } from "@/utils/backend_api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
 import { showErrorToast } from "@/utils/error-handler";
 import { formatDateIst as formatDate, formatChartDateIst } from "@/utils/datetime";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -75,6 +78,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { IfAllowed } from "@/components/rbac/team-access";
 
 type ScanStatus = "pending" | "started" | "retry" | "failure" | "success" | "not_started";
 
@@ -88,7 +92,10 @@ const PIE_COLORS = ["hsl(142 71% 45%)", "hsl(217 91% 60%)", "hsl(0 72% 51%)", "h
 function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboardData }) {
   const card = dashboardData.card_data ?? { total_scans: 0, total_critical_issues: 0, average_risk_score: 0, total_active_scans: 0, total_resolved_issues: 0 };
   const scanStatus = dashboardData.scan_status_distribution ?? { not_started: 0, started: 0, success: 0, failure: 0 };
-  const riskScoreTrend = dashboardData.risk_score_trend ?? {};
+  // per server, the one 0-100 risk score (risk_posture_trend); an older backend's 0-10 averages otherwise
+  const postureTrend = (dashboardData as { risk_posture_trend?: Record<string, number> }).risk_posture_trend;
+  const riskScoreTrend = postureTrend ?? dashboardData.risk_score_trend ?? {};
+  const trendMax = postureTrend ? 100 : 10;
   const risksOverTime = dashboardData.risks_over_time ?? {};
   const severityDist = dashboardData.severity_distribution ?? { critical: 0, high: 0, medium: 0, low: 0 };
   const envRisk = dashboardData.environment_risk_analysis ?? { development: 0, production: 0, staging: 0 };
@@ -223,7 +230,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
                 <Activity className="h-4 w-4 text-blue-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Total Scans</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Total Scans <InfoTip id="mcp.kpi.total_scans" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_scans}</p>
               </div>
             </div>
@@ -236,7 +243,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
                 <AlertTriangle className="h-4 w-4 text-red-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Critical Issues</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Critical Issues <InfoTip id="mcp.kpi.critical" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_critical_issues}</p>
               </div>
             </div>
@@ -245,12 +252,15 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
         <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
           <CardContent className="p-0">
             <div className="flex flex-col items-start gap-2">
-              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${card.average_risk_score >= 7 ? "bg-red-500/15" : card.average_risk_score >= 5 ? "bg-amber-500/15" : "bg-green-500/15"}`}>
-                <Shield className={`h-4 w-4 ${card.average_risk_score >= 7 ? "text-red-500" : card.average_risk_score >= 5 ? "text-amber-500" : "text-green-500"}`} />
+              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(toneScore(card)).box}`}>
+                <Shield className={`h-4 w-4 ${riskTone(toneScore(card)).icon}`} />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Avg Risk Score</p>
-                <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.average_risk_score} / 10</p>
+                {/* the one risk score (0-100, grade, words) over the findings, as the rows and the PDF */}
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Risk score <InfoTip id="mcp.kpi.avg_risk" /></p>
+                <p className="text-xl font-bold text-zinc-900 dark:text-white" data-testid="mcp-kpi-risk-score">{riskCellText(card)}</p>
+                {riskCellHint(card) && <p className="text-[11px] text-zinc-500">{riskCellHint(card)}</p>}
+                {riskScopeText(card) && <p className="text-[11px] text-zinc-500" data-testid="risk-scope" title={riskScopeNames(card) ?? undefined}>{riskScopeText(card)}</p>}
               </div>
             </div>
           </CardContent>
@@ -262,7 +272,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
                 <Play className="h-4 w-4 text-blue-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Active Scans</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Active Scans <InfoTip id="mcp.kpi.active" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_active_scans}</p>
               </div>
             </div>
@@ -275,7 +285,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
                 <CheckCircle className="h-4 w-4 text-green-500" />
               </div>
               <div>
-                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Resolved (7d)</p>
+                <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Resolved (7d) <InfoTip id="mcp.kpi.resolved" /></p>
                 <p className="text-xl font-bold text-zinc-900 dark:text-white">{card.total_resolved_issues}</p>
               </div>
             </div>
@@ -287,7 +297,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Scan Status Distribution</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Scan Status Distribution <InfoTip id="mcp.chart.status" /></CardTitle>
             <CardDescription>Distribution of scan outcomes</CardDescription>
           </CardHeader>
           <CardContent>
@@ -313,7 +323,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Risk Score Trend</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Risk Score Trend <InfoTip id="mcp.chart.risk_trend" /></CardTitle>
             <CardDescription>Average risk score per MCP server scan</CardDescription>
           </CardHeader>
           <CardContent>
@@ -324,7 +334,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
                 <AreaChart data={riskScoreTrendData}>
                   <CartesianGrid vertical={false} />
                   <XAxis dataKey="name" tickLine={false} axisLine={false} tickMargin={8} tickFormatter={(v) => String(v).length > 10 ? `${String(v).slice(0, 10)}...` : v} />
-                  <YAxis tickLine={false} axisLine={false} domain={[0, 10]} />
+                  <YAxis tickLine={false} axisLine={false} domain={[0, trendMax]} />
                   <ChartTooltip content={<ChartTooltipContent />} />
                   <Area type="monotone" dataKey="value" fill="#2563eb" stroke="#2563eb" fillOpacity={0.4} />
                 </AreaChart>
@@ -334,7 +344,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Risks Over Time</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Risks Over Time <InfoTip id="mcp.chart.risks_over_time" /></CardTitle>
             <CardDescription>Vulnerability counts per date</CardDescription>
           </CardHeader>
           <CardContent>
@@ -363,7 +373,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
       <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-4 gap-6">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Severity Distribution</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Severity Distribution <InfoTip id="mcp.chart.severity" /></CardTitle>
             <CardDescription>Issues by severity</CardDescription>
           </CardHeader>
           <CardContent>
@@ -384,7 +394,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Environment Risk Analysis</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Environment Risk Analysis <InfoTip id="mcp.chart.environment" /></CardTitle>
             <CardDescription>Issues by environment</CardDescription>
           </CardHeader>
           <CardContent>
@@ -416,7 +426,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Compliance Framework Distribution</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Compliance Framework Distribution <InfoTip id="mcp.chart.compliance" /></CardTitle>
             <CardDescription>Issues per framework</CardDescription>
           </CardHeader>
           <CardContent>
@@ -436,7 +446,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Remediation Status</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Remediation Status <InfoTip id="mcp.chart.remediation" /></CardTitle>
             <CardDescription>Issue resolution status</CardDescription>
           </CardHeader>
           <CardContent>
@@ -472,7 +482,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Asset Category Vulnerabilities</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Asset Category Vulnerabilities <InfoTip id="mcp.chart.asset_category" /></CardTitle>
             <CardDescription>Issues by asset category</CardDescription>
           </CardHeader>
           <CardContent>
@@ -493,7 +503,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Scan Duration Trends</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Scan Duration Trends <InfoTip id="mcp.chart.duration" /></CardTitle>
             <CardDescription>Duration per MCP server scan (seconds)</CardDescription>
           </CardHeader>
           <CardContent>
@@ -514,7 +524,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Security Posture Overview</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Security Posture Overview <InfoTip id="mcp.chart.posture" /></CardTitle>
             <CardDescription>Risk score per category</CardDescription>
           </CardHeader>
           <CardContent>
@@ -563,7 +573,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Mean Time to Remediate per Day</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Mean Time to Remediate per Day <InfoTip id="mcp.chart.mttr" /></CardTitle>
             <CardDescription>Total remediation time (minutes) per date</CardDescription>
           </CardHeader>
           <CardContent>
@@ -584,7 +594,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Scan Effectiveness Trend</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Scan Effectiveness Trend <InfoTip id="mcp.chart.effectiveness" /></CardTitle>
             <CardDescription>False positives vs total findings per date</CardDescription>
           </CardHeader>
           <CardContent>
@@ -616,7 +626,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Compliance Framework Score Trend</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Compliance Framework Score Trend <InfoTip id="mcp.chart.compliance_trend" /></CardTitle>
             <CardDescription>Compliance score per framework over time</CardDescription>
           </CardHeader>
           <CardContent>
@@ -643,7 +653,7 @@ function MCPScanListDashboard({ dashboardData }: { dashboardData: MCPListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Vulnerability Age Distribution</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Vulnerability Age Distribution <InfoTip id="mcp.chart.age" /></CardTitle>
             <CardDescription>Fixed/ignored issues by resolution time</CardDescription>
           </CardHeader>
           <CardContent>
@@ -720,7 +730,7 @@ export default function MCPPage() {
     mutationFn: ({ team_id, scan_id }: { team_id: number; scan_id: number }) => deleteMCPConversation(team_id, scan_id),
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ['mcp-conversations', String(variables.team_id)] });
-      toast.success('MCP conversation deleted successfully');
+      toast.success('MCP scan deleted');
     },
     onError: (error) => {
       showErrorToast(error);
@@ -731,13 +741,15 @@ export default function MCPPage() {
     mutationFn: renameMCPConversation,
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ['mcp-conversations', String(variables.team_id)] });
-      toast.success('MCP conversation renamed successfully');
+      toast.success('MCP scan renamed');
     },
     onError: (error) => {
       showErrorToast(error);
     }
   });
 
+  // One create per click burst (double-click, Enter twice): isPending disables Create only after a re-render.
+  const [createGuard] = useState(singleFlight);
   const createMCPConversationMutation = useMutation({
     mutationFn: (title: string) => createMCPConversation(Number(team_id), title),
     onSuccess: (conversationId) => {
@@ -808,7 +820,8 @@ export default function MCPPage() {
 
   const confirmCreate = () => {
     if (newScanTitle.trim() && team_id) {
-      createMCPConversationMutation.mutate(newScanTitle.trim());
+      if (!createGuard.tryStart()) return;
+      createMCPConversationMutation.mutate(newScanTitle.trim(), { onSettled: () => createGuard.done() });
     }
   };
 
@@ -820,12 +833,14 @@ export default function MCPPage() {
           <div className="flex items-center justify-between mb-6">
             <div>
               <h1 className="text-3xl font-bold text-zinc-900 dark:text-white mb-2">MCP Scans</h1>
-              <p className="text-zinc-600 dark:text-zinc-400">Manage and view all your MCP server scan conversations.</p>
+              <p className="text-zinc-600 dark:text-zinc-400">Manage and view all your MCP server scans.</p>
             </div>
             <div className="flex flex-row items-center gap-2">
+              <IfAllowed permission="scan.create">
               <Button className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer" onClick={() => setCreateDialogOpen(true)}>
                 <Plus className="h-4 w-4 mr-2" />New Scan
               </Button>
+              </IfAllowed>
               <Button className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer" onClick={() => queryClient.invalidateQueries({ queryKey: ['mcp-conversations', team_id] })}>
                 <RefreshCcw className="h-4 w-4 mr-2" />Refresh
               </Button>
@@ -862,6 +877,7 @@ export default function MCPPage() {
                       <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-400" />
                       <Input placeholder="Search by title..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="pl-9 h-9 cursor-text" />
                     </div>
+                    <InfoTip id="scan.filter.search" className="-ml-2" />
                     <Select value={statusFilter} onValueChange={setStatusFilter}>
                       <SelectTrigger className="h-9 min-w-[150px] cursor-pointer"><SelectValue placeholder="Scan status" /></SelectTrigger>
                       <SelectContent>
@@ -874,6 +890,7 @@ export default function MCPPage() {
                         <SelectItem value="failure">Failure</SelectItem>
                       </SelectContent>
                     </Select>
+                    <InfoTip id="scan.status" className="-ml-2" />
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button
@@ -892,6 +909,7 @@ export default function MCPPage() {
                           <ChevronDown className="h-3 w-3 opacity-70 shrink-0" />
                         </Button>
                       </DropdownMenuTrigger>
+                      <InfoTip id="scan.filter.sort_created" className="-ml-2" />
                       <DropdownMenuContent align="start" className="min-w-[180px]">
                         <DropdownMenuLabel className="text-xs font-normal text-zinc-500">Sort by</DropdownMenuLabel>
                         <DropdownMenuSeparator />
@@ -920,9 +938,11 @@ export default function MCPPage() {
                 {conversations.length === 0 ? (
                   <div className="text-center py-12">
                     <p className="text-zinc-600 dark:text-zinc-400 mb-4">No scans yet. Create your first MCP scan to get started.</p>
+                    <IfAllowed permission="scan.create">
                     <Button className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer" onClick={() => setCreateDialogOpen(true)}>
                       <Plus className="h-4 w-4 mr-2" />Create New Scan
                     </Button>
+                    </IfAllowed>
                   </div>
                 ) : filteredConversations.length === 0 ? (
                   <div className="text-center py-12">
@@ -936,15 +956,15 @@ export default function MCPPage() {
                         <TableHeader>
                           <TableRow>
                             <TableHead className="w-[220px]">Title</TableHead>
-                            <TableHead>Owner</TableHead>
-                            <TableHead>Server</TableHead>
-                            <TableHead>Risk Score</TableHead>
-                            <TableHead>Discovery</TableHead>
-                            <TableHead>Risky assets</TableHead>
-                            <TableHead className="w-[180px]">Vulnerabilities</TableHead>
-                            <TableHead>Created at</TableHead>
-                            <TableHead>Last updated</TableHead>
-                            <TableHead>Scan status</TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Owner <InfoTip id="scan.table.owner" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Server <InfoTip id="mcp.table.server" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Risk Score <InfoTip id="mcp.table.risk" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Discovery <InfoTip id="mcp.table.discovery" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Risky assets <InfoTip id="mcp.table.risky" /></span></TableHead>
+                            <TableHead className="w-[180px]"><span className="inline-flex items-center gap-1">Vulnerabilities <InfoTip id="mcp.table.vulns" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Created at <InfoTip id="scan.table.created" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Last updated <InfoTip id="scan.table.updated" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Scan status <InfoTip id="scan.status" /></span></TableHead>
                             <TableHead className="w-[180px]">View scan metadata</TableHead>
                             <TableHead className="text-right w-[80px]">Actions</TableHead>
                           </TableRow>
@@ -997,9 +1017,7 @@ export default function MCPPage() {
                               {conversation.server ?? "—"}
                             </TableCell>
                             <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm">
-                              {conversation.average_risk_score != null
-                                ? Number(conversation.average_risk_score).toFixed(1)
-                                : "—"}
+                              {riskCellText(conversation)}
                             </TableCell>
                             <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm">
                               {conversation.discovery_metrics
@@ -1047,7 +1065,7 @@ export default function MCPPage() {
                             <TableCell className="text-right">
                                 <DropdownMenu>
                                   <DropdownMenuTrigger asChild>
-                                    <Button variant="ghost" size="icon" className="h-8 w-8 cursor-pointer"><MoreVertical className="h-4 w-4" /></Button>
+                                    <Button variant="ghost" size="icon" className="h-8 w-8 cursor-pointer" aria-label={`Actions for ${conversation.title || `scan #${conversation.id}`}`}><MoreVertical className="h-4 w-4" /></Button>
                                   </DropdownMenuTrigger>
                                   <DropdownMenuContent align="end">
                                     {(conversation.scan_status?.toLowerCase() ?? "") === "success" && (
@@ -1055,12 +1073,16 @@ export default function MCPPage() {
                                         <Eye className="h-4 w-4 mr-2" />View Results
                                       </DropdownMenuItem>
                                     )}
+                                    <IfAllowed permission="scan.update">
                                     <DropdownMenuItem className="cursor-pointer" onClick={() => handleRename(conversation)}>
-                                      <Pencil className="h-4 w-4 mr-2" />Rename
+                                      <Pencil className="h-4 w-4 mr-2" />Rename scan
                                     </DropdownMenuItem>
+                                    </IfAllowed>
+                                    <IfAllowed permission="scan.update">
                                     <DropdownMenuItem className="cursor-pointer" onClick={() => handleDelete(conversation)} variant="destructive">
-                                      <Trash2 className="h-4 w-4 mr-2" />Delete
+                                      <Trash2 className="h-4 w-4 mr-2" />Delete scan
                                     </DropdownMenuItem>
+                                    </IfAllowed>
                                   </DropdownMenuContent>
                                 </DropdownMenu>
                               </TableCell>
@@ -1082,16 +1104,18 @@ export default function MCPPage() {
       <Dialog open={renameDialogOpen} onOpenChange={setRenameDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Rename Conversation</DialogTitle>
+            <DialogTitle>Rename scan</DialogTitle>
             <DialogDescription>
-              Enter a new name for this conversation.
+              Enter a new name for this scan.
             </DialogDescription>
           </DialogHeader>
-          <div className="py-4">
+          <div className="py-4 space-y-2">
+            <FieldLabel htmlFor="rename-scan-title" infoId="scan.rename.title">Scan name</FieldLabel>
             <Input
+              id="rename-scan-title"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              placeholder="Conversation name"
+              placeholder="Scan name"
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   confirmRename();
@@ -1125,7 +1149,7 @@ export default function MCPPage() {
       <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Delete Conversation</DialogTitle>
+            <DialogTitle>Delete scan</DialogTitle>
             <DialogDescription>
               Are you sure you want to delete &quot;{selectedConversation?.title}&quot;? This action cannot be undone.
             </DialogDescription>
@@ -1167,11 +1191,13 @@ export default function MCPPage() {
           <DialogHeader>
             <DialogTitle>Create New Scan</DialogTitle>
             <DialogDescription>
-              Enter a title for your new MCP scan conversation.
+              Enter a title for your new MCP scan.
             </DialogDescription>
           </DialogHeader>
-          <div className="py-4">
+          <div className="py-4 space-y-2">
+            <FieldLabel htmlFor="new-scan-title" infoId="scan.new.title">Scan title</FieldLabel>
             <Input
+              id="new-scan-title"
               value={newScanTitle}
               onChange={(e) => setNewScanTitle(e.target.value)}
               placeholder="Scan title"

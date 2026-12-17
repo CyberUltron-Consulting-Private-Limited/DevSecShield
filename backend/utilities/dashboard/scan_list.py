@@ -1,3 +1,5 @@
+from typing import Any
+
 from backend.new_models import Scan, scan_types
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
@@ -6,12 +8,18 @@ from fastapi import HTTPException , status
 from backend.utilities.db.findings import get_findings_for_scan_id
 from backend.utilities.dashboard.remediation_metrics import get_remediation_metrics
 from backend.utilities.dashboard.finding_metrics import get_issue_status_metrics, get_mttr_per_day
+from backend.utilities.dashboard import risk_rollup, risk_scale
 from backend.utilities.dashboard.sbom_license import (
     LICENSE_CATEGORIES,
     resolve_sbom_license_category,
     resolve_sbom_reachability,
 )
-
+from backend.utilities.dashboard.sbom_rows import (
+    component_licence_categories,
+    severity_rows,
+    unverified_version_rows,
+    vulnerability_findings,
+)
 console = Console()
 
 
@@ -109,7 +117,8 @@ def _display_lang(meta: dict | None) -> str:
     return LANG_DISPLAY.get(app_lang, app_lang.capitalize() if app_lang else "Unknown")
 
 
-def generate_dashboard_data_for_scan_list(scans: list[Scan], scan_type: scan_types) -> dict:
+def generate_dashboard_data_for_scan_list(scans: list[Scan], scan_type: scan_types, sources: Any = None,
+                                          **cbom: Any) -> dict:
     """
     Generate dashboard data for a list of SAST scans.
     Arguments :
@@ -131,9 +140,9 @@ def generate_dashboard_data_for_scan_list(scans: list[Scan], scan_type: scan_typ
         elif scan_type == "dast":
             return generate_dast_dashboard_data(scans=scans)
         elif scan_type == "cbom":
-            return generate_cbom_dashboard_data(scans=scans)
+            return generate_cbom_dashboard_data(scans=scans, sources=sources, **cbom)
         elif scan_type == "ai_bom":
-            return generate_ai_bom_dashboard_data(scans=scans)
+            return generate_ai_bom_dashboard_data(scans=scans, profile=cbom.get("aibom_profile"))
     except Exception as e:
         console.print(f"Error in generating dashboard data for scan list: {e}", style="bold red")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error in generating dashboard data for scan list, please try again later")
@@ -213,7 +222,7 @@ def generate_dast_dashboard_data(scans: list[Scan]) -> dict:
     dast_scans = [s for s in scans if s.scan_type == "dast"]
     success_dast = [s for s in dast_scans if s.scan_status == "success"]
     all_findings: list = []
-    for scan in dast_scans:
+    for scan in success_dast:  # a failed or running scan's findings reach no tile (review 6064315680 of #505, 2)
         all_findings.extend(get_findings_for_scan_id(scan_id=scan.id))
 
     severity_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
@@ -269,7 +278,7 @@ def generate_dast_dashboard_data(scans: list[Scan]) -> dict:
         cat = (fd.get("category") or "").strip().lower().replace(" ", "_")
         if cat and cat in DAST_CATEGORIES_ALL:
             category_counts[cat] += 1
-        if cat in DAST_CATEGORIES_FIVE:
+        if cat in DAST_CATEGORIES_ALL:
             risk_sum_per_category[cat] += score
             risk_count_per_category[cat] += 1
 
@@ -292,6 +301,8 @@ def generate_dast_dashboard_data(scans: list[Scan]) -> dict:
         "total_medium_issues": total_medium,
         "total_low_issues": total_low,
         "average_risk_score": average_risk_score,
+        # the one 0-100 risk score of the latest successful scan per target (risk_rollup), as their list rows
+        **risk_rollup.team_posture("dast", dast_scans),
     }
     SEVERITY_KEYS = ("critical", "high", "medium", "low")
     severity_distribution = {k: severity_counts.get(k, 0) for k in SEVERITY_KEYS}
@@ -300,7 +311,7 @@ def generate_dast_dashboard_data(scans: list[Scan]) -> dict:
     owasp_top_10_issues = {k: owasp_counts.get(k, 0) for k in OWASP_DAST_KEYS}
     average_risk_score_per_category = {
         c: round(risk_sum_per_category[c] / risk_count_per_category[c], 1) if risk_count_per_category[c] > 0 else 0.0
-        for c in DAST_CATEGORIES_FIVE
+        for c in DAST_CATEGORIES_ALL
     }
     average_risk_score_per_confidence = {
         k: round(risk_sum_per_confidence[k] / risk_count_per_confidence[k], 1) if risk_count_per_confidence[k] > 0 else 0.0
@@ -577,6 +588,8 @@ def generate_iac_dashboard_data(scans: list[Scan]) -> dict:
         "coverage_percentage": coverage_pct,
         "total_policy_violations": total_policy_violations,
         "average_risk_score": average_risk_score,
+        # the one 0-100 risk score of the latest successful scan per target (risk_rollup), as their list rows
+        **risk_rollup.team_posture("iac", iac_scans),
     }
 
     severity_distribution = {
@@ -764,6 +777,8 @@ def generate_sast_dashboard_data(scans: list[Scan]) -> dict:
                 "zip_file_used": bool(meta.get("zip_file_used")),
                 "issues": total_issues,
                 "risk_score": risk_score,
+                # the scan's one 0-100 risk score (risk_scale.posture); the list ranks the repos by it
+                **risk_scale.posture_field({"critical": c, "high": h, "medium": m, "low": l}),
                 "trend": "—",
                 "language": display_lang,
             })
@@ -834,7 +849,7 @@ def generate_sast_dashboard_data(scans: list[Scan]) -> dict:
     ]
 
     # top_repos_by_risk top 5
-    top_repos_by_risk = sorted(top_repos_candidates, key=lambda x: -x["risk_score"])[:5]
+    top_repos_by_risk = sorted(top_repos_candidates, key=lambda x: -x["risk_posture"]["score"])[:5]
 
     card_data = {
         "pending_scans": pending_scans,
@@ -845,12 +860,10 @@ def generate_sast_dashboard_data(scans: list[Scan]) -> dict:
         "scans_created_today": scans_created_today,
         "scans_updated_today": scans_updated_today
     }
-
     findings = []
     for scan in scans:
         findings.extend(get_findings_for_scan_id(scan_id=scan.id))
     remediation_metrics = get_remediation_metrics(findings=findings)
-
     return {
         "card_data": card_data,
         "repos_scanned": list(set(repos_scanned)),
@@ -859,6 +872,8 @@ def generate_sast_dashboard_data(scans: list[Scan]) -> dict:
         "risks_per_day": risks_per_day,
         "risk_totals": risk_totals,
         "average_risk_score": average_risk_score,
+        # the one 0-100 risk score of the latest successful scan per target (risk_rollup), as their list rows
+        **risk_rollup.team_posture("sast", [s for s in scans if s.scan_type == "sast"]),
         "total_issues": total_issues,
         "critical_count": critical_t,
         "owasp_by_category": owasp_by_category,
@@ -867,6 +882,8 @@ def generate_sast_dashboard_data(scans: list[Scan]) -> dict:
         "by_language": by_language,
         "top_repos_by_risk": top_repos_by_risk,
         "remediation_metrics": remediation_metrics,
+        "fixed_findings": sum(1 for f in findings if f.get("finding_status") == "fixed"),  # the Fix rate is fixed / all (#36)
+        "total_findings": len(findings),  # every stored finding of these scans, the same ones remediation_metrics reads
     }
 
 
@@ -951,17 +968,22 @@ def generate_sbom_sca_dashboard_data(scans: list[Scan]) -> dict:
     
     """
     sbom_scans = [s for s in scans if s.scan_type == "sbom_sca"]
-    all_results: list[dict] = []
-    all_findings: list = []
+    license_counts: dict[str, int] = defaultdict(int)
+    all_results: list[dict] = []  # known vulnerabilities only: the inventoried packages are the SBOM (#46)
+    all_findings: list = []  # their stored findings, without the inventory rows' findings (#46)
+    unverified_total = 0  # matches on a version guessed from a range: counted apart (review 6028132826 M2)
     for scan in sbom_scans:
         if scan.scan_status == "success":
-            all_results.extend(_sbom_results(scan))
-        all_findings.extend(get_findings_for_scan_id(scan.id))
+            all_results.extend(severity_rows(_sbom_results(scan)))
+            unverified_total += len(unverified_version_rows(_sbom_results(scan)))
+            # licences over each scan's SBOM components (review 6028132826 M4), not over its vulnerability rows
+            for lic in component_licence_categories(scan.scan_data or {}):
+                license_counts[lic] += 1
+        all_findings.extend(vulnerability_findings(get_findings_for_scan_id(scan.id)))
 
     severity_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
     reachability_counts: dict[str, int] = defaultdict(int)
     vulnerability_trends_over_time: dict[str, dict[str, int]] = {}
-    license_counts: dict[str, int] = defaultdict(int)
     policy_compliance_counts: dict[str, int] = defaultdict(int)
     total_policy_violations = 0
     risk_score_weighted_sum = 0.0
@@ -978,7 +1000,7 @@ def generate_sbom_sca_dashboard_data(scans: list[Scan]) -> dict:
     for scan in sbom_scans:
         if scan.scan_status != "success":
             continue
-        results = _sbom_results(scan)
+        results = severity_rows(_sbom_results(scan))  # confirmed versions only (review 6028132826 M2)
         if not results:
             continue
         date_key = str(scan.created_at.date()) if scan.created_at else ""
@@ -998,8 +1020,6 @@ def generate_sbom_sca_dashboard_data(scans: list[Scan]) -> dict:
             reachability_counts[reach] += 1
             if reach == "reachable":
                 total_reachable += 1
-            lic = resolve_sbom_license_category(item)
-            license_counts[lic] += 1
             cc = item.get("compliance_controls")
             if isinstance(cc, dict):
                 total_policy_violations += len(cc)
@@ -1072,7 +1092,7 @@ def generate_sbom_sca_dashboard_data(scans: list[Scan]) -> dict:
     total_high_license = sum(license_counts.get(k, 0) for k in license_high_risk)
     total_medium_license = sum(license_counts.get(k, 0) for k in license_medium_risk)
     total_license_risks = total_high_license + total_medium_license
-    average_risk_score = round(risk_score_weighted_sum / risk_score_count, 1) if risk_score_count > 0 else 0.0
+    average_risk_score = round(risk_score_weighted_sum / risk_score_count, 1) if risk_score_count > 0 else None  # — (#46)
     card_data = {
         "total_vulnerabilities": len(all_results),
         "total_critical_vulnerabilities": severity_counts["critical"],
@@ -1080,7 +1100,10 @@ def generate_sbom_sca_dashboard_data(scans: list[Scan]) -> dict:
         "total_license_risks": total_license_risks,
         "total_high_risk_licenses": total_high_license,
         "average_risk_score": average_risk_score,
+        # the one 0-100 risk score of the latest successful scan per target (risk_rollup), as their list rows
+        **risk_rollup.team_posture("sbom_sca", sbom_scans),
         "total_reachable_issues": total_reachable,
+        "total_unverified_version_findings": unverified_total,
     }
     average_risk_score_per_reachability_level = {}
     for r in ["reachable", "potentially_reachable", "not_reachable", "not_assessed"]:
@@ -1247,6 +1270,7 @@ def generate_mcp_dashboard_data(scans: list[Scan]) -> dict:
 
     scan_status_distribution = {"not_started": 0, "started": 0, "success": 0, "failure": 0}
     risk_score_trend: dict[str, float] = {}
+    risk_posture_trend: dict[str, int] = {}
     risks_over_time: dict[str, dict[str, int]] = {}
     severity_distribution = {"critical": 0, "high": 0, "medium": 0, "low": 0}
     environment_risk_analysis = {"development": 0, "production": 0, "staging": 0}
@@ -1297,7 +1321,8 @@ def generate_mcp_dashboard_data(scans: list[Scan]) -> dict:
         else:
             scan_status_distribution["not_started"] += 1
 
-        vulns_with_cat = _mcp_vulns(scan)
+        # a failed or running scan's findings reach no tile (review 6064315680 of #505, 2)
+        vulns_with_cat = _mcp_vulns(scan) if status == "success" else []
         if not vulns_with_cat:
             continue
         date_key = str(scan.created_at.date()) if scan.created_at else ""
@@ -1347,6 +1372,8 @@ def generate_mcp_dashboard_data(scans: list[Scan]) -> dict:
             category_risk_count[cat] += 1
         if vulns_with_cat:
             risk_score_trend[server_label] = round(scan_risk_sum / len(vulns_with_cat), 1)
+            if status == "success":  # the server's one 0-100 risk score (risk_scale.posture), as its list row
+                risk_posture_trend[server_label] = risk_scale.posture(temp_sev)["score"]
         if date_key:
             if date_key not in risks_over_time:
                 risks_over_time[date_key] = {"critical": 0, "high": 0, "medium": 0, "low": 0}
@@ -1369,6 +1396,8 @@ def generate_mcp_dashboard_data(scans: list[Scan]) -> dict:
         "total_scans": len(mcp_scans),
         "total_critical_issues": total_critical,
         "average_risk_score": average_risk_score,
+        # the one 0-100 risk score of the latest successful scan per target (risk_rollup), as their list rows
+        **risk_rollup.team_posture("mcp", mcp_scans),
         "total_active_scans": total_active_scans,
         "total_resolved_issues": total_resolved_past_7_days,
     }
@@ -1423,6 +1452,7 @@ def generate_mcp_dashboard_data(scans: list[Scan]) -> dict:
         "card_data": card_data,
         "scan_status_distribution": scan_status_distribution,
         "risk_score_trend": risk_score_trend,
+        "risk_posture_trend": risk_posture_trend,
         "risks_over_time": risks_over_time,
         "severity_distribution": severity_distribution,
         "environment_risk_analysis": environment_risk_analysis,
@@ -1635,6 +1665,8 @@ def generate_llm_dashboard_data(scans: list[Scan]) -> dict:
     card_data = {
         "total_scans": success_scans,
         "average_risk_score": average_risk_score,
+        # the one 0-100 risk score of the latest successful scan per target (risk_rollup), as their list rows
+        **risk_rollup.team_posture("llm", [s for s in scans if s.scan_type == "llm"]),
         "total_critical_vulnerabilities": total_critical,
         "total_vulnerabilities": total_vulns,
         "owasp_compliance_score": owasp_compliance_score,
@@ -1679,11 +1711,16 @@ def generate_llm_dashboard_data(scans: list[Scan]) -> dict:
 
 
 from backend.utilities.dashboard.aibom_license import (
-    is_governance_license,
-    is_unlicensed_library_gap,
     resolve_aibom_license,
+    unlicensed_reason,
 )
-from backend.utilities.dashboard.aibom_provider import resolve_aibom_provider
+from backend.utilities.dashboard.aibom_provider import (
+    aibom_model_key,
+    is_flagged_finding,
+    is_model_asset,
+    is_service_asset,
+    resolve_aibom_provider,
+)
 from backend.utilities.dashboard.bom_risk_score import cbom_finding_risk_score
 
 CBOM_RISK_SCORE_FOR_IMPACT = {"critical": 9, "high": 7, "medium": 5, "low": 2}
@@ -1696,81 +1733,127 @@ def _cbom_results(scan: Scan) -> list:
     return scan.scan_data.get("results", []) or []
 
 
-def generate_cbom_dashboard_data(scans: list[Scan]) -> dict:
-    """Aggregate CBOM dashboard data across all scans for the scan-list page."""
-    severity_distribution = {"critical": 0, "high": 0, "medium": 0, "low": 0}
-    algorithm_type_distribution: dict[str, int] = defaultdict(int)
-    strength_distribution = {"weak": 0, "moderate": 0, "strong": 0, "quantum_safe": 0}
-    quantum_readiness = {"quantum_safe": 0, "quantum_vulnerable": 0}
-    owasp_top_10_metrics: dict[str, int] = defaultdict(int)
-    compliance_controls_metrics: dict[str, int] = defaultdict(int)
-    top_risks_entries: list[dict] = []
+def rollup_code_rows(scans: list[Scan], view: Any) -> dict[int, list]:
+    """scan id -> the rows the team roll-up counts for it (``cbom_team_rollup``: the CURRENT scan of each repository
+    and branch only, a superseded scan is history; within a scan one row per asset identity, ``AssetAgg`` 's
+    ``(asset_type, bom_ref or slug(title)#location)``). The dashboard and the documents count these rows (QA2 Q1-08)."""
+    from backend.utilities.dashboard.cbom_team_rollup import asset_identity
 
-    total_crypto_assets = 0
-    total_weak = 0
-    total_quantum_vulnerable = 0
-    total_certificates = 0
-    total_keys = 0
-
+    current = {f.scan_id for f in getattr(view, "scans", ()) if f.is_current and f.exclusion is None}
+    out: dict[int, list] = {}
     for scan in scans:
-        if scan.scan_status != "success":
+        if scan.scan_status != "success" or scan.id not in current:
             continue
-        results = _cbom_results(scan)
+        seen: set[tuple[str, str]] = set()
+        rows = []
+        for row in _cbom_results(scan):
+            if not isinstance(row, dict):
+                continue
+            key = asset_identity(row)
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(row)
+        out[scan.id] = rows
+    return out
+
+
+def _gate_cbom_tile(counted: list, sources: Any, out: dict, rows: Any, view: Any = None) -> dict:
+    """The CBOM tile's one risk score, gated like every product (review 6064315680 of #505, 4). It only gates (reviews
+    6065663183 and 6066492618 of #505): with no successful code scan and no Sources row counted, no score,
+    ``not_scored``, and #500's flat ``risk_score`` / ``risk_grade`` / ``risk_label`` nulled ("—", never "0 · A" for a
+    team whose scans failed). A judged team's card passes any status it carries through (#500's ``scored``,
+    ``unverified``, ``incomplete``); without #500's fields the score is ``risk_rollup.cbom_posture_field`` over
+    ``rows`` (the rows the summary counts: test code not scored, unconfirmed settings "unverified"), never the
+    severity distribution.
+
+    A judged team nothing can be graded on is "not_assessed" with the reason (review 6108374811 of #505): the
+    roll-up's ``view_not_assessed`` over ``view``, the very view and rule of the Board Report's card. A scan that
+    inventoried no cryptographic asset adds nothing to that view, so it does not move the score; when no scan with
+    assets is left, the tile reads "Not assessed", never "0 · A". It is still one of the scans the tile looked at, so
+    ``risk_posture_scope`` (``targets`` / ``names``, "latest scan of N targets") counts it."""
+    from backend.utilities.dashboard.cbom_team_rollup import TEAM_NOT_ASSESSED_REASONS, view_not_assessed
+    from backend.utilities.db.scan_list_item import gate_judged
+
+    judged = bool(counted) or bool(getattr(sources, "rows", None))
+    card = dict(out.get("card_data") or {})
+    # what the tile read, as every product's tile (review 6108374811 of #505): the latest successful scan of each
+    # repository and branch, plus each source's latest collection; the page prints "latest scan of N targets"
+    by_id = sorted(counted, key=lambda s: int(getattr(s, "id", 0) or 0))
+    collections = list(getattr(sources, "collections", None) or [])
+    names = [str(getattr(s, "title", None) or f"scan {getattr(s, 'id', '')}").strip()[:80] for s in by_id]
+    names += [str(getattr(c, "source_name", "") or f"source run {getattr(c, 'run_id', '')}").strip()[:80]
+              for c in collections]
+    card["risk_posture_scope"] = {
+        "basis": "latest successful scan per repository and branch, and each source's latest collection",
+        "targets": len(by_id) + len(collections), "scan_ids": [int(getattr(s, "id", 0) or 0) for s in by_id],
+        "names": names[:risk_rollup.SCOPE_NAMES]}
+    if not judged:
+        card.update({risk_scale.POSTURE_KEY: None, risk_scale.STATUS_KEY: "not_scored",
+                     "risk_score": None, "risk_grade": None, "risk_label": None, risk_scale.REASON_KEY: None})
+    else:
+        code = view_not_assessed(view) if view is not None else None
+        card = gate_judged(card, list(rows or []),
+                           None if code is None else (code, TEAM_NOT_ASSESSED_REASONS[code]))
+    return {**out, "card_data": card}
+
+
+def generate_cbom_dashboard_data(scans: list[Scan], sources: Any = None, *, team_id: int | None = None,
+                                 register_summary: Any = None, now: Any = None) -> dict:
+    """Aggregate CBOM dashboard data for the scan-list page from the team roll-up the deliverables use (same rules as
+    one scan: cbom_metrics).
+
+    The code scans counted are the roll-up's current ones (the latest successful scan of each repository and branch;
+    staging QA2 Q1-08: a superseded scan was counted too, so the dashboard said 2463 assets and the Board Report 2454),
+    one row per asset identity. ``sources`` (``collections_view.SourcesResult``) adds each CBOM Sources source's
+    latest completed collection: its rows are counted by the same rules, and an asset seen by both a code scan and a
+    Sources collection is counted once, from the latest observation (``collections_view.resolve``). ``population``:
+    the population reconciliation every document prints (``cbom_sources.reconciliation``), with the register summary
+    when the caller passes it."""
+    from backend.utilities.cbom_sources import reconciliation as RECON
+    from backend.utilities.cbom_sources.cbom_metrics import CodeRowSummary, risk_fields
+    from backend.utilities.cbom_sources.collections_view import (
+        ORIGIN_CODE,
+        REMEDIATION_BUCKET,
+        SourcesResult,
+        code_cert_identities,
+        code_row_identity,
+        current_only,
+        resolve,
+    )
+
+    found = sources if isinstance(sources, SourcesResult) else SourcesResult()
+    team = team_id if team_id is not None else next(
+        (s.team_id for s in scans if getattr(s, "team_id", None) is not None), 0)
+    # the documents' roll-up: it drops a deleted source's rows itself and keeps its collection as "removed from scope",
+    # so the dashboard's block names it as D1 / D12 / D14 do
+    view = RECON.team_view(int(team), scans, found, now)
+    # every other count here: a deleted source's last collection is never current population (staging QA2 Q1-01)
+    sources = current_only(found)
+    rows_of = rollup_code_rows(scans, view)
+    counted = [scan for scan in scans if scan.id in rows_of]
+    summary = CodeRowSummary()
+    scored_rows: list = []  # the rows the summary counts, for the tile's score (risk_rollup.cbom_posture_field)
+    compliance_controls_metrics: dict[str, int] = defaultdict(int)
+
+    cert_ids: dict[int, dict[str, str]] = {}
+    code_observations = []
+    for scan in counted:
+        cert_ids[scan.id] = code_cert_identities(scan.scan_data)
+        for row in rows_of[scan.id]:
+            ident = code_row_identity(row, cert_ids[scan.id])
+            if ident:
+                code_observations.append((scan.id, getattr(scan, "created_at", None), ident))
+    resolution = resolve(code_observations, sources.rows)
+
+    for scan in counted:
+        results = [row for row in rows_of[scan.id]
+                   if resolution.code_kept(scan.id, code_row_identity(row, cert_ids.get(scan.id, {})))]
         if not results:
             continue
-
-        total_crypto_assets += len(results)
-
-        for vuln in results:
-            impact = vuln.get("impact") or "Low"
-            impact_lower = impact.lower()
-            if impact_lower in severity_distribution:
-                severity_distribution[impact_lower] += 1
-
-            algo_type = vuln.get("algorithm_type") or "other"
-            if str(algo_type).lower() in ("unknown", "none", "null", ""):
-                algo_type = "other"
-            algorithm_type_distribution[algo_type] += 1
-
-            strength = vuln.get("crypto_strength") or "not-applicable"
-            if str(strength).lower() in ("unknown", "none", "null", ""):
-                strength = "not-applicable"
-            if strength in strength_distribution:
-                strength_distribution[strength] += 1
-
-            # Algorithm-only: boolean quantum_safe; N/A (null) rows excluded.
-            qs = vuln.get("quantum_safe")
-            if qs is True:
-                quantum_readiness["quantum_safe"] += 1
-            elif qs is False:
-                quantum_readiness["quantum_vulnerable"] += 1
-                total_quantum_vulnerable += 1
-
-            if strength == "weak":
-                total_weak += 1
-
-            if algo_type == "certificate":
-                total_certificates += 1
-            elif algo_type in ("key", "secret"):
-                total_keys += 1
-
-            # owasp metrics (None-safe; mirrors single-scan CBOM dashboard)
-            for _key, value in (vuln.get("owasp_top_10") or {}).items():
-                owasp_top_10_metrics[value] += 1
-
-            # compliance controls (None-safe; mirrors single-scan CBOM dashboard)
-            for _key, value in (vuln.get("compliance_controls") or {}).items():
-                compliance_controls_metrics[value] += 1
-
-            risk_score = cbom_finding_risk_score(vuln)
-            top_risks_entries.append({
-                "algorithm_name": vuln.get("algorithm_name", vuln.get("title", "Unknown")),
-                "algorithm_type": algo_type,
-                "crypto_strength": strength,
-                "quantum_safe": vuln.get("quantum_safe", False),
-                "impact": impact,
-                "risk_score": risk_score,
-            })
+        summary.add_rows(results, origin={"kind": ORIGIN_CODE, "scan_id": scan.id,
+                                          "scan_title": getattr(scan, "title", None)})
+        scored_rows.extend(results)
 
         # Framework FAIL counts from cbom_compliance (mirrors single-scan CBOM dashboard)
         _cbom_compliance = (
@@ -1787,64 +1870,75 @@ def generate_cbom_dashboard_data(scans: list[Scan]) -> dict:
                     _label = _fw.get("title") or _fw_key
                     compliance_controls_metrics[_label] += int(_fail)
 
-    quantum_readiness_denominator = (
-        quantum_readiness["quantum_safe"] + quantum_readiness["quantum_vulnerable"]
-    )
-    quantum_readiness_score = 0.0
-    if quantum_readiness_denominator > 0:
-        quantum_readiness_score = round(
-            (quantum_readiness["quantum_safe"] / quantum_readiness_denominator) * 100,
-            1,
-        )
+    summary.add_rows([item.row for item in resolution.sources_rows])
+    scored_rows.extend(item.row for item in resolution.sources_rows)
+    for label, count in summary.compliance.items():
+        compliance_controls_metrics[label] += count
+    # Rule P (review 6038529822 M1): the headline is the view's, the one the documents print; the distributions below
+    # are counted over the same rows
+    readiness = view.readiness_pct
 
-    total_findings = sum(severity_distribution.values())
-    if total_findings > 0:
-        weighted = (
-            severity_distribution["critical"] * CBOM_RISK_SCORE_FOR_IMPACT["critical"]
-            + severity_distribution["high"] * CBOM_RISK_SCORE_FOR_IMPACT["high"]
-            + severity_distribution["medium"] * CBOM_RISK_SCORE_FOR_IMPACT["medium"]
-            + severity_distribution["low"] * CBOM_RISK_SCORE_FOR_IMPACT["low"]
-        ) / total_findings
-        average_risk_score = min(10.0, max(0.0, weighted))
-    else:
-        average_risk_score = 0.0
-
-    top_risks_list = sorted(top_risks_entries, key=lambda x: x["risk_score"], reverse=True)[:10]
-
-    # Aggregate remediation across all successful scans
+    # Aggregate remediation across all successful scans (finding rows only)
     total_fixed = 0
     total_in_progress = 0
     total_not_started = 0
     total_ignored = 0
     all_findings_count = 0
-    for scan in scans:
-        if scan.scan_status != "success":
-            continue
-        findings = get_findings_for_scan_id(scan_id=scan.id)
+    for scan in counted:  # the roll-up's current scans: a superseded scan's findings are history
+        findings = get_findings_for_scan_id(scan_id=scan.id, scan_type="cbom")
         all_findings_count += len(findings)
         metrics = get_issue_status_metrics(findings)
         total_fixed += metrics.get("fixed", 0)
         total_in_progress += metrics.get("in_progress", 0)
         total_not_started += metrics.get("not_started", 0)
         total_ignored += metrics.get("ignored", 0)
+    # Sources findings: their status is the remediation plan's (Sources pages, waves); open counts as not started.
+    # A Sources finding on an asset a code scan also found is that code finding (counted once, with its status).
+    sources_findings = 0
+    for item in resolution.new_findings():
+        sources_findings += 1
+        bucket = REMEDIATION_BUCKET.get(str(item.row.get("remediation_status") or "open"), "not_started")
+        total_fixed += bucket == "fixed"
+        total_in_progress += bucket == "in_progress"
+        total_not_started += bucket == "not_started"
+        total_ignored += bucket == "ignored"
+    all_findings_count += sources_findings
 
-    return {
-        "card_data": {
-            "total_crypto_assets": total_crypto_assets,
-            "total_weak_algorithms": total_weak,
-            "total_quantum_vulnerable": total_quantum_vulnerable,
-            "total_certificates": total_certificates,
-            "total_keys": total_keys,
-            "quantum_readiness_score": quantum_readiness_score,
-            "average_risk_score": round(average_risk_score * 10) / 10,
+    population = None
+    try:  # the reconciliation never costs the dashboard its cards
+        population = RECON.for_dashboard(view, register_summary, view.asset_occurrences, sources,
+                                         strength_safe=int(summary.strengths.get("quantum_safe", 0)))
+    except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive
+        console.print(f"CBOM population reconciliation failed: {type(exc).__name__}", style="bold red")
+    return _gate_cbom_tile(counted, sources, {
+        "population": population,
+        "sources": {
+            "collections": len(sources.collections),
+            "assets": len(resolution.sources_rows),
+            "deduplicated": len(sources.rows) - len(resolution.sources_rows) + len(resolution.dropped_code),
         },
-        "severity_distribution": severity_distribution,
-        "algorithm_type_distribution": dict(algorithm_type_distribution),
-        "strength_distribution": strength_distribution,
-        "quantum_readiness": quantum_readiness,
-        "owasp_top_10_issues": dict(owasp_top_10_metrics),
+        "card_data": {
+            "total_crypto_assets": view.asset_occurrences,
+            "total_crypto_vulnerabilities": summary.findings,
+            "total_informational": summary.informational,
+            "total_weak_algorithms": summary.weak,
+            "total_quantum_vulnerable": view.pqc_vulnerable,
+            "total_certificates": summary.certificates,
+            "total_keys": summary.keys,
+            "quantum_readiness_score": 0.0 if readiness is None else readiness,
+            "quantum_readiness_judged": readiness is not None,
+            "average_risk_score": summary.average_risk,
+            # the one risk score (posture, 0-100) over the team's findings: the tile shows it (PR #500 takeover)
+            **risk_fields(summary.risk),
+        },
+        "severity_distribution": summary.severity_distribution(),
+        "algorithm_type_distribution": dict(summary.algorithm_types),
+        "strength_distribution": dict(summary.strengths),
+        "quantum_readiness": {"quantum_safe": view.pqc_safe, "quantum_vulnerable": view.pqc_vulnerable,
+                              "broken_today": view.pqc_broken_today},
+        "owasp_top_10_issues": dict(summary.owasp),
         "compliance_controls": dict(compliance_controls_metrics),
-        "top_risks": top_risks_list,
+        "top_risks": summary.top(10),
         "remediation_actions_required": {
             "total_findings": all_findings_count,
             "total_fixed": total_fixed,
@@ -1852,11 +1946,10 @@ def generate_cbom_dashboard_data(scans: list[Scan]) -> dict:
             "total_not_started": total_not_started,
             "total_ignored": total_ignored,
         },
-    }
+    }, scored_rows, view)
 
 
 AI_BOM_RISK_SCORE_FOR_IMPACT = {"critical": 10.0, "high": 7.5, "medium": 5.0, "low": 2.5}
-AI_BOM_MODEL_COMPONENT_TYPES = {"local_model_file", "huggingface_model", "embedding_model"}
 
 
 def _ai_bom_results(scan: Scan) -> list:
@@ -1866,8 +1959,50 @@ def _ai_bom_results(scan: Scan) -> list:
     return scan.scan_data.get("results", []) or []
 
 
-def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
-    """Aggregate AI-BOM dashboard data across all scans for the scan-list page."""
+def ai_bom_current_scans(scans: list[Scan]) -> list[Scan]:
+    """The scans EVERY AI BOM tile figure reads: the latest successful scan of each target (``risk_rollup``'s rule, the
+    basis of the tile's risk posture). Models, unlicensed, readiness, remediation and every distribution count these
+    only, so the tile equals the sum of the results cards of those scans (Rule P; QA stg3 Q3-03: the counts read every
+    historical scan while the posture read the latest)."""
+    from backend.utilities.pdf.aibom_posture import scan_succeeded
+
+    latest: dict[tuple, Scan] = {}
+    for scan in scans:
+        # any case of "success" (review 6065595627 of #498, m5); the scans of this list are AI BOM scans
+        if not scan_succeeded(scan):
+            continue
+        key = risk_rollup.target_key("ai_bom", scan)
+        if key not in latest or risk_rollup._when(scan) > risk_rollup._when(latest[key]):
+            latest[key] = scan
+    return list(latest.values())
+
+
+def _ai_bom_team_posture(scans: list[Scan]) -> dict:
+    """The AI BOM tile: the posture over the latest successful scan of each target, grade withheld when one of them is
+    partial. A scan that found no AI component adds nothing to the counts; when every current scan is such a scan the
+    tile reads "Not assessed" with the reason, never "0 · A", and ``risk_posture_scope`` still names what it read
+    (the CBOM tile's rule; review 6114092591)."""
+    from backend.utilities.pdf.aibom_posture import (
+        TEAM_NOTHING_TO_JUDGE_REASON,
+        not_assessed,
+        partial_ai_bom_scan,
+        scan_has_nothing_to_judge,
+        withhold_posture,
+    )
+
+    current = ai_bom_current_scans(scans)
+    field = withhold_posture(risk_rollup.team_posture("ai_bom", scans), any(partial_ai_bom_scan(s) for s in current))
+    if current and all(scan_has_nothing_to_judge(s) for s in current):
+        return {**not_assessed(TEAM_NOTHING_TO_JUDGE_REASON), "risk_posture_scope": field.get("risk_posture_scope")}
+    return field
+
+
+def generate_ai_bom_dashboard_data(scans: list[Scan], profile: Any = None) -> dict:
+    """Aggregate AI-BOM dashboard data across all scans for the scan-list page. ``profile``: the team's declared
+    regulatory profile (``regulated_entity.declared_team_profile``), for the governance readiness."""
+    from backend.utilities.compliance.aibom_applicability import READINESS_BASIS, add_readiness, readiness
+    from backend.utilities.pdf.aibom_posture import partial_ai_bom_scan, scan_succeeded
+
     severity_distribution = {"critical": 0, "high": 0, "medium": 0, "low": 0}
     asset_type_distribution: dict[str, int] = defaultdict(int)
     provider_distribution: dict[str, int] = defaultdict(int)
@@ -1878,19 +2013,37 @@ def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
     top_risks_entries: list[dict] = []
 
     total_ai_assets = 0
+    # scans a scanner did not finish: the team dashboard and its tile mark them (review 6063929550 of #498, R5-M2)
+    partial_scan_ids: list = []
     # Distinct entity sets (count UNIQUE entities, not detection rows).
     # e.g. an OpenAI SDK imported in 4 files is ONE external provider, not 4.
     # Sets span ALL scans so the aggregate dashboard de-dupes across scans too.
     distinct_external_providers: set = set()
     distinct_models: set = set()
+    unidentified_models: set = set()
     distinct_datasets: set = set()
     total_high_risk_assets = 0
     total_unlicensed_assets = 0
-    assets_with_license_and_card = 0
+    unlicensed_reasons: dict[str, int] = defaultdict(int)
+    team_readiness: dict[str, Any] = add_readiness(None, {})
+    # every figure below reads the latest successful scan of each target, as the posture does (QA stg3 Q3-03)
+    current = ai_bom_current_scans(scans)
 
-    for scan in scans:
-        if scan.scan_status != "success":
+    for scan in current:
+        if not scan_succeeded(scan):  # any case (review 6065595627 of #498, m5)
             continue
+        if partial_ai_bom_scan(scan):
+            partial_scan_ids.append(scan.id)
+        # governance readiness: the scans' regulatory checks summed, the results card's and the PDF's basis (QA3 N4).
+        # Every scan the tile reads adds its card's counts, one with no AI component too: its organisational checks
+        # still need evidence on its card, so the tile's pass / fail / needs-evidence are the sums of the cards of
+        # ``risk_posture_scope.scan_ids`` (QA stg4 q3 N8: 655 on the tile against 665 on the cards)
+        _ai_bom_compliance = (
+            scan.scan_data.get("ai_bom_compliance")
+            if isinstance(scan.scan_data, dict)
+            else None
+        )
+        team_readiness = add_readiness(team_readiness, readiness(_ai_bom_compliance, profile))
         results = _ai_bom_results(scan)
         if not results:
             continue
@@ -1919,9 +2072,13 @@ def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
             # asset_name comes from the worker field 'component_name'; provider
             # from 'source' (ModelProvider value, e.g. openai/anthropic).
             asset_name = asset.get("component_name") or asset.get("title") or "Unknown"
-            if component_type in AI_BOM_MODEL_COMPONENT_TYPES:
-                # distinct model by (provider, asset_name)
-                distinct_models.add((provider, asset_name))
+            if is_model_asset(asset):
+                # each scan's models as its results card counts them (aibom_model_key), summed over the current scans
+                # of the targets (Rule P: the tile is the sum of those cards; QA stg3 Q3-03 / Q3-04)
+                model_key = (scan.id, *aibom_model_key(asset, provider))
+                distinct_models.add(model_key)
+                if asset.get("model_identified") is False:
+                    unidentified_models.add(model_key)
             if component_type == "external_provider":
                 # distinct provider among external_provider findings
                 distinct_external_providers.add(provider)
@@ -1933,19 +2090,12 @@ def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
             if impact_lower in ("critical", "high"):
                 total_high_risk_assets += 1
 
-            # unlicensed assets = libraries still lacking a usable SPDX license
-            if (
-                component_type not in AI_BOM_MODEL_COMPONENT_TYPES
-                and component_type != "external_provider"
-                and is_unlicensed_library_gap(license_type)
-            ):
+            # unlicensed assets: the results card's and the PDF's rule (aibom_license.unlicensed_reason; QA3 N4)
+            reason = unlicensed_reason(license_type, model=is_model_asset(asset),
+                                       service=is_service_asset(component_type))
+            if reason:
                 total_unlicensed_assets += 1
-
-            # governance readiness: assets with both declared license and model card
-            has_license = is_governance_license(license_type)
-            has_card = bool(asset.get("model_card") or asset.get("card"))
-            if has_license and has_card:
-                assets_with_license_and_card += 1
+                unlicensed_reasons[reason] += 1
 
             # owasp top 10 llm — aggregate by short LLM0x code (key)
             owasp_llm = asset.get("owasp_top_10_llm") or {}
@@ -1974,11 +2124,6 @@ def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
             })
 
         # Framework FAIL counts from ai_bom_compliance (mirrors single-scan dashboard)
-        _ai_bom_compliance = (
-            scan.scan_data.get("ai_bom_compliance")
-            if isinstance(scan.scan_data, dict)
-            else None
-        )
         if isinstance(_ai_bom_compliance, dict):
             for _fw_key, _fw in _ai_bom_compliance.items():
                 if _fw_key == "disclaimer" or not isinstance(_fw, dict):
@@ -1995,10 +2140,6 @@ def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
     total_datasets = len(distinct_datasets)
     total_external_providers = len(distinct_external_providers)
 
-    # governance readiness score
-    governance_readiness_score = 0.0
-    if total_ai_assets > 0:
-        governance_readiness_score = round((assets_with_license_and_card / total_ai_assets) * 100, 1)
 
     # Average risk score (normalized 0-10 scale, same as cbom)
     total_findings = sum(severity_distribution.values())
@@ -2021,10 +2162,11 @@ def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
     total_not_started = 0
     total_ignored = 0
     all_findings_count = 0
-    for scan in scans:
-        if scan.scan_status != "success":
+    for scan in current:
+        if not scan_succeeded(scan):  # any case (review 6065595627 of #498, m5)
             continue
-        findings = get_findings_for_scan_id(scan_id=scan.id)
+        # the flagged rows only, as the results card counts them (QA3 N19)
+        findings = [f for f in get_findings_for_scan_id(scan_id=scan.id) if is_flagged_finding(f.get("finding_data"))]
         all_findings.extend(findings)
         all_findings_count += len(findings)
         metrics = get_issue_status_metrics(findings)
@@ -2039,13 +2181,21 @@ def generate_ai_bom_dashboard_data(scans: list[Scan]) -> dict:
         "card_data": {
             "total_ai_assets": total_ai_assets,
             "total_models": total_models,
+            "total_unidentified_models": len(unidentified_models),
             "total_datasets": total_datasets,
             "total_external_providers": total_external_providers,
             "total_high_risk_assets": total_high_risk_assets,
             "total_unlicensed_assets": total_unlicensed_assets,
-            "governance_readiness_score": governance_readiness_score,
+            "governance_readiness_score": team_readiness["score"],
+            "governance_readiness": {**team_readiness, "basis": READINESS_BASIS},
+            "unlicensed_reasons": dict(unlicensed_reasons),
             "average_risk_score": round(average_risk_score * 10) / 10,
+            "partial_scans": len(partial_scan_ids),
+            # the one 0-100 risk score over the latest successful scan of each target, as every product's tile;
+            # grade withheld when one of those scans is partial (Rule P: the rows and the PDF withhold it too)
+            **_ai_bom_team_posture(scans),
         },
+        "partial_scan_ids": partial_scan_ids,
         "remediation_metrics": remediation_metrics,
         "remediation_actions_required": {
             "total_findings": all_findings_count,

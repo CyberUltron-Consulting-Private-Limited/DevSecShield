@@ -1,7 +1,7 @@
 "use client";
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Label } from "@/components/ui/label";
+import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
 import {
   Select,
   SelectContent,
@@ -13,6 +13,7 @@ import { PathArraysInput } from "@/components/path-arrays-input";
 import { Button } from "@/components/ui/button";
 import { Filter, Code, Loader2, Save } from "lucide-react";
 import type { SastAppLang } from "@/utils/backend_api";
+import { everythingExcludeMessage } from "@/utils/pathPatterns";
 
 const LANGUAGES: SastAppLang[] = [
   "c",
@@ -44,6 +45,8 @@ export function SastScanSettingsForm({
   onSaveClick,
   isSaving = false,
 }: SastScanSettingsFormProps) {
+  // An exclude of only "*" / "**" would leave nothing to scan; the backend refuses it too (path_patterns.py)
+  const excludeError = everythingExcludeMessage(excludePathArrays);
   return (
     <div className="space-y-4">
       {/* Scan scope — exclude path arrays (same order as sast-options-sidebar) */}
@@ -52,6 +55,7 @@ export function SastScanSettingsForm({
           <CardTitle className="text-sm font-medium text-zinc-300 flex items-center gap-2">
             <Filter className="h-4 w-4 text-zinc-400 shrink-0" />
             Scan scope
+            <InfoTip id="sast.cfg.scope" />
           </CardTitle>
           <CardDescription className="text-zinc-500 text-xs">
             Paths or patterns to exclude from the scan (e.g. vendor, node_modules).
@@ -60,10 +64,14 @@ export function SastScanSettingsForm({
         <CardContent className="px-4 pt-0">
           <PathArraysInput
             label="Exclude path patterns"
+            infoId="sast.cfg.exclude"
             value={excludePathArrays}
             onChange={onExcludePathArraysChange}
             segmentPlaceholder="ex: directory or file_name.extension"
           />
+          {excludeError && (
+            <p role="alert" className="mt-2 text-sm text-amber-400">{excludeError}</p>
+          )}
         </CardContent>
       </Card>
 
@@ -73,15 +81,16 @@ export function SastScanSettingsForm({
           <CardTitle className="text-sm font-medium text-zinc-300 flex items-center gap-2">
             <Code className="h-4 w-4 text-zinc-400 shrink-0" />
             App language
+            {/* infotip-shared: the language field below carries the tip */}
           </CardTitle>
           <CardDescription className="text-zinc-500 text-xs">
             Primary language of the application being scanned (used for analysis).
           </CardDescription>
         </CardHeader>
         <CardContent className="px-4 pt-0">
-          <Label htmlFor="sast-scan-settings-app-lang" className="text-zinc-300 text-sm">
-            Primary app language <span className="text-red-500">*</span>
-          </Label>
+          <FieldLabel htmlFor="sast-scan-settings-app-lang" infoId="sast.cfg.language" labelClassName="text-zinc-300 text-sm" required>
+            Primary app language
+          </FieldLabel>
           <Select value={appLang} onValueChange={(value) => onAppLangChange(value as SastAppLang)}>
             <SelectTrigger
               id="sast-scan-settings-app-lang"
@@ -106,7 +115,7 @@ export function SastScanSettingsForm({
 
       <Button
         onClick={onSaveClick}
-        disabled={isSaving}
+        disabled={isSaving || excludeError !== null}
         className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
       >
         {isSaving ? (

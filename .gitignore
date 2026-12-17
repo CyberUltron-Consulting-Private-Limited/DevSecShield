@@ -13,6 +13,9 @@ __pycache__/
 *.pyzwzwzwz
 node_modules/
 .venv/
+.skill-workspace/
+backend/_migrations/*
+!backend/_migrations/.gitkeep
 load_testing/
 # ruflo runtime (never commit)
 *.rvf
@@ -22,3 +25,45 @@ ruvector.db
 .swarm/
 **/memory.db*
 agentdb.rvf*
+.claude-flow/*
+.claude/*
+.agents/*
+
+# Secrets: no env file or private key may be added. .env is ignored in every directory, so the four files
+# untracked for #18 (backend/.env, backend/utilities/ai/.env, RabbitMQ/worker/.env,
+# RabbitMQ/worker/helpers/context/.env) stay out of the index. Other env files that are already tracked
+# stay tracked until their own change; an ignore rule does not untrack them. Values already committed
+# remain in git history and must be rotated (docs/security/secret-rotation.md). Variable names go in
+# .env.example files (placeholders only).
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+# Deliberate detection fixtures: planted secrets/keys that the scanners' tests must find.
+!aibom/tests/fixtures/**/.env
+!aibom/tests/fixtures/**/.env.*
+!aibom/tests/fixtures/**/*.pem
+!aibom/tests/fixtures/**/*.key
+!aibom/examples/shadow-demo/.env
+# Staging deploy: env files (.env, backend.env), TLS certificates and saved image archives
+deploy/staging/*.env
+deploy/staging/certs/
+deploy/staging/images/
+deploy/staging/deploy-history
+deploy/staging/releases/
+deploy/staging/node-artifacts/
+# Scan-node release archives (scripts/release/scan_node_image.sh)
+dist/scan-node/
+
+# Cursor debug-mode traces (they recorded credential fragments once)
+.cursor/debug-*.log
+
+# Local git worktrees. Three were once committed as gitlinks (mode 160000) with no .gitmodules, which made every
+# actions/checkout fail with "No url found for submodule path". The benchmark clone directories had the same problem;
+# they were already ignored by bench/.gitignore and bench/cbom/.gitignore, and the bench scripts clone on demand.
+/.worktrees/
+# Chola production kit: the env files remote.sh renders on the instance (never on a workstation, never in git)
+deploy/chola-prod/.env
+deploy/chola-prod/*.env
+deploy/chola-prod/state/

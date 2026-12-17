@@ -62,7 +62,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
 import type { MCPDashboardData, MCPFinding, MCPScanMetadata, ScanTicketingIntegrationSettings } from "@/utils/backend_api";
 import { updateScan, createTicket, toggleFindingState } from "@/utils/backend_api";
 import { showErrorToast } from "@/utils/error-handler";
@@ -75,6 +75,8 @@ import {
   type ChartConfig,
 } from "@/components/ui/chart";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, XAxis, YAxis } from "recharts";
+import { RESULTS_HEADER } from "@/components/resultsHeaderLayout";
+import { riskCellHint, riskCellText, riskTone, toneScore } from "@/utils/riskPosture";
 
 // ----- Agent format -----
 export interface MCPVulnerabilityAgent {
@@ -324,8 +326,6 @@ function MCPDashboardCharts({ dashboard }: { dashboard: MCPDashboardData }) {
   const hasAssetCompliance = assetComplianceAreaData.length > 0;
   const hasOwaspLlm = owaspLlmData.length > 0;
 
-  const overallRiskScore = cardData?.overall_risk_score != null ? Number(cardData.overall_risk_score) : null;
-
   return (
     <div className="space-y-6">
       {hasCardData && (
@@ -333,12 +333,15 @@ function MCPDashboardCharts({ dashboard }: { dashboard: MCPDashboardData }) {
           <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
             <CardContent className="p-0">
               <div className="flex flex-col items-start gap-2">
-                <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${overallRiskScore != null && overallRiskScore >= 7 ? "bg-red-500/15 dark:bg-red-500/10" : overallRiskScore != null && overallRiskScore >= 5 ? "bg-amber-500/15 dark:bg-amber-500/10" : "bg-green-500/15 dark:bg-green-500/10"}`}>
-                  <Gauge className={`h-4 w-4 ${overallRiskScore != null && overallRiskScore >= 7 ? "text-red-500" : overallRiskScore != null && overallRiskScore >= 5 ? "text-amber-500" : "text-green-500"}`} />
+                <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(toneScore(cardData)).box}`}>
+                  <Gauge className={`h-4 w-4 ${riskTone(toneScore(cardData)).icon}`} />
                 </div>
                 <div>
+                  {/* the scan's one risk score (0-100, grade, words), as its list row and its PDF; overall_risk_score
+                      keeps its 0-10 value for older clients */}
                   <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Risk score</p>
-                  <p className="text-xl font-bold text-zinc-900 dark:text-white">{cardData.overall_risk_score ?? "—"}</p>
+                  <p className="text-xl font-bold text-zinc-900 dark:text-white" data-testid="mcp-res-risk-score">{riskCellText(cardData)}</p>
+                  {riskCellHint(cardData) && <p className="text-[11px] text-zinc-500">{riskCellHint(cardData)}</p>}
                 </div>
               </div>
             </CardContent>
@@ -621,7 +624,7 @@ function MCPDashboardCharts({ dashboard }: { dashboard: MCPDashboardData }) {
             <CardDescription>Risk level per asset (tool / prompt / resource) — Critical=4, High=3, Medium=2, Low=1</CardDescription>
           </CardHeader>
           <CardContent>
-            <ChartContainer config={{ name: { label: "Asset" }, score: { label: "Risk score", color: "hsl(0 84% 60%)" } }} className="aspect-auto h-[260px] w-full pb-8">
+            <ChartContainer config={{ name: { label: "Asset" }, score: { label: "CVSS", color: "hsl(0 84% 60%)" } }} className="aspect-auto h-[260px] w-full pb-8">
               <AreaChart data={assetAttackAreaData} margin={{ top: 8, right: 8, bottom: 32, left: 0 }}>
                 <CartesianGrid vertical={false} className="stroke-zinc-200 dark:stroke-zinc-800" />
                 <XAxis dataKey="xLabel" tickLine={false} axisLine={false} tickMargin={8} />
@@ -631,7 +634,7 @@ function MCPDashboardCharts({ dashboard }: { dashboard: MCPDashboardData }) {
                   content={
                     <ChartTooltipContent
                       labelFormatter={(_, payload) => (payload?.[0]?.payload as { fullName?: string })?.fullName ?? "—"}
-                      formatter={(value) => [value, "Risk score"]}
+                      formatter={(value) => [value, "CVSS"]}
                     />
                   }
                 />
@@ -732,12 +735,12 @@ function AgentResultsView({
     if (score == null) return false;
     if (filter === "critical") return score >= 9;
     if (filter === "high") return score >= 7 && score < 9;
-    if (filter === "medium") return score >= 5 && score < 7;
-    if (filter === "low") return score < 5;
+    if (filter === "medium") return score >= 4 && score < 7;
+    if (filter === "low") return score < 4;
     return true;
   }
   const RISK_SCORE_LABELS: Record<RiskScoreFilter, string> = {
-    all: "Risk score",
+    all: "CVSS",
     critical: "Critical",
     high: "High",
     medium: "Medium",
@@ -750,6 +753,7 @@ function AgentResultsView({
   const [selectedRows, setSelectedRows] = useState<Set<number>>(new Set());
   const [selectedFindingIds, setSelectedFindingIds] = useState<Set<string>>(new Set());
   const [jiraProjectId, setJiraProjectId] = useState("");
+  const [autoCreateTickets, setAutoCreateTickets] = useState(false);
 
   const findingsList = Array.isArray(apiFindings) ? apiFindings : [];
   const useApiFindings = findingsList.length > 0;
@@ -763,12 +767,15 @@ function AgentResultsView({
 
   const jiraFromSettings =
     integrationSettings && typeof integrationSettings === "object" && "jira" in integrationSettings
-      ? (integrationSettings.jira as { jira_project_id?: string } | undefined)
+      ? (integrationSettings.jira as { jira_project_id?: string; auto_create_tickets?: boolean } | undefined)
       : undefined;
   const initialJiraProjectId = jiraFromSettings?.jira_project_id ?? "";
   useEffect(() => {
     setJiraProjectId(initialJiraProjectId);
   }, [initialJiraProjectId]);
+  useEffect(() => {
+    setAutoCreateTickets(jiraFromSettings?.auto_create_tickets === true);
+  }, [jiraFromSettings?.auto_create_tickets]);
 
   const updateIntegrationMutation = useMutation({
     mutationFn: (payload: { integration_settings: ScanTicketingIntegrationSettings }) =>
@@ -832,7 +839,12 @@ function AgentResultsView({
         if ((f.suggested_fix ?? "").trim()) parts.push(`Suggested fix: ${f.suggested_fix!.trim()}`);
         return parts.join("\n");
       });
-      await createTicket(tid, "mcp", conversationId, { ticket_type: "jira", summary, description: descSections.join("\n\n") });
+      await createTicket(tid, "mcp", conversationId, {
+        ticket_type: "jira",
+        summary,
+        description: descSections.join("\n\n"),
+        finding_ids: selected.map((f) => f.id),
+      });
     },
     onMutate: () => ({ toastId: toast.loading("Creating Jira ticket(s)...") }),
     onSuccess: (_data, _vars, context) => {
@@ -987,26 +999,27 @@ function AgentResultsView({
 
   return (
     <div className="container mx-auto p-6 space-y-6">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
+      <div className={RESULTS_HEADER.row}>
+        <div className={RESULTS_HEADER.lead}>
           {conversationId && (
             <Button
               variant="outline"
               size="icon"
+              aria-label="Back"
               onClick={() => router.push(origin === "list" ? (teamId ? `/${teamId}/mcp` : "/home/mcp") : (teamId ? `/${teamId}/mcp/${conversationId}` : `/home/mcp/${conversationId}`))}
               className="cursor-pointer"
             >
               <ArrowLeft className="h-4 w-4" />
             </Button>
           )}
-          <div className="flex flex-col">
+          <div className={`${RESULTS_HEADER.title} flex flex-col`}>
             <h1 className="text-3xl font-bold text-zinc-900 dark:text-white">MCP Scan Results</h1>
             <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
               Model Context Protocol — tools, prompts, and resources in one view
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className={RESULTS_HEADER.actions}>
           {onRefresh && (
             <Button variant="outline" size="icon" onClick={onRefresh} className="cursor-pointer" title="Refresh">
               <RefreshCcw className="h-4 w-4" />
@@ -1075,10 +1088,12 @@ function AgentResultsView({
         <TicketingIntegrationsSettings
           jiraProjectId={jiraProjectId}
           onJiraProjectIdChange={setJiraProjectId}
+          autoCreateTickets={autoCreateTickets}
+          onAutoCreateTicketsChange={setAutoCreateTickets}
           onSave={() => {
             updateIntegrationMutation.mutate({
               integration_settings: {
-                jira: { jira_project_id: jiraProjectId.trim() || null },
+                jira: { jira_project_id: jiraProjectId.trim() || null, auto_create_tickets: autoCreateTickets },
               },
             });
           }}
@@ -1157,7 +1172,7 @@ function AgentResultsView({
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="w-[200px]">
-                    <DropdownMenuLabel>Risk score</DropdownMenuLabel>
+                    <DropdownMenuLabel>CVSS</DropdownMenuLabel>
                     <DropdownMenuSeparator />
                     {(["all", "critical", "high", "medium", "low"] as const).map((level) => (
                       <DropdownMenuItem
@@ -1200,7 +1215,7 @@ function AgentResultsView({
                       <TableHead className="min-w-[180px]">Title</TableHead>
                       <TableHead className="min-w-[200px]">Description</TableHead>
                       <TableHead className="min-w-[90px]">Impact</TableHead>
-                      <TableHead className="min-w-[90px] text-center">Risk score</TableHead>
+                      <TableHead className="min-w-[90px] text-center">CVSS</TableHead>
                       <TableHead className="min-w-[100px]">Status</TableHead>
                       <TableHead className="min-w-[90px]">Type</TableHead>
                       <TableHead className="min-w-[90px] text-center">OWASP</TableHead>
@@ -1447,7 +1462,7 @@ function AgentResultsView({
                   )}
                   {selectedApiFinding.risk_score != null && (
                     <div>
-                      <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">Risk score</div>
+                      <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">CVSS</div>
                       <span className="text-sm text-zinc-700 dark:text-zinc-300">{selectedApiFinding.risk_score}</span>
                     </div>
                   )}
@@ -1582,14 +1597,14 @@ function LegacyResultsView({ data, conversationId, teamId }: { data: MCPResultsD
 
   return (
     <div className="container mx-auto p-6 space-y-6">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
+      <div className={RESULTS_HEADER.row}>
+        <div className={RESULTS_HEADER.lead}>
           {conversationId && (
-            <Button variant="outline" size="icon" onClick={() => router.push(origin === "list" ? (teamId ? `/${teamId}/mcp` : "/home/mcp") : (teamId ? `/${teamId}/mcp/${conversationId}` : `/home/mcp/${conversationId}`))} className="cursor-pointer">
+            <Button variant="outline" size="icon" aria-label="Back" onClick={() => router.push(origin === "list" ? (teamId ? `/${teamId}/mcp` : "/home/mcp") : (teamId ? `/${teamId}/mcp/${conversationId}` : `/home/mcp/${conversationId}`))} className="cursor-pointer">
               <ArrowLeft className="h-4 w-4" />
             </Button>
           )}
-          <div>
+          <div className={RESULTS_HEADER.title}>
             <h1 className="text-3xl font-bold text-zinc-900 dark:text-white">MCP Scan Results</h1>
             <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">Legacy format: security issues</p>
           </div>

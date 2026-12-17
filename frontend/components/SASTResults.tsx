@@ -53,7 +53,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useRouter, useSearchParams, usePathname, useParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { getExportResults, updateScan, createTicket, toggleFindingState, type SastDashboardData, type SastScanMetadata, type SastFinding, type ScanTicketingIntegrationSettings } from "@/utils/backend_api";
+import { updateScan, createTicket, toggleFindingState, type SastDashboardData, type SastScanMetadata, type SastFinding, type ScanTicketingIntegrationSettings } from "@/utils/backend_api";
 import { showErrorToast } from "@/utils/error-handler";
 import { OWASP_KEY_TO_LABEL, COMPLIANCE_KEY_TO_LABEL, OWASP_COLORS } from "@/lib/owasp-compliance-labels";
 import {
@@ -78,10 +78,15 @@ import {
   YAxis,
 } from "recharts";
 import { PieChart, BarChart3, TrendingUp, ChevronDown, MoreVertical, Search, Filter, Check, X, Shield } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
+import { useExportPdf } from "@/components/reports/ExportPdfDialog";
 import TicketingIntegrationsSettings from "@/components/ticketing-integrations-settings";
 import FindingSelectionMenu from "@/components/finding-selection-menu";
 import { Progress } from "@/components/ui/progress";
+import { InfoTip } from "@/components/ui/info-tip";
+import { criticalFixedPct } from "@/components/cbom/remediationKpis";
+import { RESULTS_HEADER } from "@/components/resultsHeaderLayout";
+import { postureOf, riskScoreHint, riskScoreText, riskTone } from "@/utils/riskPosture";
 
 // Agent output format (from worker_sast_agent_results_testing.json)
 type OwaspOrComplianceItem = Record<string, string>;
@@ -197,7 +202,7 @@ const cvesAreaChartConfig = {
 
 const riskScoreAreaChartConfig = {
   finding: { label: "Finding" },
-  score: { label: "Risk score", color: "hsl(217 91% 60%)" },
+  score: { label: "CVSS", color: "hsl(217 91% 60%)" },
 } satisfies ChartConfig;
 
 function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
@@ -264,9 +269,25 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
   const hasRiskScoresData = riskScoresAreaData.length > 0;
 
   const criticalCount = riskMetrics["Critical"] ?? 0;
+  const posture = postureOf(dashboard);
 
   return (
     <div className="space-y-6">
+      {/* the scan's one risk score (0-100, grade, words), as its list row and its PDF headline */}
+      {posture && (
+        <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3" data-testid="sast-res-risk-score">
+          <CardContent className="p-0 flex items-center gap-3">
+            <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${riskTone(posture.score).box}`}>
+              <Shield className={`h-4 w-4 ${riskTone(posture.score).icon}`} />
+            </div>
+            <div>
+              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Risk score <InfoTip id="sast.table.risk" /></p>
+              <p className="text-xl font-bold text-zinc-900 dark:text-white tabular-nums">{riskScoreText(posture)}</p>
+              <p className="text-[11px] text-zinc-500">{riskScoreHint(posture)}</p>
+            </div>
+          </CardContent>
+        </Card>
+      )}
       {/* Row: Radial (OWASP) + Radar + CVEs area chart */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="border-zinc-200 dark:border-zinc-800">
@@ -274,6 +295,7 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
             <CardTitle className="text-base flex items-center gap-2">
               <PieChart className="w-4 h-4" />
               OWASP Top 10 metrics
+              <InfoTip id="sast.res.owasp" />
             </CardTitle>
             <CardDescription>Distribution by OWASP category</CardDescription>
           </CardHeader>
@@ -330,6 +352,7 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
             <CardTitle className="text-base flex items-center gap-2">
               <AlertTriangle className="w-4 h-4" />
               Risk metrics
+              <InfoTip id="sast.res.risk" />
             </CardTitle>
             <CardDescription>Findings by impact severity</CardDescription>
           </CardHeader>
@@ -357,6 +380,7 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
             <CardTitle className="text-base flex items-center gap-2">
               <TrendingUp className="w-4 h-4" />
               CVEs per vulnerability
+              <InfoTip id="sast.res.cves" />
             </CardTitle>
             <CardDescription>Vulnerability count by CVE (top 20)</CardDescription>
           </CardHeader>
@@ -401,6 +425,7 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
           <CardTitle className="text-base flex items-center gap-2">
             <BarChart3 className="w-4 h-4" />
             Compliance Controls Failed count
+            <InfoTip id="sast.res.compliance" />
           </CardTitle>
           <CardDescription>Findings by compliance control (all). Scroll horizontally if needed.</CardDescription>
         </CardHeader>
@@ -434,11 +459,11 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
         </CardContent>
       </Card>
 
-      {/* Row: Policy Violations | Risk scores per finding (area chart) */}
+      {/* Row: Policy Violations | CVSS scores per finding (area chart) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader>
-            <CardTitle className="text-base">Policy Violations</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Policy Violations <InfoTip id="sast.res.policy" /></CardTitle>
             <CardDescription>Security standards adherence by violation count</CardDescription>
           </CardHeader>
           <CardContent>
@@ -477,9 +502,10 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
               <TrendingUp className="w-4 h-4" />
-              Risk scores per finding
+              CVSS scores per finding
+              <InfoTip id="sast.res.risk_scores" />
             </CardTitle>
-            <CardDescription>Risk score by finding (top 24, descending)</CardDescription>
+            <CardDescription>CVSS by finding (top 24, descending)</CardDescription>
           </CardHeader>
           <CardContent>
             {!hasRiskScoresData ? (
@@ -510,7 +536,7 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
                       <ChartTooltipContent
                         className="gap-2 py-2.5 px-3 min-w-48"
                         hideIndicator
-                        formatter={(value) => ["Risk score  :  ",value]}
+                        formatter={(value) => ["CVSS  :  ",value]}
                         labelFormatter={(_, payload) => {
                           const fullName = (payload?.[0]?.payload as { fullName?: string } | undefined)?.fullName;
                           return fullName ? <span className="block font-medium text-zinc-900 dark:text-zinc-100">{fullName}</span> : "—";
@@ -530,7 +556,7 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
       {remediationMetrics && (
         <Card className="border-zinc-200 dark:border-zinc-800 shadow-sm">
           <CardHeader>
-            <CardTitle className="text-xl">Remediation Metrics</CardTitle>
+            <CardTitle className="text-xl flex items-center gap-1">Remediation Metrics <InfoTip id="sast.res.remed.section" /></CardTitle>
             <CardDescription>Performance and efficiency tracking</CardDescription>
           </CardHeader>
           <CardContent>
@@ -546,7 +572,7 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
                     <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-teal-500/15 dark:bg-teal-500/10">
                       <Clock className="h-5 w-5 text-teal-600 dark:text-teal-400" />
                     </div>
-                    <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Mean Time to Remediate</p>
+                    <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Mean Time to Remediate <InfoTip id="sast.res.remed.mttr" /></p>
                     <p className="text-2xl font-bold text-zinc-900 dark:text-white">
                       {totalDays < 0.1 && totalDays >= 0 ? "<0.1 days" : `${totalDays.toFixed(1)} days`}
                     </p>
@@ -561,9 +587,9 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
 
               {(() => {
                 const fixed = remediationMetrics.critical_issues_fixed;
-                const totalCritical = criticalCount;
-                const total = fixed + totalCritical;
-                const pct = total > 0 ? Math.round((fixed / total) * 100) : 0;
+                // risk_metrics counts every Critical finding of the scan, fixed ones included: fixed / all Critical
+                // (was fixed / (fixed + all Critical), which never passed 50%)
+                const pct = criticalFixedPct(fixed, criticalCount);
                 const targetPct = 95;
                 const progress = Math.min(100, (pct / targetPct) * 100);
                 const delta = pct >= targetPct ? "+0%" : `+${targetPct - pct}%`;
@@ -572,7 +598,7 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
                     <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-teal-500/15 dark:bg-teal-500/10">
                       <CheckCircle className="h-5 w-5 text-teal-600 dark:text-teal-400" />
                     </div>
-                    <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Critical Issues Fixed</p>
+                    <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Critical Issues Fixed <InfoTip id="sast.res.remed.critical_fixed" /></p>
                     <p className="text-2xl font-bold text-zinc-900 dark:text-white">{pct}%</p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">Target: {targetPct}%</p>
                     <div className="flex items-center gap-2">
@@ -593,7 +619,7 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
                     <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-teal-500/15 dark:bg-teal-500/10">
                       <Crosshair className="h-5 w-5 text-teal-600 dark:text-teal-400" />
                     </div>
-                    <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400">High Priority Backlog</p>
+                    <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">High Priority Backlog <InfoTip id="sast.res.remed.backlog" /></p>
                     <p className="text-2xl font-bold text-zinc-900 dark:text-white">{backlog}</p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">Target: {target}</p>
                     <div className="flex items-center gap-2">
@@ -614,7 +640,7 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
                     <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-teal-500/15 dark:bg-teal-500/10">
                       <Activity className="h-5 w-5 text-teal-600 dark:text-teal-400" />
                     </div>
-                    <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Remediation Velocity</p>
+                    <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Remediation Velocity <InfoTip id="sast.res.remed.velocity" /></p>
                     <p className="text-2xl font-bold text-zinc-900 dark:text-white">{velocity}/week</p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">Target: {target}/week</p>
                     <div className="flex items-center gap-2">
@@ -673,6 +699,7 @@ function SASTResultsAgentView({
 }) {
   const [activeTab, setActiveTab] = useState<"results" | "ticketing">("results");
   const [jiraProjectId, setJiraProjectId] = useState("");
+  const [autoCreateTickets, setAutoCreateTickets] = useState(false);
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set());
   const [selectedFinding, setSelectedFinding] = useState<SastFinding | null>(null);
   const [findingsSearchQuery, setFindingsSearchQuery] = useState("");
@@ -686,12 +713,12 @@ function SASTResultsAgentView({
     if (score == null) return false;
     if (filter === "critical") return score >= 9;
     if (filter === "high") return score >= 7 && score < 9;
-    if (filter === "medium") return score >= 5 && score < 7;
-    if (filter === "low") return score < 5;
+    if (filter === "medium") return score >= 4 && score < 7;
+    if (filter === "low") return score < 4;
     return true;
   }
   const RISK_SCORE_LABELS: Record<RiskScoreFilter, string> = {
-    all: "Risk score",
+    all: "CVSS",
     critical: "Critical",
     high: "High",
     medium: "Medium",
@@ -730,13 +757,16 @@ function SASTResultsAgentView({
 
   const jiraFromSettings =
     integrationSettings && typeof integrationSettings === "object" && "jira" in integrationSettings
-      ? (integrationSettings.jira as { jira_project_id?: string } | undefined)
+      ? (integrationSettings.jira as { jira_project_id?: string; auto_create_tickets?: boolean } | undefined)
       : undefined;
   const initialJiraProjectId = jiraFromSettings?.jira_project_id ?? "";
 
   useEffect(() => {
     setJiraProjectId(initialJiraProjectId);
   }, [initialJiraProjectId]);
+  useEffect(() => {
+    setAutoCreateTickets(jiraFromSettings?.auto_create_tickets === true);
+  }, [jiraFromSettings?.auto_create_tickets]);
 
   const updateIntegrationMutation = useMutation({
     mutationFn: (payload: { integration_settings: ScanTicketingIntegrationSettings }) =>
@@ -814,6 +844,7 @@ function SASTResultsAgentView({
         ticket_type: "jira",
         summary,
         description,
+        finding_ids: selected.map((f) => f.id),
       });
     },
     onMutate: () => {
@@ -855,12 +886,13 @@ function SASTResultsAgentView({
 
   return (
     <div className="container mx-auto p-6 space-y-6">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
+      <div className={RESULTS_HEADER.row}>
+        <div className={RESULTS_HEADER.lead}>
           {(conversationId || isCicdContext) && (
             <Button
               variant="outline"
               size="icon"
+                aria-label="Back"
               onClick={() => {
                 const backRoute = isCicdContext && integrationId
                   ? `/home/ci_cd/${integrationId}`
@@ -874,7 +906,7 @@ function SASTResultsAgentView({
               <ArrowLeft className="h-4 w-4" />
             </Button>
           )}
-          <div>
+          <div className={RESULTS_HEADER.title}>
             <h1 className="text-3xl font-bold text-zinc-900 dark:text-white">SAST Scan Results</h1>
             <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
               Agent analysis by logical component
@@ -882,7 +914,7 @@ function SASTResultsAgentView({
           </div>
         </div>
         {!isCicdContext && teamId && conversationId != null && (
-          <div className="flex items-center gap-2">
+          <div className={RESULTS_HEADER.actions}>
             {onDownloadReport && (
               <Button
                 variant="outline"
@@ -943,10 +975,12 @@ function SASTResultsAgentView({
         <TicketingIntegrationsSettings
           jiraProjectId={jiraProjectId}
           onJiraProjectIdChange={setJiraProjectId}
+          autoCreateTickets={autoCreateTickets}
+          onAutoCreateTicketsChange={setAutoCreateTickets}
           onSave={() => {
             updateIntegrationMutation.mutate({
               integration_settings: {
-                jira: { jira_project_id: jiraProjectId.trim() || null },
+                jira: { jira_project_id: jiraProjectId.trim() || null, auto_create_tickets: autoCreateTickets },
               },
             });
           }}
@@ -964,7 +998,7 @@ function SASTResultsAgentView({
                   <Percent className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Code coverage</p>
+                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Code coverage <InfoTip id="sast.res.coverage" /></p>
                   <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">{Number(scanMetadata.code_coverage).toFixed(1)}%</p>
                 </div>
               </CardContent>
@@ -977,7 +1011,7 @@ function SASTResultsAgentView({
                   <FileStack className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Files scanned</p>
+                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Files scanned <InfoTip id="sast.res.files" /></p>
                   <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">{Number(scanMetadata.files_scanned)} / {Number(scanMetadata.total_files)}</p>
                 </div>
               </CardContent>
@@ -990,7 +1024,7 @@ function SASTResultsAgentView({
                   <Github className="h-5 w-5" />
                 </div>
                 <div className="min-w-0 flex-1 overflow-hidden">
-                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Repository</p>
+                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Repository <InfoTip id="results.meta.repository" /></p>
                   <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate" title={String(scanMetadata.repo_url)}>{String(scanMetadata.repo_url)}</p>
                 </div>
               </CardContent>
@@ -1003,7 +1037,7 @@ function SASTResultsAgentView({
                   <GitBranch className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Branch</p>
+                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Branch <InfoTip id="results.meta.branch" /></p>
                   <p className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">{String(scanMetadata.branch)}</p>
                 </div>
               </CardContent>
@@ -1016,7 +1050,7 @@ function SASTResultsAgentView({
                   <Archive className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Source</p>
+                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1">Source <InfoTip id="results.meta.source" /></p>
                   <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{scanMetadata.zip_file_used ? "ZIP upload" : "Repository"}</p>
                 </div>
               </CardContent>
@@ -1030,7 +1064,7 @@ function SASTResultsAgentView({
 
       <Card>
         <CardHeader>
-          <CardTitle>Findings</CardTitle>
+          <CardTitle className="flex items-center gap-1">Findings <InfoTip id="results.findings" /></CardTitle>
           <CardDescription>
             {findings && findings.length > 0
               ? `${findings.length} findings. Select rows to create Jira tickets; use Action to change finding state.`
@@ -1052,6 +1086,7 @@ function SASTResultsAgentView({
                     aria-label="Search findings table"
                   />
                 </div>
+                <InfoTip id="sast.res.search" className="-ml-2" />
                 <Select value={filterImpact} onValueChange={setFilterImpact}>
                   <SelectTrigger className="h-9 min-w-[150px] cursor-pointer">
                     <SelectValue placeholder="Impact" />
@@ -1064,6 +1099,7 @@ function SASTResultsAgentView({
                     <SelectItem value="Low">Low</SelectItem>
                   </SelectContent>
                 </Select>
+                <InfoTip id="results.filter.impact" className="-ml-2" />
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button
@@ -1086,6 +1122,7 @@ function SASTResultsAgentView({
                       <ChevronDown className="h-3 w-3 opacity-70 shrink-0" />
                     </Button>
                   </DropdownMenuTrigger>
+                  <InfoTip id="sast.res.filter.risk" className="-ml-2" />
                   <DropdownMenuContent align="start" className="min-w-[180px]">
                     <DropdownMenuLabel className="text-xs font-normal text-zinc-500">Filter by risk score</DropdownMenuLabel>
                     <DropdownMenuSeparator />
@@ -1135,23 +1172,26 @@ function SASTResultsAgentView({
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead className="min-w-[48px] w-12">
-                          <Checkbox
-                            checked={filteredFindingsList.length > 0 && selectedRowIds.size === filteredFindingsList.length}
-                            onCheckedChange={toggleSelectAll}
-                            aria-label="Select all rows"
-                            className="cursor-pointer"
-                          />
+                        <TableHead className="min-w-[64px] w-16">
+                          <div className="flex items-center gap-0.5">
+                            <Checkbox
+                              checked={filteredFindingsList.length > 0 && selectedRowIds.size === filteredFindingsList.length}
+                              onCheckedChange={toggleSelectAll}
+                              aria-label="Select all rows"
+                              className="cursor-pointer"
+                            />
+                            <InfoTip id="results.select_all" />
+                          </div>
                         </TableHead>
                         <TableHead className="min-w-[180px]">Title</TableHead>
-                        <TableHead className="min-w-[200px]">Description</TableHead>
-                        <TableHead className="min-w-[90px]">Impact</TableHead>
-                        <TableHead className="min-w-[90px] text-center">Risk score</TableHead>
-                        <TableHead className="min-w-[100px]">Status</TableHead>
-                        <TableHead className="min-w-[90px] text-center">OWASP count</TableHead>
-                        <TableHead className="min-w-[100px] text-center">Compliance count</TableHead>
-                        <TableHead className="min-w-[70px] text-center">CVE count</TableHead>
-                        <TableHead className="min-w-[120px] text-right">Actions</TableHead>
+                        <TableHead className="min-w-[200px]"><span className="inline-flex items-center gap-1">Description <InfoTip id="sast.res.description" /></span></TableHead>
+                        <TableHead className="min-w-[90px]"><span className="inline-flex items-center gap-1">Impact <InfoTip id="results.table.impact" /></span></TableHead>
+                        <TableHead className="min-w-[90px] text-center"><span className="inline-flex items-center gap-1">CVSS <InfoTip id="sast.res.table.risk" /></span></TableHead>
+                        <TableHead className="min-w-[100px]"><span className="inline-flex items-center gap-1">Status <InfoTip id="results.table.status" /></span></TableHead>
+                        <TableHead className="min-w-[90px] text-center"><span className="inline-flex items-center gap-1">OWASP count <InfoTip id="results.table.owasp" /></span></TableHead>
+                        <TableHead className="min-w-[100px] text-center"><span className="inline-flex items-center gap-1">Compliance count <InfoTip id="results.table.compliance" /></span></TableHead>
+                        <TableHead className="min-w-[70px] text-center"><span className="inline-flex items-center gap-1">CVE count <InfoTip id="sast.res.table.cves" /></span></TableHead>
+                        <TableHead className="min-w-[120px] text-right"><span className="inline-flex items-center gap-1">Actions <InfoTip id="results.finding.action" /></span></TableHead>
                       </TableRow>
                     </TableHeader>
                   <TableBody>
@@ -1169,7 +1209,8 @@ function SASTResultsAgentView({
                           key={f.id}
                           className={`hover:bg-zinc-50 dark:hover:bg-zinc-800/50 ${selectedRowIds.has(f.id) ? "bg-zinc-100 dark:bg-zinc-800/70" : ""}`}
                         >
-                          <TableCell onClick={(e) => e.stopPropagation()} className="min-w-[48px] w-12">
+                          <TableCell onClick={(e) => e.stopPropagation()} className="min-w-[64px] w-16">
+                            {/* infotip-shared: row selection, explained by the (i) on the select-all box in the header */}
                             <Checkbox
                               checked={selectedRowIds.has(f.id)}
                               onCheckedChange={() => toggleRowSelection(f.id)}
@@ -1202,7 +1243,7 @@ function SASTResultsAgentView({
                                 riskScore >= 2 ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200" :
                                 "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200"
                               }`}
-                              title="Risk score"
+                              title="CVSS"
                             >
                               {riskScore}
                             </span>
@@ -1241,6 +1282,7 @@ function SASTResultsAgentView({
                           </TableCell>
                           <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
                             <DropdownMenu>
+                              {/* infotip-shared: explained by the (i) on the Actions column header */}
                               <DropdownMenuTrigger asChild>
                                 <Button
                                   variant="outline"
@@ -1348,7 +1390,7 @@ function SASTResultsAgentView({
                   </Badge>
                 </div>
                 <div>
-                  <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">Risk score</div>
+                  <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">CVSS</div>
                   <span className="text-sm font-medium tabular-nums">{selectedFinding.risk_score}</span>
                 </div>
                 <div>
@@ -1447,40 +1489,29 @@ export default function SASTResults({ conversationId, dashboard, findings, teamI
   const params = useParams();
   const teamId = teamIdProp ?? (params?.team_id as string | undefined);
 
-  const exportMutation = useMutation({
-    mutationFn: () => {
-      const tid = teamId ? parseInt(teamId, 10) : NaN;
-      if (conversationId == null || Number.isNaN(tid)) throw new Error("Missing team or scan");
-      return getExportResults(tid, conversationId);
-    },
-    onSuccess: (data) => {
-      const blob = new Blob([data], { type: "application/pdf" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `sast_scan_${conversationId}_report.pdf`;
-      a.click();
-      URL.revokeObjectURL(url);
-    },
-    onError: (err) => {
-      showErrorToast(err, "Failed to download scan report");
-    },
+  // The PDF report: its options in a dialog that shows a refused build itself and says the outcome once
+  // (components/reports/ExportPdfDialog.tsx). The file keeps its name.
+  const pdf = useExportPdf({
+    teamId: teamId ? parseInt(teamId, 10) : 0,
+    target: { family: "scan", type: "sast", scanId: conversationId ?? 0 },
+    fileName: `sast_scan_${conversationId}_report.pdf`,
+    successText: "SAST report downloaded",
   });
-
-  const handleDownloadReport = () => exportMutation.mutate();
-  const isExporting = exportMutation.isPending;
+  const handleDownloadReport = pdf.open;
+  const isExporting = pdf.pending;
 
   const hasFindings = Array.isArray(findings) && findings.length > 0;
   const hasDashboard = dashboard != null;
   if (!hasFindings && !hasDashboard) {
     return (
       <div className="container mx-auto p-6 space-y-6">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-4">
+        <div className={RESULTS_HEADER.row}>
+          <div className={RESULTS_HEADER.lead}>
             {(conversationId || isCicdContext) && (
               <Button
                 variant="outline"
                 size="icon"
+                aria-label="Back"
                 onClick={() => {
                   const backRoute = isCicdContext && integrationId
                     ? `/home/ci_cd/${integrationId}`
@@ -1494,7 +1525,7 @@ export default function SASTResults({ conversationId, dashboard, findings, teamI
               <ArrowLeft className="h-4 w-4" />
             </Button>
             )}
-            <h1 className="text-3xl font-bold text-zinc-900 dark:text-white">SAST Scan Results</h1>
+            <h1 className="min-w-0 break-words text-3xl font-bold text-zinc-900 dark:text-white">SAST Scan Results</h1>
           </div>
           {!isCicdContext && teamId && conversationId != null && (
             <Button
@@ -1517,21 +1548,24 @@ export default function SASTResults({ conversationId, dashboard, findings, teamI
   }
 
   return (
-    <SASTResultsAgentView
-      conversationId={conversationId}
-      teamId={teamId}
-      isCicdContext={isCicdContext}
-      integrationId={integrationId}
-      origin={origin}
-      router={router}
-      onDownloadReport={teamId && conversationId != null ? handleDownloadReport : undefined}
-      isExporting={isExporting}
-      dashboard={dashboard}
-      scanMetadata={scanMetadata}
-      findings={findings}
-      integrationSettings={integrationSettings}
-      onIntegrationSettingsUpdated={onIntegrationSettingsUpdated}
-      onFindingsUpdated={onFindingsUpdated}
-    />
+    <>
+      <SASTResultsAgentView
+        conversationId={conversationId}
+        teamId={teamId}
+        isCicdContext={isCicdContext}
+        integrationId={integrationId}
+        origin={origin}
+        router={router}
+        onDownloadReport={teamId && conversationId != null ? handleDownloadReport : undefined}
+        isExporting={isExporting}
+        dashboard={dashboard}
+        scanMetadata={scanMetadata}
+        findings={findings}
+        integrationSettings={integrationSettings}
+        onIntegrationSettingsUpdated={onIntegrationSettingsUpdated}
+        onFindingsUpdated={onFindingsUpdated}
+      />
+      {pdf.dialog}
+    </>
   );
 }

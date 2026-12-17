@@ -41,6 +41,19 @@ _CBOM_FLAG_DELTA: dict[str, float] = {
     "QUANTUM_VULNERABLE": 0.9,
     "SELF_SIGNED_LEAF": 0.7,
     "CERT_NEAR_EXPIRY": 0.6,
+    # weight 8 in crypto-risk-weights.yaml, like WEAK_ALGORITHM: same delta (these fell back to 0.4 before)
+    "VULNERABLE_CRYPTO_LIBRARY": 1.4,
+    "UNENCRYPTED_AT_REST": 1.4,
+    "TLS_VERIFICATION_DISABLED": 1.4,
+    "CUSTOM_CRYPTO": 0.8,
+    # images, binaries and firmware (WP8): weight 4 like CUSTOM_CRYPTO; LIBRARY_CVE_RANGE (weight 1) keeps the default
+    "EOL_CRYPTO_LIBRARY": 0.8,
+    # CB-27 (Java literal flow): weight 4 like CUSTOM_CRYPTO
+    "STATIC_SALT": 0.8,
+    "WEAK_KDF_ITERATIONS": 0.8,
+    "WEAK_KDF_COST": 0.8,  # scrypt below its (N, r, p) minimum: weight 4 like WEAK_KDF_ITERATIONS
+    # CB-28: weight 8 like WEAK_KEY_SIZE
+    "WEAK_RSA_EXPONENT": 1.5,
 }
 
 _AIBOM_CATEGORY_DELTA: dict[str, float] = {
@@ -57,7 +70,13 @@ _AIBOM_CATEGORY_DELTA: dict[str, float] = {
 
 _AIBOM_TYPE_DELTA: dict[str, float] = {
     "external_provider": 0.8,
+    # a self-hosted model server (Ollama on localhost): inside the trust boundary
+    "local_model_server": 0.5,
+    "self_hosted_model_server": 0.6,
+    "self_hosted_model": 0.6,
     "local_model_file": 0.6,
+    # a model its author documented with a card (QA stg4 q3 N4): as a local model file
+    "local_model": 0.6,
     "huggingface_model": 0.7,
     "embedding_model": 0.5,
     "ml_framework": 0.3,
@@ -92,17 +111,23 @@ def _cve_count(cves: Any) -> int:
 
 
 def cbom_finding_risk_score(fd: dict[str, Any] | None) -> float:
-    """0–10 risk for a CBOM finding / result row."""
+    """0–10 risk for a CBOM finding / result row; 0.0 for clean inventory (``cbom_rows.is_finding``)."""
+    from backend.utilities.cbom_sources.cbom_rows import is_finding
+
     fd = fd or {}
+    if not is_finding(fd):
+        return 0.0  # an AES-GCM a CBOM must list is not a Low finding (the engine scores it 0.0 too)
     score = _impact_base(fd.get("impact"))
     codes = fd.get("finding_codes") or []
     if isinstance(codes, (list, tuple, set)):
         score += sum(_CBOM_FLAG_DELTA.get(str(c), 0.4) for c in codes)
     if fd.get("weak") and not codes:
         score += 1.0
-    qv = fd.get("quantum_vulnerable")
-    qs = fd.get("quantum_safe")
-    if qv is True or qs is False:
+    from backend.utilities.cbom_sources.cbom_metrics import code_row_quantum_vulnerable
+
+    # the shared reader: MD5 stored as quantum_safe false + quantum_vulnerable false is broken today, not a quantum
+    # risk (G-D3-6); an explicit quantum_vulnerable true still counts when quantum_safe is missing
+    if fd.get("quantum_vulnerable") is True or code_row_quantum_vulnerable(fd) is True:
         if "QUANTUM_VULNERABLE" not in set(map(str, codes)):
             score += 0.9
     ssb = fd.get("security_strength_bits")

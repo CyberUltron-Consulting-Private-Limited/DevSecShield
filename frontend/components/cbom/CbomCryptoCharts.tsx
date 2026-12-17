@@ -20,14 +20,11 @@
  * payload is present (legacy worker scans carry none).
  */
 
-import { useMemo } from "react";
+import { useContext, useId, useMemo, useState } from "react";
 import {
   Bar,
   BarChart,
   Cell,
-  PolarAngleAxis,
-  RadialBar,
-  RadialBarChart,
   XAxis,
   YAxis,
 } from "recharts";
@@ -60,7 +57,6 @@ import {
 import {
   BarChart3,
   ShieldAlert,
-  Atom,
   ShieldCheck,
   Network,
   Layers,
@@ -69,21 +65,37 @@ import {
   Rocket,
   CalendarClock,
 } from "lucide-react";
+import CertCalendar from "@/components/cbom/CertCalendar";
+import CryptoHeatmap from "@/components/cbom/CryptoHeatmap";
+import { codeHeatmap, type CodeHeatRow } from "@/components/cbom/heatmapLogic";
 import { BomGraphCard } from "@/components/bom/BomGraphCard";
 import { pickBomGraph } from "@/components/bom/layout";
 import type { BomGraph } from "@/components/bom/types";
 import type { CbomFinding, CbomGraph } from "@/utils/backend_api";
 import { filterFindingsByRelatedRefs } from "@/utils/relatedFindingMatch";
+import type { QuantumFields } from "@/components/cbom/quantumFilter";
 import { ComplianceMatrix, type AttestHandler, type Compliance } from "@/components/compliance/ComplianceMatrix";
 import { FRAMEWORK_GROUPS_CBOM_WITH_INDIA } from "@/components/compliance/frameworkLabels";
+import { ComplianceApplicabilityContext, teamCompliance } from "@/components/compliance/teamApplicability";
 import {
+  distinctPqcFixes,
   enrichPqcMigrationFromFindings,
+  fixIndexByGroup,
   groupPqcMigrationRows,
   migrationDescriptor,
   pqcAccordionDefaultCollapsed,
   pqcDescription,
   pqcHowToFix,
+  pqcRoadmapGroups,
+  type PqcFixGroup,
+  type PqcMigrationGroup,
 } from "@/components/cbom/pqcMigrationGroup";
+import { nistLevelInfo } from "@/components/cbom/results/readinessExplain";
+import { PQC_GROUP_TRIGGER_ROW, PqcGroupBadges, PqcInstanceLevelBadge } from "@/components/cbom/PqcBadges";
+import { PqcReadinessGauge } from "@/components/cbom/PqcReadinessGauge";
+import type { CbomReadinessBasis } from "@/utils/backend_api";
+import { InfoTip } from "@/components/ui/info-tip";
+import { ComplianceScorecards } from "@/components/cbom/results/ComplianceScorecards";
 
 export type {
   ComplianceVerdict,
@@ -118,14 +130,20 @@ export interface CbomDistributions {
   algorithms: Record<string, number>;
   /** weak-crypto flags grouped by flag code (WEAK_ALGORITHM, …) */
   weakness: Record<string, number>;
+  /** the same flags by code and impact (High / Medium / Low); absent on scans stored before it */
+  weakness_impacts?: Record<string, Partial<Record<"Critical" | "High" | "Medium" | "Low", number>>>;
   /** post-quantum readiness derived from nistQuantumSecurityLevel */
   pqc: {
     quantum_vulnerable: number;
     quantum_safe: number;
-    readiness_pct: number;
+    /** null when there is no percentage: a code scan with nothing judged (shown as 0), or a Sources run whose posture
+     * withholds it (shown as "Withheld" / "n/a" with readiness_basis' reason, never 0) */
+    readiness_pct: number | null;
+    /** a Sources run's posture readiness_basis (why readiness_pct is null) */
+    readiness_basis?: CbomReadinessBasis | null;
     /** hybrid-KEX (classical + PQC) algorithm count (F2) */
     hybrid?: number;
-    /** NIST quantum-security-level histogram (0 = vulnerable, 1-5 = safe cat) */
+    /** NIST quantum-security-level histogram (0 = no category met: quantum-vulnerable or broken today, 1-5 = category) */
     nist_level_distribution?: Record<string, number>;
     /** one row per quantum-vulnerable algorithm — the F2 list + roadmap source */
     migration?: PqcMigrationRow[];
@@ -176,9 +194,18 @@ export interface PqcMigrationRow {
   location?: string | null;
   /** Inventory bom-ref for View-finding join */
   bom_ref?: string | null;
+  /** CBOM Sources run rows: the run asset (the run's finding dialog opens it; run_results.py sends it) */
+  asset_id?: number | null;
   description?: string | null;
   suggested_fix?: string | null;
   finding_codes?: string[] | null;
+  /** CBOM Sources run rows only (one per asset): what the list groups them by (issue #271) */
+  asset_type?: string | null;
+  type_label?: string | null;
+  algorithm?: string | null;
+  migration_code?: string | null;
+  fix_code?: string | null;
+  finding_title?: string | null;
 }
 
 const PRIMITIVE_LABELS: Record<string, string> = {
@@ -207,6 +234,10 @@ const WEAKNESS_LABELS: Record<string, string> = {
   STATIC_IV: "Static IV",
   REUSED_NONCE: "Reused nonce",
   HARDCODED_KEY: "Hardcoded key",
+  STATIC_SALT: "Static salt",
+  WEAK_KDF_ITERATIONS: "Weak KDF iterations",
+  WEAK_KDF_COST: "Weak KDF cost (scrypt)",
+  WEAK_RSA_EXPONENT: "RSA exponent 3",
   WEAK_CERTIFICATE_SIGNATURE: "Weak cert signature",
   WEAK_CERTIFICATE_KEY: "Weak cert key",
   SELF_SIGNED_LEAF: "Self-signed leaf",
@@ -214,14 +245,38 @@ const WEAKNESS_LABELS: Record<string, string> = {
   QUANTUM_VULNERABLE: "Quantum-vulnerable",
 };
 
-// Weakness codes graded Medium (a future/lower-severity exposure) — everything
-// else in the weak-crypto set is High. Mirrors the C8 scorer's severity bands
-// (QUANTUM_VULNERABLE / SELF_SIGNED_LEAF = warning/Medium; the rest = error/High).
+// Bars are coloured by the impact of the flags behind them (the engine's ``weakness_impacts``: High red, Medium
+// orange, Low yellow). A scan stored before that has the code counts only: the code's usual impact (the C8 scorer's
+// bands) is used, a Medium code orange (staging QA N2: every bar was red).
 const WEAKNESS_MEDIUM = new Set<string>([
   "QUANTUM_VULNERABLE",
   "SELF_SIGNED_LEAF",
+  "STATIC_SALT",
+  "WEAK_KDF_ITERATIONS",
+  "WEAK_KDF_COST",
+  "CUSTOM_CRYPTO",
+  "PLAINTEXT_LISTENER",
+  "DOWNGRADE_PROTECTION_MISSING",
+  "AT_REST_ENCRYPTION_WEAK",
 ]);
-const weaknessTone = (k: string) => (WEAKNESS_MEDIUM.has(k) ? C.quantumVuln : C.weak);
+export const IMPACT_TONE = { High: C.weak, Medium: C.quantumVuln, Low: "#eab308" } as const; // yellow-500 for Low
+
+export interface WeaknessBar { name: string; code: string; count: number; High: number; Medium: number; Low: number }
+
+/** One bar per weakness code, split by impact (stacked), largest first. */
+export function weaknessBars(data: Record<string, number> | undefined,
+  impacts: CbomDistributions["weakness_impacts"]): WeaknessBar[] {
+  return Object.entries(data ?? {})
+    .map(([code, count]) => {
+      const by = impacts?.[code];
+      const split = by  // a Critical bar is drawn red with High: the legend has three tones
+        ? { High: (by.Critical ?? 0) + (by.High ?? 0), Medium: by.Medium ?? 0, Low: by.Low ?? 0 }
+        : WEAKNESS_MEDIUM.has(code) ? { High: 0, Medium: count, Low: 0 } : { High: count, Medium: 0, Low: 0 };
+      return { name: labelWeakness(code), code, count, ...split };
+    })
+    .filter((d) => d.count > 0)
+    .sort((a, b) => b.count - a.count);
+}
 
 // ── asset-type breakdown (CycloneDX cryptoProperties.assetType) ──────────────
 const ASSET_TYPE_LABELS: Record<string, string> = {
@@ -250,25 +305,17 @@ const labelWeakness = (k: string) =>
   WEAKNESS_LABELS[k] ?? k.replace(/_/g, " ").toLowerCase();
 
 // ── PQC readiness (F2) ───────────────────────────────────────────────────────
-// Impact-badge tone matching CbomResults.getImpactBadgeClass (High=orange,
-// Medium=amber, Low=blue), so the quantum-vulnerable list reads identically to
-// the findings table.
-const impactBadgeClass = (impact: string | null): string => {
-  const i = (impact ?? "").toLowerCase();
-  if (i === "critical") return "border-red-500/50 text-red-600 dark:text-red-400";
-  if (i === "high") return "border-orange-500/50 text-orange-600 dark:text-orange-400";
-  if (i === "medium") return "border-amber-500/50 text-amber-600 dark:text-amber-400";
-  return "border-blue-500/50 text-blue-600 dark:text-blue-400";
-};
-
-// CNSA 2.0 National Security System transition milestones (NSA public advisory,
-// 2022 — a clean-room encoding of the published timeline, not tool output). The
-// C7 grader cites the same milestones in each QUANTUM_VULNERABLE finding message.
-const CNSA_MILESTONES: Array<{ year: string; label: string }> = [
-  { year: "2025", label: "Software / firmware signing" },
-  { year: "2030", label: "Networking & traditional protocols" },
-  { year: "2033", label: "Operating systems" },
-  { year: "2035", label: "All National Security Systems" },
+// CNSA 2.0 National Security System transition timetable (NSA CNSA 2.0 advisory
+// PP-22-1338, Sept 2022, as in the D13 roadmap): each category has a "support and prefer
+// by" year and an "exclusively use by" year; NSM-10 sets 2035 for all NSS. Both years are labelled (pre-staging QA 3,
+// N15: the card mixed one year of each kind without saying which). The C7 grader cites
+// the same pairs in each QUANTUM_VULNERABLE finding message.
+export const CNSA_MILESTONES: Array<{ label: string; prefer: string | null; exclusive: string }> = [
+  { label: "Software / firmware signing", prefer: "2025", exclusive: "2030" },
+  { label: "Web browsers, servers & cloud services", prefer: "2025", exclusive: "2033" },
+  { label: "Networking equipment (VPNs, routers)", prefer: "2026", exclusive: "2030" },
+  { label: "Operating systems", prefer: "2027", exclusive: "2033" },
+  { label: "All National Security Systems", prefer: null, exclusive: "2035" },
 ];
 
 const countConfig = {
@@ -302,6 +349,7 @@ function AlgorithmDistribution({ data }: { data: Record<string, number> }) {
         <CardTitle className="text-base flex items-center gap-2">
           <BarChart3 className="w-4 h-4" />
           Algorithm distribution
+        <InfoTip id="cbom.chart.algorithms" />
         </CardTitle>
         <CardDescription>Crypto algorithms by primitive</CardDescription>
       </CardHeader>
@@ -324,23 +372,18 @@ function AlgorithmDistribution({ data }: { data: Record<string, number> }) {
 }
 
 /** 2 — Weak-crypto findings: weakness flags by code, toned by severity. */
-function WeakCryptoFindings({ data }: { data: Record<string, number> }) {
-  const rows = useMemo(
-    () =>
-      Object.entries(data ?? {})
-        .map(([k, count]) => ({ name: labelWeakness(k), count, fill: weaknessTone(k) }))
-        .filter((d) => d.count > 0)
-        .sort((a, b) => b.count - a.count),
-    [data],
-  );
+function WeakCryptoFindings({ data, impacts }: { data: Record<string, number>;
+  impacts?: CbomDistributions["weakness_impacts"] }) {
+  const rows = useMemo(() => weaknessBars(data, impacts), [data, impacts]);
   return (
     <Card className="border-zinc-200 dark:border-zinc-800">
       <CardHeader>
         <CardTitle className="text-base flex items-center gap-2">
           <ShieldAlert className="w-4 h-4 text-red-600 dark:text-red-400" />
           Weak-crypto findings
+        <InfoTip id="cbom.chart.weak" />
         </CardTitle>
-        <CardDescription>Weak / deprecated crypto by category (High red · Medium orange)</CardDescription>
+        <CardDescription>Weak / deprecated crypto by category (High red · Medium orange · Low yellow)</CardDescription>
       </CardHeader>
       <CardContent>
         {rows.length === 0 ? (
@@ -351,11 +394,9 @@ function WeakCryptoFindings({ data }: { data: Record<string, number> }) {
               <XAxis type="number" hide />
               <YAxis dataKey="name" type="category" width={130} tickLine={false} axisLine={false} className="text-[10px]" />
               <ChartTooltip content={<ChartTooltipContent />} />
-              <Bar dataKey="count" radius={3}>
-                {rows.map((d, i) => (
-                  <Cell key={i} fill={d.fill} />
-                ))}
-              </Bar>
+              {(["High", "Medium", "Low"] as const).map((impact) => (
+                <Bar key={impact} dataKey={impact} name={impact} stackId="impact" fill={IMPACT_TONE[impact]} />
+              ))}
             </BarChart>
           </ChartContainer>
         )}
@@ -364,67 +405,7 @@ function WeakCryptoFindings({ data }: { data: Record<string, number> }) {
   );
 }
 
-/** 3 — PQC readiness gauge: nistQuantumSecurityLevel-derived readiness %. */
-function PqcReadinessGauge({ pqc }: { pqc: CbomDistributions["pqc"] }) {
-  const safe = pqc?.quantum_safe ?? 0;
-  const vuln = pqc?.quantum_vulnerable ?? 0;
-  const total = safe + vuln;
-  const pct = pqc?.readiness_pct ?? 0;
-  const gaugeData = [{ name: "readiness", value: pct, fill: C.quantumSafe }];
-  const gaugeConfig = {
-    value: { label: "Readiness", color: C.quantumSafe },
-  } satisfies ChartConfig;
-  return (
-    <Card className="border-zinc-200 dark:border-zinc-800">
-      <CardHeader>
-        <CardTitle className="text-base flex items-center gap-2">
-          <Atom className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-          PQC readiness
-        </CardTitle>
-        <CardDescription>Quantum-safe share (nistQuantumSecurityLevel)</CardDescription>
-      </CardHeader>
-      <CardContent>
-        {total === 0 ? (
-          <EmptyChart message="No quantum-relevant algorithms" />
-        ) : (
-          <div className="flex flex-col items-center">
-            <div className="relative">
-              <ChartContainer config={gaugeConfig} className="mx-auto aspect-square h-[200px]">
-                <RadialBarChart
-                  data={gaugeData}
-                  startAngle={90}
-                  endAngle={-270}
-                  innerRadius={72}
-                  outerRadius={100}
-                >
-                  <PolarAngleAxis type="number" domain={[0, 100]} tick={false} />
-                  <RadialBar dataKey="value" cornerRadius={8} background fill={C.quantumSafe} />
-                </RadialBarChart>
-              </ChartContainer>
-              <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                <p className="text-3xl font-bold tabular-nums text-zinc-900 dark:text-zinc-100">{pct}%</p>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">quantum-safe</p>
-              </div>
-            </div>
-            <div className="flex flex-wrap justify-center gap-2 mt-3">
-              <Badge variant="outline" className="border-blue-500/50 text-blue-600 dark:text-blue-400">
-                Safe: {safe}
-              </Badge>
-              <Badge variant="outline" className="border-orange-500/50 text-orange-600 dark:text-orange-400">
-                Vulnerable: {vuln}
-              </Badge>
-              {(pqc?.hybrid ?? 0) > 0 && (
-                <Badge variant="outline" className="border-emerald-500/50 text-emerald-600 dark:text-emerald-400">
-                  Hybrid: {pqc.hybrid}
-                </Badge>
-              )}
-            </div>
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
+// 3 — PQC readiness gauge: PqcReadinessGauge.tsx (render-tested on its own; worded per page, QA round 4).
 
 /** HoverCard detail for one quantum-vulnerable instance (Shadow AI pattern). */
 function PqcInstanceHover({
@@ -438,8 +419,9 @@ function PqcInstanceHover({
   const description = pqcDescription(row);
   const fix = pqcHowToFix(row);
   const codes = (row.finding_codes ?? []).filter(Boolean);
+  const level = nistLevelInfo(row.nist_quantum_security_level);
   const why = [
-    `Quantum-vulnerable (NIST level ${row.nist_quantum_security_level ?? 0})`,
+    `Quantum-vulnerable (NIST ${level.name})`,
     row.impact ? String(row.impact) : "",
     codes.length ? codes.join(", ") : "",
   ]
@@ -453,16 +435,14 @@ function PqcInstanceHover({
           className="flex items-start justify-between gap-2 rounded-md border border-orange-200/80 bg-orange-50/40 px-2.5 py-2 dark:border-orange-900/40 dark:bg-orange-950/20 cursor-default"
         >
           <div className="min-w-0 flex-1">
-            <p className="truncate font-mono text-xs text-zinc-700 dark:text-zinc-300">
+            <p className="truncate font-mono text-xs text-zinc-700 dark:text-zinc-300" title={location || undefined}>
               {location || "Location not recorded"}
             </p>
             {row.impact && row.impact !== "—" ? (
               <p className="mt-0.5 text-[11px] text-zinc-500">{row.impact}</p>
             ) : null}
           </div>
-          <Badge variant="outline" className={`shrink-0 text-[10px] ${impactBadgeClass(row.impact)}`}>
-            Level {row.nist_quantum_security_level ?? 0}
-          </Badge>
+          <PqcInstanceLevelBadge level={row.nist_quantum_security_level} impact={row.impact} />
         </li>
       </HoverCardTrigger>
       <HoverCardContent
@@ -524,7 +504,8 @@ function PqcInstanceHover({
                 bom_ref: row.bom_ref ?? null,
                 title: row.name,
                 description: description === "—" ? "" : description,
-                impact: row.impact || "Medium",
+                // a migration row without an impact is clean inventory (no finding), never a Medium finding
+                impact: row.impact || "Info",
                 risk_score: 0,
                 status: "open",
                 compliance_controls: [],
@@ -543,15 +524,133 @@ function PqcInstanceHover({
   );
 }
 
+/** 09-A (run results redesign): each distinct fix as a numbered card (fix text, assets, worst impact, the groups it
+ * covers with their counts) that opens its groups and their assets (the same instance rows as the accordion). Groups
+ * with no recorded fix share one last card. Hooks: `pqc-fix-list`, `pqc-fix-item`, `pqc-vuln-group`. */
+function PqcFixCards({
+  groups,
+  fixes,
+  onOpenFinding,
+}: {
+  groups: PqcMigrationGroup<PqcMigrationRow>[];
+  fixes: PqcFixGroup<PqcMigrationRow>[];
+  onOpenFinding?: (finding: CbomFinding) => void;
+}) {
+  const fixOf = fixIndexByGroup(fixes);
+  const unfixed = groups.filter((g) => !fixOf.has(g.key));
+  const cards = [
+    ...fixes.map((f) => ({ key: `fix-${f.index}`, index: f.index as number | null, fix: f.fix as string | null,
+                           groups: groups.filter((g) => fixOf.get(g.key) === f.index), assets: f.instances.length })),
+    ...(unfixed.length
+      ? [{ key: "no-fix", index: null, fix: null, groups: unfixed, assets: unfixed.reduce((n, g) => n + g.instances.length, 0) }]
+      : []),
+  ];
+  return (
+    <div className="space-y-3" data-testid="pqc-fix-list" data-variant="run">
+      <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+        How to fix ({fixes.length} distinct fix{fixes.length === 1 ? "" : "es"})
+        <InfoTip id="cbom.chart.qv_fixes" />
+      </p>
+      <ol className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+        {cards.map((c) => (
+          <PqcFixCard key={c.key} index={c.index} fix={c.fix} groups={c.groups} assets={c.assets} fixOf={fixOf} onOpenFinding={onOpenFinding} />
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+const IMPACT_RANK: Record<string, number> = { Critical: 4, High: 3, Medium: 2, Low: 1 };
+const IMPACT_PILL: Record<string, string> = {
+  Critical: "border-red-500/50 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300",
+  High: "border-orange-500/50 bg-orange-50 text-orange-700 dark:bg-orange-950/40 dark:text-orange-300",
+  Medium: "border-amber-500/50 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300",
+  Low: "border-sky-500/50 bg-sky-50 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300",
+};
+
+function PqcFixCard({
+  index,
+  fix,
+  groups,
+  assets,
+  fixOf,
+  onOpenFinding,
+}: {
+  index: number | null;
+  fix: string | null;
+  groups: PqcMigrationGroup<PqcMigrationRow>[];
+  assets: number;
+  fixOf: Map<string, number>;
+  onOpenFinding?: (finding: CbomFinding) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const bodyId = useId();
+  const worst = groups.map((g) => g.maxImpact).filter((i): i is string => !!i && i in IMPACT_RANK)
+    .sort((a, b) => IMPACT_RANK[b] - IMPACT_RANK[a])[0] ?? null;
+  return (
+    <li className="flex flex-col gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-950/40 p-3 min-w-0"
+        data-testid="pqc-fix-item" data-fix={index ?? "none"}>
+      <div className="flex items-start gap-3 min-w-0">
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white" aria-hidden>
+          {index ?? "–"}
+        </span>
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 whitespace-pre-wrap break-words">
+            {index != null ? <span className="sr-only">Fix {index}: </span> : null}
+            {fix ?? "No fix recorded for these assets"}
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant="outline" className="tabular-nums">{assets} asset{assets === 1 ? "" : "s"}</Badge>
+            {worst && <Badge variant="outline" className={IMPACT_PILL[worst]}>{worst}</Badge>}
+          </div>
+          <p className="text-xs text-zinc-600 dark:text-zinc-400 break-words">
+            {groups.map((g) => `${g.name} (${g.instances.length})`).join(" · ")}
+          </p>
+        </div>
+      </div>
+      <button type="button" className="self-start text-xs text-blue-600 dark:text-blue-400 cursor-pointer hover:underline"
+              aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(!open)} data-testid="pqc-fix-toggle">
+        {open ? "Hide" : "Show"} the {groups.length} group{groups.length === 1 ? "" : "s"} and {assets} asset{assets === 1 ? "" : "s"}
+      </button>
+      <div id={bodyId} hidden={!open} className="space-y-2">
+        {groups.map((g) => (
+          <div key={g.key} className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 space-y-1.5"
+               data-testid="pqc-vuln-group">
+            <div className={PQC_GROUP_TRIGGER_ROW}>
+              <div className="min-w-0 max-w-full text-left">
+                <p className="break-words text-sm font-medium text-zinc-900 dark:text-zinc-100">{g.name}</p>
+                <p className="break-words text-xs text-zinc-500 dark:text-zinc-400">{g.descriptor}</p>
+              </div>
+              <PqcGroupBadges count={g.instances.length} fix={fixOf.get(g.key)} nistLevel={g.nistLevel} impact={g.maxImpact} />
+            </div>
+            <ul className="space-y-1.5">
+              {g.instances.map((r, i) => (
+                <PqcInstanceHover key={r.bom_ref || `${r.name}-${r.location}-${i}`} row={r} onOpenFinding={onOpenFinding} />
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </li>
+  );
+}
+
 /** F2a — Quantum-vulnerable list: Accordion groups + instance HoverCards. */
 function QuantumVulnerableList({
   migration,
   onOpenFinding,
+  variant,
 }: {
   migration: PqcMigrationRow[];
   onOpenFinding?: (finding: CbomFinding) => void;
+  /** "run" (09-A): the groups as numbered fix cards, each opening its groups and assets; default: the accordion */
+  variant?: "run";
 }) {
   const groups = useMemo(() => groupPqcMigrationRows(migration), [migration]);
+  // each distinct fix once (issue #271): the cards say "Fix N", the list below the cards gives the text
+  const fixes = useMemo(() => distinctPqcFixes(groups), [groups]);
+  const fixOf = useMemo(() => fixIndexByGroup(fixes), [fixes]);
+  const levels = useMemo(() => [...new Set(groups.map((g) => g.nistLevel))].sort().map(nistLevelInfo), [groups]);
   const collapseDefault = pqcAccordionDefaultCollapsed(groups, migration.length);
   // Remount when the group set changes (fixture ↔ legacy scan) so default
   // expanded/collapsed state resets. Uncontrolled Accordion — controlled
@@ -561,6 +660,18 @@ function QuantumVulnerableList({
   const defaultOpen = collapseDefault
     ? []
     : groups.map((_, gi) => `vuln-${gi}`);
+  const noneState = (
+    <div className="flex h-[220px] flex-col items-center justify-center gap-2 text-center">
+      <ShieldCheck className="h-8 w-8 text-emerald-500" />
+      <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+        No quantum-vulnerable algorithms
+      <InfoTip id="cbom.chart.qv_none" />
+      </p>
+      <p className="text-xs text-zinc-500 dark:text-zinc-400">
+        Every inventoried algorithm is quantum-resistant at its parameter size.
+      </p>
+    </div>
+  );
 
   return (
     <Card className="border-zinc-200 dark:border-zinc-800" data-testid="pqc-vulnerable-list">
@@ -568,6 +679,7 @@ function QuantumVulnerableList({
         <CardTitle className="text-base flex items-center gap-2">
           <ShieldX className="w-4 h-4 text-orange-500" />
           Quantum-vulnerable algorithms
+          <InfoTip id="cbom.chart.qv" />
           {migration.length > 0 && (
             <span className="text-xs font-normal text-zinc-500">
               ({groups.length} group{groups.length === 1 ? "" : "s"} · {migration.length})
@@ -575,21 +687,29 @@ function QuantumVulnerableList({
           )}
         </CardTitle>
         <CardDescription>
-          Public-key assets broken by a cryptographically-relevant quantum computer
-          (NIST level 0)
+          Public-key assets broken by a cryptographically-relevant quantum computer. Near-identical assets (same
+          algorithm, finding and fix) share one card; open it for the list.
         </CardDescription>
+        {levels.length > 0 && (
+          <ul className="space-y-0.5 text-xs text-zinc-600 dark:text-zinc-400" data-testid="pqc-level-legend">
+            {levels.map((l) => (
+              <li key={l.name}>
+                <span className="font-medium text-zinc-800 dark:text-zinc-200">NIST {l.name}.</span> {l.meaning}{" "}
+                {l.next && <span className="text-zinc-500">Next: {l.next}</span>}
+              </li>
+            ))}
+          </ul>
+        )}
       </CardHeader>
       <CardContent>
+        {variant === "run" ? (
+          migration.length === 0 ? noneState : (
+            <PqcFixCards groups={groups} fixes={fixes} onOpenFinding={onOpenFinding} />
+          )
+        ) : (
+          <>
         {migration.length === 0 ? (
-          <div className="flex h-[220px] flex-col items-center justify-center gap-2 text-center">
-            <ShieldCheck className="h-8 w-8 text-emerald-500" />
-            <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
-              No quantum-vulnerable algorithms
-            </p>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Every inventoried algorithm is quantum-resistant at its parameter size.
-            </p>
-          </div>
+          noneState
         ) : (
           <div className="max-h-[28rem] overflow-y-auto pr-1">
             <Accordion
@@ -605,8 +725,8 @@ function QuantumVulnerableList({
                   data-testid="pqc-vuln-group"
                 >
                   <AccordionTrigger className="py-2.5 hover:no-underline">
-                    <div className="flex min-w-0 flex-1 items-center justify-between gap-2 pr-2">
-                      <div className="min-w-0 text-left">
+                    <div className={PQC_GROUP_TRIGGER_ROW}>
+                      <div className="min-w-0 max-w-full text-left">
                         <p className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
                           {g.name}
                         </p>
@@ -614,24 +734,8 @@ function QuantumVulnerableList({
                           {g.descriptor}
                         </p>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <Badge
-                          variant="secondary"
-                          className="tabular-nums"
-                          data-testid="pqc-group-count"
-                        >
-                          {g.instances.length}
-                        </Badge>
-                        <Badge
-                          variant="outline"
-                          className="border-orange-500/50 text-orange-600 dark:text-orange-400"
-                        >
-                          Level {g.nistLevel}
-                        </Badge>
-                        <Badge variant="outline" className={impactBadgeClass(g.maxImpact)}>
-                          {g.maxImpact ?? "—"}
-                        </Badge>
-                      </div>
+                      <PqcGroupBadges count={g.instances.length} fix={fixOf.get(g.key)} nistLevel={g.nistLevel}
+                                      impact={g.maxImpact} />
                     </div>
                   </AccordionTrigger>
                   <AccordionContent>
@@ -650,6 +754,25 @@ function QuantumVulnerableList({
             </Accordion>
           </div>
         )}
+        {fixes.length > 0 && (
+          <div className="mt-3 border-t border-zinc-200 pt-3 dark:border-zinc-800" data-testid="pqc-fix-list">
+            <p className="mb-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+              How to fix ({fixes.length} distinct fix{fixes.length === 1 ? "" : "es"})
+              <InfoTip id="cbom.chart.qv_fixes" />
+            </p>
+            <ol className="space-y-2">
+              {fixes.map((f) => (
+                <li key={f.index} className="text-xs text-zinc-700 dark:text-zinc-300" data-testid="pqc-fix-item">
+                  <span className="font-semibold">Fix {f.index}</span>
+                  <span className="text-zinc-500"> · {f.instances.length} asset{f.instances.length === 1 ? "" : "s"} · {f.names.join(", ")}</span>
+                  <span className="mt-0.5 block whitespace-pre-wrap break-words">{f.fix}</span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+          </>
+        )}
       </CardContent>
     </Card>
   );
@@ -663,7 +786,8 @@ function MigrationRoadmap({
   migration: PqcMigrationRow[];
   onOpenFinding?: (finding: CbomFinding) => void;
 }) {
-  const groups = useMemo(() => groupPqcMigrationRows(migration), [migration]);
+  // a run's roadmap lists each distinct fix once (issue #271); a code scan's, one target per algorithm and size
+  const groups = useMemo(() => pqcRoadmapGroups(migration), [migration]);
   const collapseDefault = pqcAccordionDefaultCollapsed(groups, migration.length);
   const accordionKey = `roadmap:${groups.map((g) => g.key).join("\n")}`;
   const defaultOpen = collapseDefault
@@ -676,6 +800,7 @@ function MigrationRoadmap({
         <CardTitle className="text-base flex items-center gap-2">
           <Rocket className="w-4 h-4 text-blue-500" />
           PQC migration roadmap
+          <InfoTip id="cbom.chart.roadmap" />
           {migration.length > 0 && (
             <span className="text-xs font-normal text-zinc-500">
               ({groups.length} target{groups.length === 1 ? "" : "s"})
@@ -691,22 +816,34 @@ function MigrationRoadmap({
           <p className="mb-2 flex items-center gap-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
             <CalendarClock className="h-3.5 w-3.5" />
             CNSA 2.0 transition milestones
+            <InfoTip id="cbom.chart.cnsa" />
           </p>
-          <ol className="flex flex-wrap gap-2">
+          <ol className="flex flex-wrap gap-2" data-testid="cnsa-milestones">
             {CNSA_MILESTONES.map((m) => (
               <li
-                key={m.year}
-                className="flex-1 min-w-[120px] rounded-md border border-zinc-200 bg-zinc-50/60 p-2 dark:border-zinc-800 dark:bg-zinc-900/40"
+                key={m.label}
+                className="flex-1 min-w-[140px] rounded-md border border-zinc-200 bg-zinc-50/60 p-2 dark:border-zinc-800 dark:bg-zinc-900/40"
               >
-                <p className="text-sm font-semibold tabular-nums text-blue-600 dark:text-blue-400">
-                  {m.year}
-                </p>
-                <p className="text-[11px] leading-tight text-zinc-600 dark:text-zinc-400">
+                <p className="text-[11px] font-medium leading-tight text-zinc-700 dark:text-zinc-300">
                   {m.label}
                 </p>
+                <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-2 text-[11px] leading-tight">
+                  {m.prefer && (
+                    <>
+                      <dt className="text-zinc-500 dark:text-zinc-400">Prefer by</dt>
+                      <dd className="font-semibold tabular-nums text-blue-600 dark:text-blue-400">{m.prefer}</dd>
+                    </>
+                  )}
+                  <dt className="text-zinc-500 dark:text-zinc-400">{m.prefer ? "Exclusively by" : "Quantum-resistant by"}</dt>
+                  <dd className="font-semibold tabular-nums text-blue-600 dark:text-blue-400">{m.exclusive}</dd>
+                </dl>
               </li>
             ))}
           </ol>
+          <p className="mt-2 text-[11px] leading-tight text-zinc-500 dark:text-zinc-400" data-testid="cnsa-faq-dates">
+            CNSA 2.0 FAQ: new national security system acquisitions compliant from 1 Jan 2027; equipment that cannot
+            support CNSA 2.0 phased out by 31 Dec 2030; CNSA 2.0 mandated from 31 Dec 2031.
+          </p>
         </div>
         {migration.length === 0 ? (
           <p className="rounded-md border border-emerald-200 bg-emerald-50/60 p-3 text-xs text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
@@ -716,6 +853,7 @@ function MigrationRoadmap({
           <div>
             <p className="mb-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
               Recommended replacements
+            <InfoTip id="cbom.chart.replacements" />
             </p>
             <div className="max-h-[28rem] overflow-y-auto pr-1">
               <Accordion
@@ -734,7 +872,8 @@ function MigrationRoadmap({
                       <div className="flex min-w-0 flex-1 items-center gap-2 pr-2">
                         <Badge
                           variant="outline"
-                          className="shrink-0 border-orange-500/50 text-orange-600 dark:text-orange-400"
+                          className="max-w-[45%] shrink-0 truncate border-orange-500/50 text-orange-600 dark:text-orange-400"
+                          title={g.name}
                         >
                           {g.name}
                         </Badge>
@@ -919,6 +1058,7 @@ function CertificateExpiry({
         <CardTitle className="text-base flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           Certificate expiry
+        <InfoTip id="cbom.chart.cert_expiry" />
         </CardTitle>
         <CardDescription>
           X.509 validity and related key / keystore material
@@ -1066,6 +1206,7 @@ function ProtocolTls({ data }: { data: Record<string, number> }) {
         <CardTitle className="text-base flex items-center gap-2">
           <Network className="w-4 h-4" />
           Protocol / TLS
+        <InfoTip id="cbom.chart.protocols" />
         </CardTitle>
         <CardDescription>Transport-security protocols in use</CardDescription>
       </CardHeader>
@@ -1113,6 +1254,7 @@ function AssetTypeDistribution({ graph }: { graph: CbomGraph }) {
         <CardTitle className="text-base flex items-center gap-2">
           <Layers className="w-4 h-4 text-indigo-500" />
           Asset types
+        <InfoTip id="cbom.chart.asset_types" />
         </CardTitle>
         <CardDescription>Crypto inventory by CycloneDX asset class</CardDescription>
       </CardHeader>
@@ -1177,7 +1319,7 @@ function CryptoDependencyGraph({
       graph={compact}
       expandedGraph={expanded}
       title="Crypto dependency graph"
-      description="CycloneDX lineage — certificate / protocol / key material → the algorithm assets they reference"
+      description="Folders contain crypto assets; libraries provide them; each asset belongs to an algorithm family. Certificate / protocol / key lineage from the CycloneDX file. Riskiest assets first; the rest are folded into +N nodes."
       icon={<Share2 className="w-4 h-4 text-indigo-500" />}
       heightClass="h-[360px]"
     />
@@ -1188,16 +1330,32 @@ function CryptoDependencyGraph({
 function CbomComplianceMatrix({
   compliance,
   onAttest,
+  variant,
 }: {
   compliance: CbomCompliance;
   onAttest?: AttestHandler;
+  /** "run" (12-A): one scorecard per framework, a click opens its requirements inline */
+  variant?: "run";
 }) {
-  return (
+  // the frameworks that bind the team and chips named after them ("India / CERT-In" for a bank SEBI does not
+  // regulate), when the page has the server's view; without one, every framework and the pinned chips, as before
+  const team = teamCompliance(compliance, FRAMEWORK_GROUPS_CBOM_WITH_INDIA, useContext(ComplianceApplicabilityContext));
+  if (variant === "run") {
+    const cards = <ComplianceScorecards compliance={team.compliance} groups={team.groups} onAttest={onAttest} />;
+    if (!team.note) return cards;
+    return (
+      <div className="space-y-2" data-testid="cbom-compliance-team">
+        {cards}
+        <p className="text-xs text-zinc-500" data-testid="cbom-applicability-note">{team.note}</p>
+      </div>
+    );
+  }
+  const matrix = (
     <ComplianceMatrix
-      compliance={compliance}
+      compliance={team.compliance}
       title="Crypto compliance readiness"
       icon="scale"
-      groups={FRAMEWORK_GROUPS_CBOM_WITH_INDIA}
+      groups={team.groups}
       defaultGroup="all"
       enableFailingOnly
       enableAttestation
@@ -1205,7 +1363,20 @@ function CbomComplianceMatrix({
       className="border-zinc-200 dark:border-zinc-800 col-span-full"
     />
   );
+  if (!team.note) return matrix;
+  return (
+    <div className="col-span-full space-y-2" data-testid="cbom-compliance-team">
+      {matrix}
+      <p className="text-xs text-zinc-500" data-testid="cbom-applicability-note">{team.note}</p>
+    </div>
+  );
 }
+
+/** The parts of CbomCryptoCharts a caller can ask for (`parts`); all of them when `parts` is left out. */
+export const CRYPTO_CHART_PARTS = [
+  "algorithms", "weak", "readiness", "qv", "roadmap", "assetTypes", "certExpiry", "protocols", "graph", "compliance",
+] as const;
+export type CryptoChartPart = (typeof CRYPTO_CHART_PARTS)[number];
 
 /**
  * Composes the CBOM crypto charts. Renders nothing when the run-object carries
@@ -1214,6 +1385,11 @@ function CbomComplianceMatrix({
  * visualizations (asset-type breakdown + crypto dependency graph, F1) render
  * only when the I1 `cbom_graph` projection is present; the compliance tri-state
  * matrix (F3) renders only when `cbom_compliance` carries ≥1 framework.
+ *
+ * Run results redesign: `parts` renders only the named charts (default: all, exactly as before); `variant="run"`
+ * lays the charts out as one uniform card grid, the quantum-vulnerable list as fix cards (09-A) and the compliance
+ * readiness as framework scorecards (12-A), and renders the graph and compliance parts from their own data when the
+ * run has no distributions. Without `variant` the output is unchanged (code scans: codeModeSnapshot.test.ts).
  */
 export function CbomCryptoCharts({
   distributions,
@@ -1223,7 +1399,12 @@ export function CbomCryptoCharts({
   compliance,
   onAttest,
   findings,
+  inventory,
   onOpenFinding,
+  showCodeHeatmap = true,
+  readinessScope = "code",
+  parts,
+  variant,
 }: {
   distributions?: CbomDistributions | null;
   graph?: CbomGraph | null;
@@ -1233,9 +1414,19 @@ export function CbomCryptoCharts({
   onAttest?: AttestHandler;
   /** Findings list for bom_ref → Dialog join (optional; HoverCard still works). */
   findings?: CbomFinding[] | null;
+  /** Every row of the scan (findings + clean inventory) for the readiness gauge; the findings when absent. */
+  inventory?: QuantumFields[] | null;
   onOpenFinding?: (finding: CbomFinding) => void;
+  /** false on a Sources run page: its heat-map and certificate calendar come from the run API (RunInsights). */
+  showCodeHeatmap?: boolean;
+  /** "run": the readiness card shows posture's figure over the judged assets (QA round 4, C); "code": every asset */
+  readinessScope?: "run" | "code";
+  /** the charts to render (CRYPTO_CHART_PARTS keys); default all */
+  parts?: readonly CryptoChartPart[];
+  /** "run": the run results page's layout (see above); default: the code page's */
+  variant?: "run";
 }) {
-  if (!distributions) return null;
+  const has = (k: CryptoChartPart) => !parts || parts.includes(k);
   const hasGraph =
     (!!graph && (graph.nodes?.length ?? 0) > 0) ||
     (!!graphCompact && (graphCompact.nodes?.length ?? 0) > 0);
@@ -1244,6 +1435,19 @@ export function CbomCryptoCharts({
     Object.entries(compliance).some(
       ([k, v]) => k !== "disclaimer" && typeof v === "object" && v !== null
     );
+  if (!distributions) {
+    // a run's dependency graph and compliance readiness come from /parity, not from the distributions: they still render
+    if (variant !== "run") return null;
+    const graphPart = has("graph") && hasGraph;
+    const compliancePart = has("compliance") && hasCompliance;
+    if (!graphPart && !compliancePart) return null;
+    return (
+      <div className="space-y-6" data-testid="crypto-charts" data-variant="run">
+        {graphPart && <CryptoDependencyGraph graph={graph} graphCompact={graphCompact} graphExpanded={graphExpanded} />}
+        {compliancePart && <CbomComplianceMatrix compliance={compliance!} onAttest={onAttest} variant="run" />}
+      </div>
+    );
+  }
   const pqc = distributions.pqc;
   // Legacy scans: migration[] lacks location/bom_ref — join from findings so
   // Accordion instances show real paths without requiring a rescan.
@@ -1284,30 +1488,96 @@ export function CbomCryptoCharts({
     onOpenFinding(partial);
   };
 
+  if (variant === "run") {
+    // 08-A: every chart card the same size in one grid; the PQC detail (09-A), the graph and compliance full width
+    const cell = "min-w-0 [&>[data-slot=card]]:h-full";
+    const cards = [
+      has("algorithms") && <div key="algorithms" className={cell}><AlgorithmDistribution data={distributions.algorithms} /></div>,
+      has("weak") && <div key="weak" className={cell}><WeakCryptoFindings data={distributions.weakness} impacts={distributions.weakness_impacts} /></div>,
+      has("readiness") && (
+        <div key="readiness" className={cell}>
+          <PqcReadinessGauge pqc={distributions.pqc} rows={inventory ?? findings} scope={readinessScope} />
+        </div>
+      ),
+      has("assetTypes") && graph && (graph.nodes?.length ?? 0) > 0 && (
+        <div key="assetTypes" className={cell}><AssetTypeDistribution graph={graph} /></div>
+      ),
+      has("certExpiry") && (
+        <div key="certExpiry" className={cell}>
+          <CertificateExpiry
+            certificates={resolveCertificates(distributions, graph, findings)}
+            keyMaterial={resolveKeyMaterial(distributions, graph, findings)}
+          />
+        </div>
+      ),
+      has("protocols") && <div key="protocols" className={cell}><ProtocolTls data={distributions.protocols} /></div>,
+    ].filter(Boolean);
+    const pqcParts = hasPqcDetail && (has("qv") || has("roadmap"));
+    return (
+      <div className="space-y-6" data-testid="crypto-charts" data-variant="run">
+        {cards.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 md:max-xl:[&>*:last-child:nth-child(odd)]:col-span-2 xl:[&>*:last-child:nth-child(3n+2)]:col-span-2" data-testid="crypto-chart-grid">{cards}</div>
+        )}
+        {pqcParts && (
+          <div className="space-y-6">
+            {has("qv") && <QuantumVulnerableList migration={migration} onOpenFinding={openPqcFinding} variant="run" />}
+            {has("roadmap") && <MigrationRoadmap migration={migration} onOpenFinding={openPqcFinding} />}
+          </div>
+        )}
+        {showCodeHeatmap && (
+          <CodeHeatmapAndCalendar
+            findings={findings ?? []}
+            certificates={resolveCertificates(distributions, graph, findings)}
+          />
+        )}
+        {has("graph") && hasGraph && (
+          <CryptoDependencyGraph graph={graph} graphCompact={graphCompact} graphExpanded={graphExpanded} />
+        )}
+        {has("compliance") && hasCompliance && (
+          <CbomComplianceMatrix compliance={compliance!} onAttest={onAttest} variant="run" />
+        )}
+      </div>
+    );
+  }
+
+  const row1 = has("algorithms") || has("weak") || has("readiness");
+  const row3 = (has("assetTypes") && !!graph && (graph.nodes?.length ?? 0) > 0) || has("certExpiry") || has("protocols");
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <AlgorithmDistribution data={distributions.algorithms} />
-        <WeakCryptoFindings data={distributions.weakness} />
-        <PqcReadinessGauge pqc={distributions.pqc} />
-      </div>
-      {hasPqcDetail && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <QuantumVulnerableList migration={migration} onOpenFinding={openPqcFinding} />
-          <MigrationRoadmap migration={migration} onOpenFinding={openPqcFinding} />
+      {row1 && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {has("algorithms") && <AlgorithmDistribution data={distributions.algorithms} />}
+          {has("weak") && <WeakCryptoFindings data={distributions.weakness} impacts={distributions.weakness_impacts} />}
+          {has("readiness") && <PqcReadinessGauge pqc={distributions.pqc} rows={inventory ?? findings} scope={readinessScope} />}
         </div>
       )}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {graph && (graph.nodes?.length ?? 0) > 0 && (
-          <AssetTypeDistribution graph={graph} />
-        )}
-        <CertificateExpiry
+      {hasPqcDetail && (has("qv") || has("roadmap")) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {has("qv") && <QuantumVulnerableList migration={migration} onOpenFinding={openPqcFinding} />}
+          {has("roadmap") && <MigrationRoadmap migration={migration} onOpenFinding={openPqcFinding} />}
+        </div>
+      )}
+      {row3 && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {has("assetTypes") && graph && (graph.nodes?.length ?? 0) > 0 && (
+            <AssetTypeDistribution graph={graph} />
+          )}
+          {has("certExpiry") && (
+            <CertificateExpiry
+              certificates={resolveCertificates(distributions, graph, findings)}
+              keyMaterial={resolveKeyMaterial(distributions, graph, findings)}
+            />
+          )}
+          {has("protocols") && <ProtocolTls data={distributions.protocols} />}
+        </div>
+      )}
+      {showCodeHeatmap && (
+        <CodeHeatmapAndCalendar
+          findings={findings ?? []}
           certificates={resolveCertificates(distributions, graph, findings)}
-          keyMaterial={resolveKeyMaterial(distributions, graph, findings)}
         />
-        <ProtocolTls data={distributions.protocols} />
-      </div>
-      {hasGraph && (
+      )}
+      {has("graph") && hasGraph && (
         <div className="grid grid-cols-1 gap-6">
           <CryptoDependencyGraph
             graph={graph}
@@ -1316,11 +1586,67 @@ export function CbomCryptoCharts({
           />
         </div>
       )}
-      {hasCompliance && (
+      {has("compliance") && hasCompliance && (
         <div className="grid grid-cols-1 gap-6">
           <CbomComplianceMatrix compliance={compliance!} onAttest={onAttest} />
         </div>
       )}
+    </div>
+  );
+}
+
+/** Certificate expiry + key / keystore material of a distributions payload (with the code page's graph / findings
+ * fallbacks): the "Certificate expiry" card, for callers outside the chart grid (the run page's CertificatesCard). */
+export function CbomCertificateExpiry({ distributions, graph, findings }: {
+  distributions: CbomDistributions | null | undefined;
+  graph?: CbomGraph | null;
+  findings?: CbomFinding[] | null;
+}) {
+  return (
+    <CertificateExpiry
+      certificates={resolveCertificates(distributions, graph, findings)}
+      keyMaterial={resolveKeyMaterial(distributions, graph, findings)}
+    />
+  );
+}
+
+/** Heat-map (algorithm family × source file, or asset type) and the certificate calendar from
+ * ``cbom_distributions.certificates``: the same views a collection run shows, built from data this page has, stacked
+ * full width like the run's (RunInsights). Source is the default, matching "Algorithm family × source". */
+function CodeHeatmapAndCalendar({ findings, certificates }: { findings: CbomFinding[]; certificates: CertRow[] }) {
+  const [by, setBy] = useState<"source" | "type">("source");
+  const heat = useMemo(() => codeHeatmap(findings as unknown as CodeHeatRow[], by), [findings, by]);
+  const certs = useMemo(
+    () => certificates.filter((c) => c.not_valid_after).map((c) => ({ name: c.name, not_after: c.not_valid_after, location: c.location })),
+    [certificates],
+  );
+  if (heat.rows.length === 0 && certs.length === 0) return null;
+  return (
+    <div className="grid grid-cols-1 gap-6">
+      {heat.rows.length > 0 && (
+        <Card>
+          <CardContent className="pt-6 space-y-2">
+            <div className="flex gap-2 text-xs" role="group" aria-label="Heat-map columns">
+              {(["source", "type"] as const).map((v) => (
+                <button key={v} type="button" aria-pressed={by === v} onClick={() => setBy(v)}
+                  className={`rounded px-2 py-0.5 cursor-pointer border ${by === v ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900" : "border-zinc-300 dark:border-zinc-700"}`}>
+                  By {v === "source" ? "source" : "asset type"}
+                </button>
+              ))}
+            </div>
+            <CryptoHeatmap data={heat} title={`Algorithm family × ${by === "source" ? "source" : "asset type"}`} testId="code-heatmap" />
+          </CardContent>
+        </Card>
+      )}
+      <Card>
+        <CardContent className="pt-6">
+          {certs.length > 0 ? (
+            <CertCalendar certs={certs} testId="code-cert-calendar" />
+          ) : (
+            <p className="text-xs text-zinc-500" data-testid="code-cert-calendar">No certificates with an expiry date in this scan.</p>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 }

@@ -4,7 +4,7 @@ import { Dispatch, SetStateAction, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
-import { Label } from "@/components/ui/label";
+import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
 import {
   Select,
   SelectContent,
@@ -28,7 +28,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { useMutation, useQueryClient, UseQueryResult } from "@tanstack/react-query";
 import {
   IACConversationResponse,
-  getIACExportResults,
   reinitializeIACScanWithPayload,
   estimateCreditsForScan,
   startScan,
@@ -38,9 +37,17 @@ import {
   type IACContextSchema,
   type IACEnvironment,
 } from "@/utils/backend_api";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
+import { useExportPdf } from "@/components/reports/ExportPdfDialog";
 import { useParams, useRouter } from "next/navigation";
 import { handleApiError } from "@/utils/error-handler";
+import { refreshCreditBalance } from "@/utils/creditBalance";
+import { stateAfterError } from "@/utils/scanErrorRecovery";
+import { ScanRequestError } from "@/components/scan-request-error";
+import { scanFailureMessage } from "@/utils/scanFailure";
+import { refreshCredits } from "@/utils/creditRefresh";
+import { RerunNotice, RunAgainButton, useRerunPrefill } from "@/components/scan-run-again";
+import { CancelledScanPanel, CancelScanButton } from "@/components/scan-cancel";
 
 export type Mode = RepoMode | "unknown";
 
@@ -94,7 +101,7 @@ export function IACOptionsSidebar({
     setBranch(branch);
   }, [mode, repo_url, PAT, branch]);
 
-  const [optionsSidebarState, setOptionsSidebarState] = useState<"ready" | "scanning" | "error" | "done">("ready");
+  const [optionsSidebarState, setOptionsSidebarState] = useState<"ready" | "scanning" | "error" | "done" | "cancelled">("ready");
   const [error_message, setErrorMessage] = useState<string | null>(null);
   const [estimatedCredits, setEstimatedCredits] = useState<number | null>(null);
   const [estimationProcessDone, setEstimationProcessDone] = useState(false);
@@ -162,6 +169,25 @@ export function IACOptionsSidebar({
   const INVALID_CREDITS_MESSAGE =
     "Invalid inputs from user. Make sure that there are documents that match the patterns included/excluded";
 
+  // a scan opened by "Run again" on a failed scan: its settings, except an uploaded file and an access token
+  const rerun = useRerunPrefill("iac", scan_id, (p) => {
+    if (p.repo_url) setRepoUrl(p.repo_url);
+    if (p.mode) setMode(p.mode);
+    if (p.branch) setBranch(p.branch);
+    const env = p.options.environment;
+    if (env === "production" || env === "staging" || env === "development") setEnvironment(env);
+    const contexts = p.options.iac_contexts;
+    if (Array.isArray(contexts) && contexts.length) {
+      setIacContexts(contexts.filter((c) => c && typeof c === "object").map((c) => ({
+        id: crypto.randomUUID(),
+        mode: String((c as { mode?: unknown }).mode ?? "terraform") as IACContextMode,
+        include_path_arrays: Array.isArray((c as { include_path_arrays?: unknown }).include_path_arrays)
+          ? (c as { include_path_arrays: unknown[] }).include_path_arrays.filter(Array.isArray).map((a) => (a as unknown[]).map(String))
+          : [],
+      })));
+    }
+  });
+
   const estimateCreditsMutation = useMutation({
     mutationFn: () =>
       estimateCreditsForScan(team_id, "iac", scan_id, buildStartScanPayloadString(), uploaded_file ?? undefined),
@@ -176,7 +202,6 @@ export function IACOptionsSidebar({
     },
     onError: (err) => {
       setErrorMessage(handleApiError(err).message);
-      setOptionsSidebarState("error");
     },
   });
 
@@ -191,7 +216,12 @@ export function IACOptionsSidebar({
     },
     onError: (err) => {
       setErrorMessage(handleApiError(err).message);
-      setOptionsSidebarState("error");
+      setOptionsSidebarState("ready");
+    },
+    // the start charges credits (a refusal still shows the server's balance): one GET /teams (#13)
+    onSettled: () => {
+      refreshCredits(queryClient);
+      return refreshCreditBalance(queryClient);
     },
   });
 
@@ -218,12 +248,14 @@ export function IACOptionsSidebar({
   useEffect(() => {
     setEstimationProcessDone(false);
     setEstimatedCredits(null);
+    setErrorMessage(null);
   }, [mode, repo_url, PAT, uploaded_file, iac_contexts, environment]);
 
   const displayCredits = estimatedCredits;
   const creditsInvalid = estimatedCredits === -1;
   const canRunScan = estimationProcessDone && !creditsInvalid;
 
+  const failureMessage = scanFailureMessage(query.data);
   useEffect(() => {
     if (query.data?.scan_status === "success") {
       setOptionsSidebarState("done");
@@ -233,8 +265,12 @@ export function IACOptionsSidebar({
       setOptionsSidebarState("scanning");
       setErrorMessage(null);
     }
+    if (query.data?.scan_status === "cancelled") {
+      setOptionsSidebarState("cancelled");
+      setErrorMessage(null);
+    }
     if (query.data?.scan_status === "failure") {
-      const msg = (query.data?.scan_metadata as { error_message?: string } | undefined)?.error_message ?? "The scan failed.";
+      const msg = failureMessage;
       setErrorMessage(msg);
       setOptionsSidebarState("error");
     }
@@ -242,24 +278,15 @@ export function IACOptionsSidebar({
       setOptionsSidebarState("ready");
       setErrorMessage(null);
     }
-  }, [query.data?.scan_status, query.data?.scan_metadata]);
+  }, [query.data?.scan_status, query.data?.scan_metadata, failureMessage]);
 
-  const exportMutation = useMutation({
-    mutationFn: () => getIACExportResults(team_id, scan_id),
-    onSuccess: (data) => {
-      const blob = new Blob([data], { type: "application/pdf" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${query.data?.title ?? "iac"}_scan_report.pdf`;
-      a.click();
-      URL.revokeObjectURL(url);
-      setOptionsSidebarState("done");
-    },
-    onError: (err) => {
-      setErrorMessage(handleApiError(err).message);
-      setOptionsSidebarState("error");
-    },
+  // The PDF report: its options in a dialog that shows a refused build itself (never this sidebar's error view) and
+  // says the outcome once (components/reports/ExportPdfDialog.tsx). The file keeps its name.
+  const pdf = useExportPdf({
+    teamId: team_id,
+    target: { family: "scan", type: "iac", scanId: scan_id },
+    fileName: () => `${query.data?.title ?? "iac"}_scan_report.pdf`,
+    successText: "IAC report downloaded",
   });
 
   const reinitializeScanMutation = useMutation({
@@ -272,6 +299,11 @@ export function IACOptionsSidebar({
     onError: (err) => {
       setErrorMessage(handleApiError(err).message);
       setOptionsSidebarState("error");
+    },
+    // a re-run can move credits (PR #57 charges the price difference): the balance shows what the server did
+    onSettled: () => {
+      refreshCredits(queryClient);
+      return refreshCreditBalance(queryClient);
     },
   });
 
@@ -310,7 +342,7 @@ export function IACOptionsSidebar({
   };
 
   return (
-    <ScrollArea className="w-96 h-screen bg-neutral-900/70 border-l border-zinc-800">
+    <ScrollArea className="w-full md:w-96 shrink-0 md:h-screen bg-neutral-900/70 border-t md:border-t-0 md:border-l border-zinc-800">
       <div className="p-6">
         <div className="flex items-center gap-2 flex-row mb-2">
           <h2 className="text-xl font-bold text-white">IAC Configuration</h2>
@@ -326,6 +358,7 @@ export function IACOptionsSidebar({
       {optionsSidebarState === "ready" && (
         <>
           <div className="p-6 space-y-4">
+            <RerunNotice prefill={rerun} />
             <RepositoryCard
               uploadedFile={uploaded_file}
               setUploadedFile={setUploadedFile}
@@ -342,14 +375,15 @@ export function IACOptionsSidebar({
             {/* Environment */}
             <Card className="border-zinc-700 bg-zinc-800/50 py-4 shadow-none">
               <CardHeader className="pb-2 px-4">
-                <CardTitle className="text-sm font-medium text-zinc-300">Environment</CardTitle>
+                <CardTitle className="text-sm font-medium text-zinc-300 flex items-center gap-1">Environment <InfoTip id="iac.cfg.environment" /></CardTitle>
                 <CardDescription className="text-zinc-500 text-xs">
                   Select the target environment for this IAC scan.
                 </CardDescription>
               </CardHeader>
               <CardContent className="px-4 pt-0">
+                {/* infotip-shared: the card's only field, explained by the (i) on the Environment card title */}
                 <Select value={environment} onValueChange={(v) => setEnvironment(v as IACEnvironment)}>
-                  <SelectTrigger className="h-8 bg-zinc-800 border-zinc-700 text-white text-xs cursor-pointer">
+                  <SelectTrigger aria-label="Environment" className="h-8 bg-zinc-800 border-zinc-700 text-white text-xs cursor-pointer">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="bg-zinc-800 border-zinc-700">
@@ -369,6 +403,7 @@ export function IACOptionsSidebar({
                 <CardTitle className="text-sm font-medium text-zinc-300 flex items-center gap-2">
                   <Filter className="h-4 w-4 text-zinc-400 shrink-0" />
                   IAC contexts
+                  <InfoTip id="iac.cfg.contexts" />
                 </CardTitle>
                 <CardDescription className="text-zinc-500 text-xs">
                   Add one or more contexts (Terraform, K8s, etc.). For non-Terraform contexts, use include path patterns to specify where to find these files in your repo.
@@ -381,13 +416,13 @@ export function IACOptionsSidebar({
                     className="rounded-md border border-zinc-700 bg-zinc-800/30 p-3 space-y-3"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <Label className="text-zinc-300 text-xs">Context type</Label>
+                      <FieldLabel htmlFor={`iac-context-${ctx.id}`} infoId="iac.cfg.context_type" labelClassName="text-zinc-300 text-xs">Context type</FieldLabel>
                       <div className="flex items-center gap-1">
                         <Select
                           value={ctx.mode}
                           onValueChange={(v) => setContextMode(ctx.id, v as IACContextMode)}
                         >
-                          <SelectTrigger className="h-8 bg-zinc-800 border-zinc-700 text-white text-xs cursor-pointer w-[140px]">
+                          <SelectTrigger id={`iac-context-${ctx.id}`} className="h-8 bg-zinc-800 border-zinc-700 text-white text-xs cursor-pointer w-[140px]">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent className="bg-zinc-800 border-zinc-700">
@@ -405,6 +440,7 @@ export function IACOptionsSidebar({
                             size="icon"
                             className="h-8 w-8 text-red-400 hover:text-red-300 hover:bg-red-950/30 cursor-pointer"
                             onClick={() => removeContext(ctx.id)}
+                            aria-label="Remove this IaC context"
                           >
                             <Trash2 className="h-4 w-4" />
                           </Button>
@@ -418,9 +454,10 @@ export function IACOptionsSidebar({
                         </p>
                         <PathArraysInput
                           label="Include path patterns"
+                          infoId="iac.cfg.include"
                           value={ctx.include_path_arrays}
                           onChange={(v) => updateContext(ctx.id, { include_path_arrays: v })}
-                          segmentPlaceholder="ex: **/*.yaml or charts/"
+                          segmentPlaceholder="ex: charts or k8s"
                         />
                       </>
                     )}
@@ -444,7 +481,7 @@ export function IACOptionsSidebar({
           <Separator className="bg-zinc-800" />
 
           <div className="p-6">
-            <h3 className="text-sm font-semibold text-zinc-200 mb-2">Estimate scan credits</h3>
+            <h3 className="text-sm font-semibold text-zinc-200 mb-2 flex items-center gap-1">Estimate scan credits <InfoTip id="iac.cfg.estimate" /></h3>
             <Button
               variant="ghost"
               size="sm"
@@ -458,10 +495,11 @@ export function IACOptionsSidebar({
                 <>Estimate credits required</>
               )}
             </Button>
+            {optionsSidebarState === "ready" && <ScanRequestError message={error_message} />}
             {displayCredits != null && (
               <p className="text-sm text-zinc-300 mt-3">
                 {creditsInvalid ? (
-                  <span className="font-semibold text-amber-400">Invalid Input from user</span>
+                  <span className="font-semibold text-amber-400">These settings cannot be scanned. Check them and estimate again.</span>
                 ) : (
                   <>Credits required: <span className="font-semibold text-blue-400">{displayCredits}</span></>
                 )}
@@ -472,7 +510,7 @@ export function IACOptionsSidebar({
           <Separator className="bg-zinc-800" />
 
           <div className="p-6">
-            <h3 className="text-sm font-semibold text-zinc-200 mb-2">Run scan</h3>
+            <h3 className="text-sm font-semibold text-zinc-200 mb-2 flex items-center gap-1">Run scan <InfoTip id="scan.cfg.run" /></h3>
             {canRunScan ? (
               <div className="space-y-2">
                 <Button
@@ -507,6 +545,9 @@ export function IACOptionsSidebar({
           <p className="text-zinc-300 text-center">
             Scan has started, this might take a while
           </p>
+          <div className="w-full mt-4">
+            <CancelScanButton type="iac" teamId={team_id} scanId={scan_id} scan={query.data} />
+          </div>
         </div>
       )}
 
@@ -528,29 +569,46 @@ export function IACOptionsSidebar({
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => exportMutation.mutate()}
+              onClick={pdf.open}
+              disabled={pdf.pending}
+              data-testid="sidebar-download-report"
               className="w-full h-8 px-2 bg-zinc-700 hover:bg-zinc-600 text-white cursor-pointer hover:text-white"
             >
-              <Download className="size-4" />
-              <span className="ml-1">Download Scan Report</span>
+              {pdf.pending ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
+              <span className="ml-1">{pdf.pending ? "Building report..." : "Download Scan Report"}</span>
             </Button>
+            {pdf.dialog}
           </div>
         </div>
+      )}
+
+      {optionsSidebarState === "cancelled" && (
+        <CancelledScanPanel type="iac" teamId={team_id} scan={query.data} />
       )}
 
       {optionsSidebarState === "error" && (
         <div className="p-6 flex flex-col items-center justify-center min-h-[200px] space-y-4">
           <p className="text-red-400 text-center">
-            {error_message ?? "An error occurred during the scan. Please try again."}
+            {query.data?.scan_status === "failure" ? scanFailureMessage(query.data) : (error_message ?? "The request failed. Try again.")}
           </p>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => window.location.reload()}
-            className="w-full h-8 px-2 bg-zinc-700 hover:bg-zinc-600 text-white cursor-pointer hover:text-white"
-          >
-            <span>Try Again</span>
-          </Button>
+          {query.data?.scan_status === "failure" ? (
+            <RunAgainButton type="iac" teamId={team_id} scan={query.data} />
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="scan-try-again"
+              onClick={() => {
+                // back to the view that matches the scan, with the form still filled in (no reload)
+                setErrorMessage(null);
+                setOptionsSidebarState(stateAfterError(query.data?.scan_status, true));
+                void query.refetch();
+              }}
+              className="w-full h-8 px-2 bg-zinc-700 hover:bg-zinc-600 text-white cursor-pointer hover:text-white"
+            >
+              <span>Try again</span>
+            </Button>
+          )}
         </div>
       )}
 

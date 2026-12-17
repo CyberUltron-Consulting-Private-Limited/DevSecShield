@@ -1,0 +1,156 @@
+{
+  "data_version": 1,
+  "rows": [
+    {
+      "id": "py.insecure",
+      "matcher": "literal",
+      "pattern": "CERT_NONE"
+    },
+    {
+      "id": "py.requests.verify",
+      "matcher": "literal",
+      "pattern": "verify=False"
+    },
+    {
+      "id": "go.skip",
+      "matcher": "literal",
+      "pattern": "InsecureSkipVerify"
+    },
+    {
+      "id": "dotnet.invalid",
+      "matcher": "literal",
+      "pattern": "allowInvalidCertificates"
+    },
+    {
+      "command": "curl",
+      "id": "curl.insecure",
+      "long_flags": [
+        "insecure"
+      ],
+      "matcher": "command_flag",
+      "max_tokens": 1,
+      "short_flags": [
+        "k"
+      ]
+    },
+    {
+      "command": "wget",
+        "id": "wget.insecure",
+      "long_flags": [
+        "no-check-certificate"
+      ],
+      "matcher": "command_flag",
+      "max_tokens": 1,
+      "short_flags": []
+    },
+    {
+      "id": "py.unverified_context",
+      "matcher": "literal",
+      "pattern": "_create_unverified_context"
+    },
+    {
+      "id": "node.reject_unauthorized",
+      "matcher": "literal",
+      "pattern": "rejectUnauthorized:false"
+    },
+    {
+      "id": "node.reject_unauthorized_spaced",
+      "matcher": "literal",
+      "pattern": "rejectUnauthorized: false"
+    },
+    {
+      "id": "node.tls_reject_env",
+      "matcher": "literal",
+      "pattern": "NODE_TLS_REJECT_UNAUTHORIZED"
+    },
+    {
+      "id": "java.trustall",
+      "matcher": "literal",
+      "pattern": "TrustAll"
+    },
+    {
+      "anchor": "SSLSession",
+      "id": "java.hostname_verify_all",
+      "matcher": "anchor_window",
+      "tail": "^\\s{0,16}\\{? ?return true;",
+      "window": 2
+    },
+    {
+      "anchor": "HostnameVerifier",
+      "id": "java.hostname_verifier_lambda",
+      "matcher": "anchor_window",
+      "tail": "-> ?true\\b",
+      "window": 1
+    },
+    {
+      "id": "java.allow_all_hostnames",
+      "matcher": "literal",
+      "pattern": "ALLOW_ALL_HOSTNAME_VERIFIER"
+    },
+    {
+      "id": "java.noop_hostname_verifier",
+      "matcher": "literal",
+      "pattern": "NoopHostnameVerifier"
+    },
+    {
+      "anchor": "CertificateValidationCallback",
+      "id": "dotnet.validation_callback_true",
+      "matcher": "anchor_window",
+      "tail": "=> ?true\\b|\\breturn true;",
+      "window": 3
+    },
+    {
+      "anchor": "CertificateCustomValidationCallback",
+      "id": "dotnet.custom_validation_callback_true",
+      "matcher": "anchor_window",
+      "tail": "=> ?true\\b|\\breturn true;|DangerousAcceptAnyServerCertificateValidator",
+      "window": 3
+    },
+    {
+      "id": "openssl.verify_none",
+      "matcher": "literal",
+      "pattern": "SSL_VERIFY_NONE"
+    },
+    {
+      "anchor": "validate_certs",
+      "id": "ansible.validate_certs",
+      "matcher": "anchor_window",
+      "tail": "validate_certs\\s*[:=]\\s*[\"']?(?:no|No|NO|false|False|FALSE|n|N|0)\\b",
+      "window": 1
+    },
+    {
+      "id": "pip.trusted_host",
+      "matcher": "literal",
+      "pattern": "--trusted-host"
+    },
+    {
+      "anchor": "PYTHONHTTPSVERIFY",
+      "id": "python.https_verify_env",
+      "matcher": "anchor_window",
+      "tail": "PYTHONHTTPSVERIFY\\s*[=:]\\s*[\"']?0\\b",
+      "window": 1
+    },
+    {
+      "anchor": "GIT_SSL_NO_VERIFY",
+      "id": "git.ssl_no_verify_env",
+      "matcher": "anchor_window",
+      "tail": "GIT_SSL_NO_VERIFY\\s*[=:]\\s*[\"']?(?:1|true|True|TRUE)\\b",
+      "window": 1
+    },
+    {
+      "anchor": "sslVerify",
+      "id": "git.ssl_verify_false",
+      "matcher": "anchor_window",
+      "tail": "sslVerify\\s*[= ]\\s*[\"']?(?:false|False|FALSE|0)\\b",
+      "window": 1
+    },
+    {
+      "anchor": "strict-ssl",
+      "id": "npm.strict_ssl_false",
+      "matcher": "anchor_window",
+      "tail": "strict-ssl\\s*[= ]\\s*[\"']?false\\b",
+      "window": 1
+    }
+  ],
+  "valid_as_of": "2026-11-02"
+}

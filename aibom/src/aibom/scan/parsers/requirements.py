@@ -17,6 +17,7 @@ from pathlib import Path
 from aibom.model.component import FrameworkComponent
 from aibom.scan.parsers.license_resolver import resolve_license
 from aibom.scan.parsers.licenses import license_choice
+from aibom.scan.safe_files import read_text
 
 # strip a PEP 508 dependency spec down to the distribution name:
 #   "mcp[cli]>=1.0,<2 ; python_version>='3.10'"  ->  "mcp"
@@ -27,7 +28,9 @@ _DEP_NAME = re.compile(r"^\s*(?P<name>[A-Za-z0-9._-]+)")
 _PIN_RE = re.compile(
     r"^(?P<name>[A-Za-z0-9._-]+)\s*==\s*(?P<version>[A-Za-z0-9._*+!-]+)"
 )
-_NAME_RE = re.compile(r"^(?P<name>[A-Za-z0-9._-]+)")
+_NAME_RE = re.compile(r"^(?P<name>[A-Za-z0-9._-]+)(?:\[[^\]]*\])?")
+_SPEC = r"(?:[<>!~=]=?|===)\s*[A-Za-z0-9.*+!_-]+"
+_RANGE_RE = re.compile(rf"{_SPEC}(?:\s*,\s*{_SPEC})*")
 
 
 def _licenses_for(name: str) -> list[dict] | None:
@@ -65,21 +68,28 @@ def _parse_line(line: str) -> FrameworkComponent | None:
     named = _NAME_RE.match(stripped)
     if named:
         name = named.group("name")
+        # A range (">=0.27,<2") is not a version; keep it as the declared constraint
+        # so the BOM says what was asked for, without inventing a resolved version.
+        spec = _RANGE_RE.search(stripped[named.end():].split(";", 1)[0])
         return FrameworkComponent(
             bom_ref=f"lib-{name.lower()}",
             name=name,
             licenses=_licenses_for(name),
             purl=f"pkg:pypi/{name.lower()}",
+            properties={"aibom:version_constraint": spec.group(0).replace(" ", "")}
+            if spec
+            else None,
         )
     return None
 
 
 def parse_requirements(path: Path) -> list[FrameworkComponent]:
     """Return the library components declared in ``requirements.txt`` (sorted)."""
-    if not path.is_file():
+    text = read_text(path)  # None: absent, a link or not a regular file
+    if text is None:
         return []
     comps: dict[str, FrameworkComponent] = {}
-    for line in path.read_text().splitlines():
+    for line in text.splitlines():
         comp = _parse_line(line)
         if comp is not None:
             comps[comp.bom_ref] = comp  # de-dup by bom_ref, last wins
@@ -108,10 +118,11 @@ def parse_pyproject(
     but ``True`` for SUB-package pyprojects, so a monorepo's members (e.g. the MCP
     reference servers ``mcp-server-fetch`` / ``-git`` / ``-time``) are inventoried.
     """
-    if not path.is_file():
+    text = read_text(path)  # None: absent, a link or not a regular file
+    if text is None:
         return []
     try:
-        data = tomllib.loads(path.read_text())
+        data = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, OSError, ValueError):
         return []
     comps: dict[str, FrameworkComponent] = {}

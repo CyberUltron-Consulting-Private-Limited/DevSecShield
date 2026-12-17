@@ -29,8 +29,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { FieldLabel, InfoTip } from "@/components/ui/info-tip";
+import { RISK_TIER_LABELS, matchesRiskTier, postureScore, postureSortValue, riskCellHint, riskCellText, riskScopeNames, riskScopeText, riskTone, toneScore } from "@/utils/riskPosture";
 import { Plus, MoreVertical, Pencil, Trash2, RefreshCcw, Loader2, Eye, Clock, Play, CheckCircle, XCircle, CalendarPlus, CalendarCheck, Search, X, Shield, Percent, Bug, ChevronDown, ArrowUpDown, Check, Filter, DollarSign, TrendingUp, TrendingDown, AlertTriangle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { singleFlight } from "@/utils/single_flight";
 import { deleteLLMConversation, getLLMConversations, renameLLMConversation, createLLMConversation, type LLMScanListItem } from "@/utils/backend_api";
 import { getProbeDisplayName } from "@/utils/probe-display-names";
 import { OWASP_LLM_KEY_TO_LABEL } from "@/lib/owasp-compliance-labels";
@@ -38,7 +41,7 @@ import type { LLMListDashboardData } from "@/utils/backend_api";
 
 const OWASP_LLM_KEYS = Object.values(OWASP_LLM_KEY_TO_LABEL);
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
 import { showErrorToast } from "@/utils/error-handler";
 import { formatDateIst as formatDate, formatChartDateIst } from "@/utils/datetime";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -77,10 +80,11 @@ import {
   PolarAngleAxis,
   PolarGrid,
 } from "recharts";
+import { IfAllowed } from "@/components/rbac/team-access";
 
 type ScanStatus = "pending" | "started" | "retry" | "failure" | "success" | "not_started";
 
-/** Risk score tiers for filtering: Critical ≥9, High 7–9, Medium 5–7, Low <5 */
+/** Risk score tiers for filtering: on the 0-100 grade bands (utils/riskPosture.ts) */
 type RiskScoreFilter = "all" | "critical" | "high" | "medium" | "low";
 type TableSortBy =
   | "none"
@@ -109,24 +113,13 @@ const SORT_BY_LABELS: Record<TableSortBy, string> = {
   credits_asc: "Credits (low first)",
 };
 
+/** The scan's one 0-100 risk score (risk_posture), as its tile, its results page and its PDF; null: no score. */
 function getDisplayRiskScore(c: LLMScanListItem): number | null {
-  if (c.average_risk_score != null) return Math.round(Math.min(10, Math.max(0, c.average_risk_score)) * 10) / 10;
-  const rd = c.risk_data;
-  if (!rd) return null;
-  const total = (rd.total_critical ?? 0) + (rd.total_high ?? 0) + (rd.total_medium ?? 0) + (rd.total_low ?? 0);
-  if (total === 0) return null;
-  const weighted = ((rd.total_critical ?? 0) * 4 + (rd.total_high ?? 0) * 3 + (rd.total_medium ?? 0) * 2 + (rd.total_low ?? 0) * 1) / total;
-  return Math.round(Math.min(10, Math.max(0, (weighted / 4) * 10)) * 10) / 10;
+  return postureScore(c);
 }
 
 function matchesRiskScoreFilter(score: number | null, filter: RiskScoreFilter): boolean {
-  if (filter === "all") return true;
-  if (score == null) return false;
-  if (filter === "critical") return score >= 9;
-  if (filter === "high") return score >= 7 && score < 9;
-  if (filter === "medium") return score >= 5 && score < 7;
-  if (filter === "low") return score < 5;
-  return true;
+  return matchesRiskTier(score, filter);
 }
 
 // ─── Full LLM Dashboard (status cards, LLM metrics, charts) ─────────────────────
@@ -221,7 +214,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-4">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Not Started</CardTitle>
+            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Not Started <InfoTip id="llm.kpi.status" /></CardTitle>
             <Clock className="h-4 w-4 text-zinc-400" />
           </CardHeader>
           <CardContent>
@@ -231,7 +224,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Pending</CardTitle>
+            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Pending <InfoTip id="llm.kpi.status" /></CardTitle>
             <Clock className="h-4 w-4 text-zinc-500" />
           </CardHeader>
           <CardContent>
@@ -241,7 +234,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Started</CardTitle>
+            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Started <InfoTip id="llm.kpi.status" /></CardTitle>
             <Play className="h-4 w-4 text-blue-500" />
           </CardHeader>
           <CardContent>
@@ -251,7 +244,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Success</CardTitle>
+            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Success <InfoTip id="llm.kpi.status" /></CardTitle>
             <CheckCircle className="h-4 w-4 text-green-500" />
           </CardHeader>
           <CardContent>
@@ -261,7 +254,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Failure</CardTitle>
+            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Failure <InfoTip id="llm.kpi.status" /></CardTitle>
             <XCircle className="h-4 w-4 text-red-500" />
           </CardHeader>
           <CardContent>
@@ -271,7 +264,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Created today</CardTitle>
+            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Created today <InfoTip id="llm.kpi.status" /></CardTitle>
             <CalendarPlus className="h-4 w-4 text-zinc-500" />
           </CardHeader>
           <CardContent>
@@ -281,12 +274,12 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Updated today</CardTitle>
+            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Updated today <InfoTip id="llm.kpi.status" /></CardTitle>
             <CalendarCheck className="h-4 w-4 text-zinc-500" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-zinc-900 dark:text-white">{updatedToday}</div>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">Last 24h</p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">Since 00:00 UTC</p>
           </CardContent>
         </Card>
       </div>
@@ -295,7 +288,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Scans (success)</CardTitle>
+            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Scans (success) <InfoTip id="llm.kpi.success" /></CardTitle>
             <CheckCircle className="h-4 w-4 text-green-500" />
           </CardHeader>
           <CardContent>
@@ -305,17 +298,19 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Avg Risk Score</CardTitle>
-            <Shield className="h-4 w-4 text-zinc-500" />
+            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Risk score <InfoTip id="llm.kpi.avg_risk" /></CardTitle>
+            <Shield className={`h-4 w-4 ${riskTone(toneScore(card)).icon}`} />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold text-zinc-900 dark:text-white">{card.average_risk_score} / 10</div>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">Security posture</p>
+            {/* the one risk score (0-100, grade, words) over the findings, as the rows and the PDF */}
+            <div className="text-2xl font-bold text-zinc-900 dark:text-white" data-testid="llm-kpi-risk-score">{riskCellText(card)}</div>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">{riskCellHint(card) ?? "Security posture"}</p>
+            {riskScopeText(card) && <p className="text-[11px] text-zinc-500" data-testid="risk-scope" title={riskScopeNames(card) ?? undefined}>{riskScopeText(card)}</p>}
           </CardContent>
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Critical Vulns</CardTitle>
+            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Critical Vulns <InfoTip id="llm.kpi.vulns" /></CardTitle>
             <Bug className="h-4 w-4 text-red-500" />
           </CardHeader>
           <CardContent>
@@ -325,7 +320,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Total Vulns</CardTitle>
+            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Total Vulns <InfoTip id="llm.kpi.vulns" /></CardTitle>
             <Bug className="h-4 w-4 text-zinc-500" />
           </CardHeader>
           <CardContent>
@@ -335,7 +330,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400">OWASP Score</CardTitle>
+            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">OWASP Score <InfoTip id="llm.kpi.owasp" /></CardTitle>
             <Shield className="h-4 w-4 text-zinc-500" />
           </CardHeader>
           <CardContent>
@@ -345,7 +340,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400">Passed Rate</CardTitle>
+            <CardTitle className="text-sm font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1">Passed Rate <InfoTip id="llm.kpi.passed_rate" /></CardTitle>
             <Percent className="h-4 w-4 text-green-500" />
           </CardHeader>
           <CardContent>
@@ -359,7 +354,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Risk Level Distribution</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Risk Level Distribution <InfoTip id="llm.chart.risk_level" /></CardTitle>
             <CardDescription>Vulnerability severity across scans</CardDescription>
           </CardHeader>
           <CardContent>
@@ -381,7 +376,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Attack Vector Test Results</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Attack Vector Test Results <InfoTip id="llm.chart.attack_vectors" /></CardTitle>
             <CardDescription>Passed vs failed per probe</CardDescription>
           </CardHeader>
           <CardContent>
@@ -403,7 +398,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Model Risk Comparison</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Model Risk Comparison <InfoTip id="llm.chart.model_risk" /></CardTitle>
             <CardDescription>Average risk score per model</CardDescription>
           </CardHeader>
           <CardContent>
@@ -428,7 +423,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">AI Security Posture Overview</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">AI Security Posture Overview <InfoTip id="llm.chart.posture" /></CardTitle>
             <CardDescription>Resistance scores across categories</CardDescription>
           </CardHeader>
           <CardContent>
@@ -448,7 +443,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">OWASP Top 10 LLM Metrics</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">OWASP Top 10 LLM Metrics <InfoTip id="llm.chart.owasp" /></CardTitle>
             <CardDescription>Issues by OWASP LLM category</CardDescription>
           </CardHeader>
           <CardContent>
@@ -469,7 +464,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Scans Per Day</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Scans Per Day <InfoTip id="llm.chart.scans_per_day" /></CardTitle>
             <CardDescription>Number of scans created each day</CardDescription>
           </CardHeader>
           <CardContent>
@@ -490,7 +485,7 @@ function ScanListDashboardLLM({ dashboardData }: { dashboardData: LLMListDashboa
         </Card>
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="items-center pb-2">
-            <CardTitle className="text-base">Scan Status Breakdown</CardTitle>
+            <CardTitle className="text-base flex items-center gap-1">Scan Status Breakdown <InfoTip id="llm.chart.status" /></CardTitle>
             <CardDescription>Distribution of scan outcomes</CardDescription>
           </CardHeader>
           <CardContent>
@@ -568,8 +563,9 @@ export default function LLMPage() {
     .sort((a, b) => {
       if (sortBy === "created_asc") return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
       if (sortBy === "created_desc") return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-      const scoreA = getDisplayRiskScore(a) ?? -1;
-      const scoreB = getDisplayRiskScore(b) ?? -1;
+      // the score, then the uncapped weighted sum: scans the score cannot tell apart (4 Highs vs 1000) still sort
+      const scoreA = postureSortValue(a);
+      const scoreB = postureSortValue(b);
       if (sortBy === "risk_desc") return scoreB - scoreA;
       if (sortBy === "risk_asc") return scoreA - scoreB;
       const credA = a.estimated_credits != null ? Number(a.estimated_credits) : -1;
@@ -592,7 +588,7 @@ export default function LLMPage() {
     mutationFn: ({ team_id, scan_id }: { team_id: number; scan_id: number }) => deleteLLMConversation(team_id, scan_id),
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ['llm-conversations', String(variables.team_id)] });
-      toast.success('LLM conversation deleted successfully');
+      toast.success('LLM scan deleted');
     },
     onError: (error) => {
       showErrorToast(error);
@@ -603,13 +599,15 @@ export default function LLMPage() {
     mutationFn: renameLLMConversation,
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ['llm-conversations', String(variables.team_id)] });
-      toast.success('LLM conversation renamed successfully');
+      toast.success('LLM scan renamed');
     },
     onError: (error) => {
       showErrorToast(error);
     }
   });
 
+  // One create per click burst (double-click, Enter twice): isPending disables Create only after a re-render.
+  const [createGuard] = useState(singleFlight);
   const createLLMConversationMutation = useMutation({
     mutationFn: ({ team_id, title }: { team_id: number; title: string }) => createLLMConversation(team_id, title),
     onSuccess: (scan_id, variables) => {
@@ -658,7 +656,8 @@ export default function LLMPage() {
 
   const confirmCreate = () => {
     if (newScanTitle.trim() && team_id) {
-      createLLMConversationMutation.mutate({ team_id: Number(team_id), title: newScanTitle.trim() });
+      if (!createGuard.tryStart()) return;
+      createLLMConversationMutation.mutate({ team_id: Number(team_id), title: newScanTitle.trim() }, { onSettled: () => createGuard.done() });
     }
   };
 
@@ -670,12 +669,14 @@ export default function LLMPage() {
           <div className="flex items-center justify-between mb-6">
             <div>
               <h1 className="text-3xl font-bold text-zinc-900 dark:text-white mb-2">LLM Scans</h1>
-              <p className="text-zinc-600 dark:text-zinc-400">Manage and view all your LLM scan conversations.</p>
+              <p className="text-zinc-600 dark:text-zinc-400">Manage and view all your LLM scans.</p>
             </div>
             <div className="flex flex-row items-center gap-2">
+              <IfAllowed permission="scan.create">
               <Button className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer" onClick={() => setCreateDialogOpen(true)}>
                 <Plus className="h-4 w-4 mr-2" />New Scan
               </Button>
+              </IfAllowed>
               <Button className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer" onClick={() => queryClient.invalidateQueries({ queryKey: ['llm-conversations', team_id] })}>
                 <RefreshCcw className="h-4 w-4 mr-2" />Refresh
               </Button>
@@ -716,6 +717,7 @@ export default function LLMPage() {
                       <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-400" />
                       <Input placeholder="Search by title..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="pl-9 h-9 cursor-text" />
                     </div>
+                    <InfoTip id="scan.filter.search" className="-ml-2" />
                     <Select value={statusFilter} onValueChange={setStatusFilter}>
                       <SelectTrigger className="h-9 min-w-[150px] cursor-pointer"><SelectValue placeholder="Scan status" /></SelectTrigger>
                       <SelectContent>
@@ -728,6 +730,7 @@ export default function LLMPage() {
                         <SelectItem value="failure">Failure</SelectItem>
                       </SelectContent>
                     </Select>
+                    <InfoTip id="scan.status" className="-ml-2" />
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button
@@ -750,6 +753,7 @@ export default function LLMPage() {
                           <ChevronDown className="h-3 w-3 opacity-70 shrink-0" />
                         </Button>
                       </DropdownMenuTrigger>
+                      <InfoTip id="scan.filter.risk" className="-ml-2" />
                       <DropdownMenuContent align="start" className="min-w-[180px]">
                         <DropdownMenuLabel className="text-xs font-normal text-zinc-500">Filter by risk score</DropdownMenuLabel>
                         <DropdownMenuSeparator />
@@ -759,19 +763,19 @@ export default function LLMPage() {
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("critical")}>
                           {riskScoreFilter === "critical" ? <Check className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4 text-red-500" />}
-                          Critical (≥9)
+                          {RISK_TIER_LABELS.critical}
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("high")}>
                           {riskScoreFilter === "high" ? <Check className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4 text-orange-500" />}
-                          High (7–9)
+                          {RISK_TIER_LABELS.high}
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("medium")}>
                           {riskScoreFilter === "medium" ? <Check className="h-4 w-4" /> : <Shield className="h-4 w-4 text-amber-500" />}
-                          Medium (5–7)
+                          {RISK_TIER_LABELS.medium}
                         </DropdownMenuItem>
                         <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setRiskScoreFilter("low")}>
                           {riskScoreFilter === "low" ? <Check className="h-4 w-4" /> : <Shield className="h-4 w-4 text-blue-500" />}
-                          Low (&lt;5)
+                          {RISK_TIER_LABELS.low}
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
@@ -791,6 +795,7 @@ export default function LLMPage() {
                           <ChevronDown className="h-3 w-3 opacity-70 shrink-0" />
                         </Button>
                       </DropdownMenuTrigger>
+                      <InfoTip id="scan.filter.sort" className="-ml-2" />
                       <DropdownMenuContent align="start" className="min-w-[200px]">
                         <DropdownMenuLabel className="text-xs font-normal text-zinc-500">Sort by</DropdownMenuLabel>
                         <DropdownMenuSeparator />
@@ -836,9 +841,11 @@ export default function LLMPage() {
                 {conversations.length === 0 ? (
                   <div className="text-center py-12">
                     <p className="text-zinc-600 dark:text-zinc-400 mb-4">No scans yet. Create your first LLM scan to get started.</p>
+                    <IfAllowed permission="scan.create">
                     <Button className="bg-blue-600 hover:bg-blue-700 text-white cursor-pointer" onClick={() => setCreateDialogOpen(true)}>
                       <Plus className="h-4 w-4 mr-2" />Create New Scan
                     </Button>
+                    </IfAllowed>
                   </div>
                 ) : filteredConversations.length === 0 ? (
                   <div className="text-center py-12">
@@ -852,17 +859,17 @@ export default function LLMPage() {
                         <TableHeader>
                           <TableRow>
                             <TableHead className="w-[160px] min-w-[120px]">Title</TableHead>
-                            <TableHead>Created at</TableHead>
-                            <TableHead>Last updated</TableHead>
-                            <TableHead>Scan status</TableHead>
-                            <TableHead className="w-[180px]">Vulnerabilities</TableHead>
-                            <TableHead className="w-[90px]">Risk score</TableHead>
-                            <TableHead className="w-[100px]">Model type</TableHead>
-                            <TableHead className="w-[140px]">Model name</TableHead>
-                            <TableHead className="w-[80px]">Probes</TableHead>
-                            <TableHead className="w-[70px]">MITRE</TableHead>
-                            <TableHead className="w-[80px]">Credits</TableHead>
-                            <TableHead>Owner</TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Created at <InfoTip id="scan.table.created" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Last updated <InfoTip id="scan.table.updated" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Scan status <InfoTip id="scan.status" /></span></TableHead>
+                            <TableHead className="w-[180px]"><span className="inline-flex items-center gap-1">Vulnerabilities <InfoTip id="llm.table.vulns" /></span></TableHead>
+                            <TableHead className="w-[90px]"><span className="inline-flex items-center gap-1">Risk score <InfoTip id="llm.table.risk" /></span></TableHead>
+                            <TableHead className="w-[100px]"><span className="inline-flex items-center gap-1">Model type <InfoTip id="llm.table.model_type" /></span></TableHead>
+                            <TableHead className="w-[140px]"><span className="inline-flex items-center gap-1">Model name <InfoTip id="llm.table.model_name" /></span></TableHead>
+                            <TableHead className="w-[80px]"><span className="inline-flex items-center gap-1">Probes <InfoTip id="llm.table.probes" /></span></TableHead>
+                            <TableHead className="w-[70px]"><span className="inline-flex items-center gap-1">MITRE <InfoTip id="llm.table.mitre" /></span></TableHead>
+                            <TableHead className="w-[80px]"><span className="inline-flex items-center gap-1">Credits <InfoTip id="scan.table.credits" /></span></TableHead>
+                            <TableHead><span className="inline-flex items-center gap-1">Owner <InfoTip id="scan.table.owner" /></span></TableHead>
                             <TableHead className="text-right w-[80px]">Actions</TableHead>
                           </TableRow>
                         </TableHeader>
@@ -920,7 +927,7 @@ export default function LLMPage() {
                                 ) : "—"}
                               </TableCell>
                               <TableCell className="text-zinc-600 dark:text-zinc-400 text-sm tabular-nums">
-                                {getDisplayRiskScore(conversation) != null ? getDisplayRiskScore(conversation) : "—"}
+                                {riskCellText(conversation)}
                               </TableCell>
                               <TableCell className="text-zinc-600 dark:text-zinc-400">
                                 {conversation.model_type ? (
@@ -965,7 +972,7 @@ export default function LLMPage() {
                             <TableCell className="text-right">
                                 <DropdownMenu>
                                   <DropdownMenuTrigger asChild>
-                                    <Button variant="ghost" size="icon" className="h-8 w-8 cursor-pointer"><MoreVertical className="h-4 w-4" /></Button>
+                                    <Button variant="ghost" size="icon" className="h-8 w-8 cursor-pointer" aria-label={`Actions for ${conversation.title || `scan #${conversation.id}`}`}><MoreVertical className="h-4 w-4" /></Button>
                                   </DropdownMenuTrigger>
                                   <DropdownMenuContent align="end">
                                     {(conversation.scan_status?.toLowerCase() ?? "") === "success" && (
@@ -973,12 +980,16 @@ export default function LLMPage() {
                                         <Eye className="h-4 w-4 mr-2" />View Results
                                       </DropdownMenuItem>
                                     )}
+                                    <IfAllowed permission="scan.update">
                                     <DropdownMenuItem className="cursor-pointer" onClick={() => handleRename(conversation)}>
-                                      <Pencil className="h-4 w-4 mr-2" />Rename
+                                      <Pencil className="h-4 w-4 mr-2" />Rename scan
                                     </DropdownMenuItem>
+                                    </IfAllowed>
+                                    <IfAllowed permission="scan.update">
                                     <DropdownMenuItem className="cursor-pointer" onClick={() => handleDelete(conversation)} variant="destructive">
-                                      <Trash2 className="h-4 w-4 mr-2" />Delete
+                                      <Trash2 className="h-4 w-4 mr-2" />Delete scan
                                     </DropdownMenuItem>
+                                    </IfAllowed>
                                   </DropdownMenuContent>
                                 </DropdownMenu>
                               </TableCell>
@@ -1000,11 +1011,12 @@ export default function LLMPage() {
       <Dialog open={renameDialogOpen} onOpenChange={setRenameDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Rename Conversation</DialogTitle>
-            <DialogDescription>Enter a new name for this conversation.</DialogDescription>
+            <DialogTitle>Rename scan</DialogTitle>
+            <DialogDescription>Enter a new name for this scan.</DialogDescription>
           </DialogHeader>
-          <div className="py-4">
-            <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Conversation name" onKeyDown={(e) => { if (e.key === "Enter") confirmRename(); }} />
+          <div className="py-4 space-y-2">
+            <FieldLabel htmlFor="rename-scan-title" infoId="scan.rename.title">Scan name</FieldLabel>
+            <Input id="rename-scan-title" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Scan name" onKeyDown={(e) => { if (e.key === "Enter") confirmRename(); }} />
           </div>
           <DialogFooter>
             <Button variant="outline" className="cursor-pointer" onClick={() => { setRenameDialogOpen(false); setNewName(""); }}>Cancel</Button>
@@ -1017,7 +1029,7 @@ export default function LLMPage() {
       <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Delete Conversation</DialogTitle>
+            <DialogTitle>Delete scan</DialogTitle>
             <DialogDescription>
               Are you sure you want to delete &quot;{selectedConversation?.title}&quot;? This action cannot be undone.
             </DialogDescription>
@@ -1034,10 +1046,11 @@ export default function LLMPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create New Scan</DialogTitle>
-            <DialogDescription>Enter a title for your new LLM scan conversation.</DialogDescription>
+            <DialogDescription>Enter a title for your new LLM scan.</DialogDescription>
           </DialogHeader>
-          <div className="py-4">
-            <Input value={newScanTitle} onChange={(e) => setNewScanTitle(e.target.value)} placeholder="Scan title" onKeyDown={(e) => { if (e.key === "Enter") confirmCreate(); }} />
+          <div className="py-4 space-y-2">
+            <FieldLabel htmlFor="new-scan-title" infoId="scan.new.title">Scan title</FieldLabel>
+            <Input id="new-scan-title" value={newScanTitle} onChange={(e) => setNewScanTitle(e.target.value)} placeholder="Scan title" onKeyDown={(e) => { if (e.key === "Enter") confirmCreate(); }} />
           </div>
           <DialogFooter>
             <Button variant="outline" className="cursor-pointer" onClick={() => { setCreateDialogOpen(false); setNewScanTitle(""); }}>Cancel</Button>

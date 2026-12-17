@@ -13,19 +13,25 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Loader2, RefreshCcw, CheckCircle2, XCircle, Clock, PlayCircle, AlertCircle, Eye, Copy, Check, BarChart2, BookOpen, Settings, Ticket, Save, ChevronLeft, ChevronRight, TrendingUp } from "lucide-react";
+import { Loader2, RefreshCcw, CheckCircle2, XCircle, Clock, PlayCircle, AlertCircle, Eye, BarChart2, BookOpen, Settings, Ticket, Save, ChevronLeft, ChevronRight, TrendingUp } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { toast } from "sonner";
+import { toast } from "@/utils/toast";
 import { showErrorToast } from "@/utils/error-handler";
 import { getCicdIntegrationDashboard, CicdIntegrationDashboard, updateCicdIntegration, UpdateCicdIntegrationData, type SastAppLang } from "@/utils/backend_api";
 import { formatDateIst as formatDate, formatDateOnlyIst, formatMediumDateIst } from "@/utils/datetime";
 import Link from "next/link";
 import { GitHubActionsGuide } from "@/components/GitHubActionsIntegrationGuide";
 import { JenkinsGuide } from "@/components/JenkinsIntegrationGuide";
+import { JenkinsDastGuide } from "@/components/JenkinsDastGuide";
 import { BambooGuide } from "@/components/BambooIntegrationGuide";
+import { GitLabCiGuide } from "@/components/GitLabCiIntegrationGuide";
+import ApiKeyPanel from "@/components/cicd/ApiKeyPanel";
+import { PolicyGateBadge } from "@/components/cicd/PolicyGateBadge";
+import { DastProfilesTab } from "@/components/dast/DastProfilesTab";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Accordion,
   AccordionContent,
@@ -34,6 +40,7 @@ import {
 } from "@/components/ui/accordion";
 import { JiraIcon } from "@/components/icons/arcticons-jira";
 import { SastScanSettingsForm } from "@/components/sast-scan-settings-form";
+import { CbomCiScanSettingsForm } from "@/components/cbom-ci-scan-settings-form";
 import { sanitizePathArrays } from "@/components/path-arrays-input";
 import {
   ChartContainer,
@@ -66,9 +73,8 @@ export default function CicdIntegrationDashboardPage() {
   const team_id = pathParts[0] ?? '';
   const integration_id = pathParts[2] ?? pathname.split('/').pop() ?? '';
   const queryClient = useQueryClient();
-  const [copied, setCopied] = useState(false);
   const [activeTab, setActiveTab] = useState<"dashboard" | "integration-guide" | "scan-settings" | "ticketing">("dashboard");
-  const [activeSubTab, setActiveSubTab] = useState<"github-actions" | "jenkins" | "bamboo">("github-actions");
+  const [activeSubTab, setActiveSubTab] = useState<"github-actions" | "jenkins" | "bamboo" | "gitlab">("jenkins");
   const [logsPage, setLogsPage] = useState(1);
   const logsOffset = (logsPage - 1) * LOGS_PAGE_SIZE;
 
@@ -77,6 +83,7 @@ export default function CicdIntegrationDashboardPage() {
     exclude_path_arrays: [],
   });
   const [jiraProjectId, setJiraProjectId] = useState("");
+  const [autoCreateTickets, setAutoCreateTickets] = useState(false);
 
   const query = useQuery({
     queryKey: ['cicd-integration-dashboard', team_id, integration_id, LOGS_PAGE_SIZE, logsOffset],
@@ -97,7 +104,8 @@ export default function CicdIntegrationDashboardPage() {
   const isJira = query.data?.integration_settings?.jira;
   useEffect(() => {
     setJiraProjectId(isJira?.jira_project_id ?? "");
-  }, [isJira?.jira_project_id]);
+    setAutoCreateTickets(isJira?.auto_create_tickets === true);
+  }, [isJira?.jira_project_id, isJira?.auto_create_tickets]);
 
   const handleRefresh = () => {
     queryClient.invalidateQueries({ queryKey: ['cicd-integration-dashboard', team_id, integration_id, LOGS_PAGE_SIZE, logsOffset] });
@@ -112,36 +120,14 @@ export default function CicdIntegrationDashboardPage() {
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['cicd-integration-dashboard', team_id, integration_id, LOGS_PAGE_SIZE, logsOffset] });
-      toast.success("Integration updated successfully");
+      toast.success("Integration updated");
     },
+    // the one error toast: updateCicdIntegration only throws a refusal (#27)
     onError: (error) => {
-      showErrorToast(error);
+      showErrorToast(error, "Error updating CI/CD integration");
     },
   });
 
-
-  const redactApiKey = (apiKey: string) => {
-    if (apiKey.length <= 8) {
-      return "•".repeat(apiKey.length);
-    }
-    // Show first 4 and last 4 characters, redact the middle
-    const start = apiKey.substring(0, 4);
-    const end = apiKey.substring(apiKey.length - 4);
-    return `${start}${"**********"}${end}`;
-  };
-
-  const copyApiKey = async (apiKey: string) => {
-    try {
-      await navigator.clipboard.writeText(apiKey);
-      setCopied(true);
-      toast.success("API key copied to clipboard");
-      setTimeout(() => {
-        setCopied(false);
-      }, 2000);
-    } catch (error) {
-      toast.error("Failed to copy API key");
-    }
-  };
 
   const getStatusBadge = (status: string) => {
     const statusLower = status.toLowerCase();
@@ -159,8 +145,12 @@ export default function CicdIntegrationDashboardPage() {
     return <Badge variant="outline">{status}</Badge>;
   };
 
-  const handleViewResults = (logId: string) => {
-    router.push(`/${team_id}/ci_cd/${integration_id}/sast/results?log_id=${logId}`);
+  const handleViewResults = (log: { id: string; scan_id?: number | null; scan_kind?: string | null }) => {
+    if (log.scan_kind === "dast" && log.scan_id) {
+      router.push(`/${team_id}/dast/${log.scan_id}/results`);
+      return;
+    }
+    router.push(`/${team_id}/ci_cd/${integration_id}/sast/results?log_id=${log.id}`);
   };
 
   const dashboardData: CicdIntegrationDashboard = query.data ?? {
@@ -174,6 +164,8 @@ export default function CicdIntegrationDashboardPage() {
     logs: [],
     dashboard_data: undefined,
   };
+  const isDast = (dashboardData.scan_type || "").toLowerCase() === "dast";
+  const isCbomIntegration = (dashboardData.scan_type || "").toLowerCase() === "cbom";
 
   const vulnsOverTimeChartArray = useMemo(() => {
     const raw = dashboardData.dashboard_data;
@@ -306,27 +298,16 @@ export default function CicdIntegrationDashboardPage() {
                   </span>
                 </div>
               </div>
-              <div className="flex flex-row items-center gap-2 mt-4">
-                <p className="text-zinc-600 dark:text-zinc-400 text-sm font-medium">Copy API Key:</p>
-                <div className="flex items-center gap-2 max-w-md">
-                  <code className="text-sm bg-zinc-100 dark:bg-zinc-800 px-3 py-1.5 rounded font-mono text-zinc-900 dark:text-zinc-100">
-                    {dashboardData.api_key ? redactApiKey(dashboardData.api_key) : "Loading..."}
-                  </code>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-8 w-8 cursor-pointer"
-                    onClick={() => dashboardData.api_key && copyApiKey(dashboardData.api_key)}
-                    title="Copy API key"
-                  >
-                    {copied ? (
-                      <Check className="h-4 w-4 text-green-600" />
-                    ) : (
-                      <Copy className="h-4 w-4" />
-                    )}
-                  </Button>
-                </div>
-              </div>
+              {/* issue #99: the key's state, never the key (it is shown once, when issued) */}
+              {query.data && (
+                <ApiKeyPanel
+                  teamId={Number(team_id)}
+                  integrationId={Number(integration_id)}
+                  scanType={dashboardData.scan_type}
+                  view={dashboardData}
+                  onChanged={() => queryClient.invalidateQueries({ queryKey: ['cicd-integration-dashboard', team_id, integration_id] })}
+                />
+              )}
             </div>
             <Button 
               onClick={handleRefresh} 
@@ -551,7 +532,9 @@ export default function CicdIntegrationDashboardPage() {
                     <TableHeader>
                       <TableRow>
                         <TableHead>Scan ID</TableHead>
+                        <TableHead>Kind</TableHead>
                         <TableHead>Status</TableHead>
+                        {isCbomIntegration && <TableHead>Policy gate</TableHead>}
                         <TableHead>Credits</TableHead>
                         <TableHead>Error</TableHead>
                         <TableHead>Created At</TableHead>
@@ -562,11 +545,19 @@ export default function CicdIntegrationDashboardPage() {
                       {dashboardData.logs.map((log) => (
                         <TableRow key={log.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800">
                           <TableCell className="font-mono text-sm">
-                            {log.id.toString().slice(-8)}
+                            {log.scan_id ? `#${log.scan_id}` : log.id.toString().slice(-8)}
+                          </TableCell>
+                          <TableCell className="uppercase text-xs text-zinc-500">
+                            {log.scan_kind || dashboardData.scan_type}
                           </TableCell>
                           <TableCell>
                             {getStatusBadge(log.status)}
                           </TableCell>
+                          {isCbomIntegration && (
+                            <TableCell>
+                              <PolicyGateBadge gate={log.gate} />
+                            </TableCell>
+                          )}
                           <TableCell className="text-zinc-600 dark:text-zinc-400 font-mono tabular-nums">
                             {log.credits_consumed != null ? log.credits_consumed : "—"}
                           </TableCell>
@@ -584,7 +575,7 @@ export default function CicdIntegrationDashboardPage() {
                                 variant="outline"
                                 size="sm"
                                 className="cursor-pointer"
-                                onClick={() => handleViewResults(log.id)}
+                                onClick={() => handleViewResults(log)}
                               >
                                 <Eye className="h-4 w-4 mr-2" />
                                 View Results
@@ -604,6 +595,9 @@ export default function CicdIntegrationDashboardPage() {
 
           {/* Scan settings Tab */}
           {activeTab === "scan-settings" && (
+            isDast ? (
+              <DastProfilesTab />
+            ) : (
             <Card>
               <CardHeader>
                 <CardTitle>Scan settings</CardTitle>
@@ -631,13 +625,21 @@ export default function CicdIntegrationDashboardPage() {
                     }}
                     isSaving={updateCicdMutation.isPending}
                   />
+                ) : dashboardData.scan_type?.toLowerCase() === "cbom" ? (
+                  <CbomCiScanSettingsForm
+                    key={JSON.stringify(query.data?.scan_settings?.cbom ?? null)}
+                    saved={query.data?.scan_settings?.cbom}
+                    onSave={(cbom) => updateCicdMutation.mutate({ scan_settings: { cbom } })}
+                    isSaving={updateCicdMutation.isPending}
+                  />
                 ) : (
                   <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                    Scan settings are only available for SAST integrations. This integration uses scan type: {dashboardData.scan_type}.
+                    Scan settings are only available for SAST and CBOM integrations. This integration uses scan type: {dashboardData.scan_type}.
                   </p>
                 )}
               </CardContent>
             </Card>
+            )
           )}
 
           {/* Ticketing settings Tab */}
@@ -662,9 +664,9 @@ export default function CicdIntegrationDashboardPage() {
                     </AccordionTrigger>
                     <AccordionContent>
                       <p className="text-sm text-zinc-500 dark:text-zinc-400 mb-4">
-                        Send CI/CD scan findings to Jira as issues. Set the Jira project ID to link this integration to a project.
+                        Send CI/CD scan findings to Jira as issues. Set the Jira project ID and turn on auto-create to open one Task per finding when a job succeeds.
                       </p>
-                      <div className="space-y-2 max-w-sm">
+                      <div className="space-y-3 max-w-sm">
                         <Label htmlFor="cicd-jira-project-id">Jira project ID</Label>
                         <Input
                           id="cicd-jira-project-id"
@@ -672,11 +674,25 @@ export default function CicdIntegrationDashboardPage() {
                           onChange={(e) => setJiraProjectId(e.target.value)}
                           placeholder="e.g. 10000"
                         />
+                        <label htmlFor="cicd-jira-auto-create" className="flex items-start gap-2 cursor-pointer">
+                          <Checkbox
+                            id="cicd-jira-auto-create"
+                            checked={autoCreateTickets}
+                            onCheckedChange={(checked) => setAutoCreateTickets(checked === true)}
+                            className="mt-0.5"
+                          />
+                          <span className="text-sm text-zinc-600 dark:text-zinc-300">
+                            Auto-create a Jira ticket for each finding when this CI job succeeds
+                          </span>
+                        </label>
                         <Button
                           onClick={() => {
                             updateCicdMutation.mutate({
                               integration_settings: {
-                                jira: { jira_project_id: jiraProjectId.trim() || null },
+                                jira: {
+                                  jira_project_id: jiraProjectId.trim() || null,
+                                  auto_create_tickets: autoCreateTickets,
+                                },
                               },
                             });
                           }}
@@ -697,6 +713,10 @@ export default function CicdIntegrationDashboardPage() {
           {/* Integration Guide Tab Content */}
           {activeTab === "integration-guide" && (
             <div className="space-y-6">
+              {isDast ? (
+                <JenkinsDastGuide teamId={Number(team_id)} />
+              ) : (
+                <>
               {/* Sub-tabs */}
               <div className="flex gap-2 mb-6 border-b border-zinc-200 dark:border-zinc-800">
                 <button
@@ -729,19 +749,35 @@ export default function CicdIntegrationDashboardPage() {
                 >
                   Atlassian Bamboo
                 </button>
+                <button
+                  onClick={() => setActiveSubTab("gitlab")}
+                  className={`px-4 py-2 font-medium text-sm transition-colors border-b-2 cursor-pointer ${
+                    activeSubTab === "gitlab"
+                      ? "border-blue-600 text-blue-600 dark:text-blue-400"
+                      : "border-transparent text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
+                  }`}
+                >
+                  GitLab CI
+                </button>
               </div>
 
               {/* Sub-tab Content */}
               {activeSubTab === "github-actions" && (
-                <GitHubActionsGuide apiKey={dashboardData.api_key} />
+                <GitHubActionsGuide scanType={dashboardData.scan_type} />
               )}
 
               {activeSubTab === "jenkins" && (
-                <JenkinsGuide apiKey={dashboardData.api_key} />
+                <JenkinsGuide teamId={Number(team_id)} scanType={dashboardData.scan_type} />
               )}
 
               {activeSubTab === "bamboo" && (
-                <BambooGuide apiKey={dashboardData.api_key} />
+                <BambooGuide scanType={dashboardData.scan_type} />
+              )}
+
+              {activeSubTab === "gitlab" && (
+                <GitLabCiGuide scanType={dashboardData.scan_type} />
+              )}
+                </>
               )}
             </div>
           )}

@@ -1,10 +1,12 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useIsMobile } from "@/hooks/use-mobile";
 import {
   Bar,
   BarChart,
   CartesianGrid,
+  LabelList,
   XAxis,
   YAxis,
 } from "recharts";
@@ -17,6 +19,8 @@ import {
 } from "@/components/ui/card";
 import {
   ChartContainer,
+  ChartLegend,
+  ChartLegendContent,
   ChartTooltip,
   ChartTooltipContent,
   type ChartConfig,
@@ -28,6 +32,7 @@ import {
   type RbiCsfRequirement,
 } from "@/components/rbi/RbiCsfRequirementDrilldown";
 import type { RelatedFindingFields } from "@/utils/relatedFindingMatch";
+import { percentHalfUp } from "@/utils/percent";
 
 const C = {
   pass: "#10b981",
@@ -37,6 +42,11 @@ const C = {
   not_bom_evidenceable: "#8b5cf6",
   na: "#a1a1aa",
 };
+
+/** A stacked segment's value label: the count, nothing for an empty segment. */
+export function segmentLabel(value: unknown): string {
+  return typeof value === "number" && value > 0 ? String(value) : "";
+}
 
 const PILLAR_LABELS: Record<string, string> = {
   governance: "RBI CSF — Governance",
@@ -82,6 +92,8 @@ export function RbiCsfRollup({
   }, [rollup]);
 
   const [active, setActive] = useState<string | null>(null);
+  // phones: a narrower label column (labels wrap), so the bars keep most of the card (staging QA N6: ~30 px bars)
+  const narrow = useIsMobile();
 
   if (pillars.length === 0) return null;
 
@@ -94,7 +106,7 @@ export function RbiCsfRollup({
     out_of_scope: p.out_of_scope ?? 0,
     not_bom_evidenceable: p.not_bom_evidenceable ?? 0,
     na: p.na ?? 0,
-    coverage: p.coverage == null ? "n/a" : `${Math.round((p.coverage ?? 0) * 100)}%`,
+    coverage: p.coverage == null ? "n/a" : `${percentHalfUp(p.coverage ?? 0)}%`,
   }));
 
   // The API always returns all five pillar keys, so `pillars.length` is non-zero
@@ -144,12 +156,14 @@ export function RbiCsfRollup({
             No FREE-AI verdicts yet — run an AI BOM, CBOM, or SBOM scan
           </p>
         ) : (
-        <ChartContainer config={cfg} className="aspect-auto h-[220px] w-full">
-          <BarChart data={chartData} layout="vertical" margin={{ top: 4, right: 16, bottom: 4, left: 8 }}>
+        <ChartContainer config={cfg} className="aspect-auto h-[260px] w-full">
+          <BarChart data={chartData} layout="vertical" margin={{ top: 4, right: narrow ? 4 : 16, bottom: 4, left: narrow ? 0 : 8 }}>
             <CartesianGrid horizontal={false} className="stroke-zinc-200 dark:stroke-zinc-800" />
             <XAxis type="number" hide />
-            <YAxis dataKey="name" type="category" width={200} tickLine={false} axisLine={false} className="text-xs" />
+            <YAxis dataKey="name" type="category" width={narrow ? 104 : 200} tickLine={false} axisLine={false} className="text-xs" />
             <ChartTooltip content={<ChartTooltipContent />} />
+            {/* what each colour means and how many: the bars alone said neither (pre-staging QA round 3, N18) */}
+            <ChartLegend content={<ChartLegendContent className="flex-wrap gap-x-3 gap-y-1 text-xs [&>div]:whitespace-nowrap" />} />
             {(["pass", "pass_with_evidence", "fail", "out_of_scope", "not_bom_evidenceable", "na"] as const).map(
               (k, i, arr) => (
                 <Bar
@@ -160,7 +174,10 @@ export function RbiCsfRollup({
                   radius={i === 0 ? [3, 0, 0, 3] : i === arr.length - 1 ? [0, 3, 3, 0] : undefined}
                   cursor="pointer"
                   onClick={(_, idx) => setActive(chartData[idx]?.key ?? null)}
-                />
+                >
+                  <LabelList dataKey={k} position="center" className="fill-white text-[10px] font-medium"
+                             formatter={segmentLabel} />
+                </Bar>
               )
             )}
           </BarChart>
