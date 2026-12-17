@@ -30,22 +30,50 @@ _TRANSIENT_BEDROCK_ERRORS = [
     "ModelTimeoutException", "InternalServerException", "Too many requests",
 ]
 
+def _json_output_error(exc: Exception) -> bool:
+    text = str(exc)
+    return "JSON object not found in model response" in text or "Expecting" in text and "delimiter" in text
+
+
+def _json_retry_payload(payload: dict) -> dict:
+    """A second, different prompt. The same prompt would be served again from the LLM response cache."""
+    retried = dict(payload)
+    for key in ("text", "summary"):
+        if key in retried and isinstance(retried[key], str):
+            retried[key] = retried[key] + "\n\n" + (
+                "Your previous reply was not one JSON object. Reply again with only one JSON object. "
+                "Do not include reasoning, markdown, or any text before or after the object."
+            )
+    return retried
+
+
 def _invoke_with_retry(chain, payload: dict, max_retries: int = 3):
-    """Invoke a LangChain chain with automatic retry on transient Bedrock errors."""
+    """Invoke a LangChain chain with automatic retry on transient Bedrock errors.
+
+    A reply that is not one JSON object is retried once with a stricter instruction, then raised.
+    """
     last_error = None
-    for attempt in range(1, max_retries + 1):
+    json_retried = False
+    attempt = 1
+    while attempt <= max_retries:
         try:
             return chain.invoke(payload)
         except Exception as e:
             last_error = e
             err_str = str(e)
+            if _json_output_error(e) and not json_retried:
+                json_retried = True
+                payload = _json_retry_payload(payload)
+                console.print("Model reply was not one JSON object. Retrying once.", style="bold yellow")
+                continue
             is_transient = any(s in err_str for s in _TRANSIENT_BEDROCK_ERRORS)
             if is_transient and attempt < max_retries:
                 wait_secs = 2 ** attempt
                 console.print(f"⚠️ Transient Bedrock error (attempt {attempt}/{max_retries}), retrying in {wait_secs}s: {err_str[:120]}", style="bold yellow")
                 time.sleep(wait_secs)
-            else:
-                raise
+                attempt += 1
+                continue
+            raise
     raise last_error
 
 
