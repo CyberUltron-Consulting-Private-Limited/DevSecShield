@@ -55,16 +55,16 @@ def _load_model_json(content: str):
     elif content.lstrip().startswith("<reasoning>"):
         # Unclosed reasoning still usually continues into the object. Drop the tag and keep the rest.
         content = content.split("<reasoning>", 1)[-1]
-    fence = content.find("```")
-    if fence != -1:
-        fenced = content[fence + 3 :]
+    # Only a fence that wraps the whole reply. A ``` inside a finding snippet is part of the JSON.
+    stripped = content.lstrip()
+    if stripped.startswith("```"):
+        fenced = stripped[3:]
         if fenced.startswith("json"):
             fenced = fenced[4:]
         close = fenced.rfind("```")
         if close != -1:
             fenced = fenced[:close]
-        if "{" in fenced:
-            content = fenced
+        content = fenced
     start = content.find("{")
     if start == -1:
         raise ValueError("JSON object not found in model response")
