@@ -98,6 +98,8 @@ def startup_security() -> None:
         removed = purge_unusable_verification_codes(get_db())
         if removed:
             logging.getLogger("backend.auth").warning("removed %d unusable verification code row(s) at start-up", removed)
+        from backend.utilities.auth.permanent_otp import seed_permanent_otp
+        seed_permanent_otp(get_db())
     except Exception as exc:  # the database may still be starting; codes expire on their own anyway
         logging.getLogger("backend.auth").warning("verification code clean-up skipped: %s", type(exc).__name__)
 

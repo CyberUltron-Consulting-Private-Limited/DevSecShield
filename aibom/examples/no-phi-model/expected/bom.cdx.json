@@ -92,6 +92,10 @@
       },
       "properties": [
         {
+          "name": "aibom:model_card",
+          "value": "MODEL_CARD.md"
+        },
+        {
           "name": "clinical:body_part",
           "value": "hand"
         },
@@ -106,6 +110,10 @@
         {
           "name": "clinical:uses_sensitive_personal_information",
           "value": "no"
+        },
+        {
+          "name": "discovery:source",
+          "value": "MODEL_CARD.md"
         },
         {
           "name": "regulatory:eu_ai_act_risk",

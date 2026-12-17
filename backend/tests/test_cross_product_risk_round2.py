@@ -300,7 +300,9 @@ def test_the_sbom_pdf_flags_unverified_matches(tmp_path, monkeypatch):
     assert seen["Risk score"].startswith("100 / 100 · Unverified · worst case F (of guessed-version matches)")
     # the band words may wrap inside the card (review 6112258694): compare them with whitespace collapsed
     page = " ".join(pdf_pages_text(Path(out).read_bytes())[0].split())
-    assert "F Risk score 100 Unverified · worst case F" in page and "Critical risk" not in page
+    # the headline is the words, the number under them, no confirmed-looking "F 100" (staging QA round 4 q2 m4-11)
+    assert "Risk score Unverified · worst case F 100 of 100 · worst case of the unverified findings" in page
+    assert "F Risk score 100" not in page and "Critical risk" not in page
 
 
 # ------------------------------------------------------------------------------------------------- 6. SBOM PDF frameworks

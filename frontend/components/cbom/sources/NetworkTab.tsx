@@ -15,6 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import {
+  autoDetectCbomSubnets,
   createCbomSource,
   deleteCbomSource,
   getCbomJobAssets,
@@ -73,6 +74,7 @@ import {
 } from "./shared";
 import { refreshCreditBalance } from "@/utils/creditBalance";
 import { InfoTip } from "@/components/ui/info-tip";
+import PromoteDiscoveredDialog from "./PromoteDiscoveredDialog";
 import type { InfoTipId } from "@/content/infotips";
 
 // ---------------------------------------------------------------------------- constants
@@ -115,8 +117,8 @@ const TIMEZONES = [
 ];
 type RateKey = "rate_conn_per_s" | "rate_parallel_per_server" | "rate_handshakes_per_endpoint";
 const RATES: { key: RateKey; label: string; min: number; max: number; testId: string; infoId: InfoTipId }[] = [
-  { key: "rate_conn_per_s", label: "Connections/s per node", min: 1, max: 500, testId: "network-rate-conn", infoId: "cbsrc.net.rate_conn" },
-  { key: "rate_parallel_per_server", label: "Parallel per server", min: 1, max: 32, testId: "network-rate-parallel", infoId: "cbsrc.net.rate_parallel" },
+  { key: "rate_conn_per_s", label: "Connections/s per node", min: 1, max: 100000, testId: "network-rate-conn", infoId: "cbsrc.net.rate_conn" },
+  { key: "rate_parallel_per_server", label: "Parallel per server", min: 1, max: 1024, testId: "network-rate-parallel", infoId: "cbsrc.net.rate_parallel" },
   { key: "rate_handshakes_per_endpoint", label: "Handshakes per endpoint", min: 1, max: 200, testId: "network-rate-handshakes", infoId: "cbsrc.net.rate_handshakes" },
 ];
 const MAX_PORTS = 64;
@@ -325,6 +327,14 @@ export default function NetworkTab({ teamId, onNavigate }: { teamId: number; onN
     onSettled: invalidate,
   });
 
+  const autoSubnetMutation = useMutation({
+    mutationFn: () => autoDetectCbomSubnets(teamId, { start_sweep: true }),
+    onSuccess: (data) => {
+      if (data.jobs?.length) setDiscoveryJobs(data.jobs);
+    },
+    onSettled: invalidate,
+  });
+
   const testMutation = useMutation({
     mutationFn: (source: CbomSource) => testCbomSource(teamId, source.id),
     onSettled: invalidate,
@@ -481,10 +491,23 @@ export default function NetworkTab({ teamId, onNavigate }: { teamId: number; onN
               title="Allowed ranges"
               actions={
                 !addingRange && (
-                  <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => setAddingRange(true)} data-testid="network-add-range">
-                    <Plus className="h-4 w-4" />
-                    Add range
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="cursor-pointer"
+                      disabled={autoSubnetMutation.isPending || stopped || nodes.length === 0}
+                      onClick={() => autoSubnetMutation.mutate()}
+                      data-testid="network-auto-subnets"
+                    >
+                      {autoSubnetMutation.isPending ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Radar className="h-4 w-4 mr-1" />}
+                      Auto-detect subnets
+                    </Button>
+                    <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => setAddingRange(true)} data-testid="network-add-range">
+                      <Plus className="h-4 w-4" />
+                      Add range
+                    </Button>
+                  </div>
                 )
               }
             >
@@ -510,8 +533,11 @@ export default function NetworkTab({ teamId, onNavigate }: { teamId: number; onN
                   // Staging QA B6-3: the table used to be min-w-max (695 px) inside a 496/576 px card at 1440/1920 px, so
                   // the last-test badge was cut and Actions sat off-screen. It now fits the card: fixed column shares,
                   // the mode under the range (no column of its own), node names and the badge wrap, and Actions stays
-                  // pinned on the right when a phone-width card still has to scroll.
-                  <ScrollArea className="w-full border rounded-lg">
+                  // pinned on the right when a phone-width card still has to scroll. Staging QA stg4 N5: inside the Radix
+                  // ScrollArea (its horizontal bar was a child of the viewport, not of the root) the 420 px table was
+                  // clipped at 390 px with no bar to drag, so Test / Delete could not be reached; a native
+                  // overflow-x-auto box scrolls like the appliances table.
+                  <div className="w-full overflow-x-auto border rounded-lg" data-testid="network-ranges-scroll">
                     <div className="min-w-[420px]">
                       <Table className="table-fixed" data-testid="network-ranges-table">
                         <colgroup>
@@ -601,8 +627,7 @@ export default function NetworkTab({ teamId, onNavigate }: { teamId: number; onN
                         </TableBody>
                       </Table>
                     </div>
-                    <ScrollBar orientation="horizontal" />
-                  </ScrollArea>
+                  </div>
                 )
               )}
               {addingRange && (
@@ -1135,6 +1160,7 @@ function DiscoveryJobRow({ teamId, job }: { teamId: number; job: CbomJob }) {
   const live = polled.data ?? job;
   const note = live.error ?? live.waiting_reason;
   const [open, setOpen] = useState(false);
+  const [promoteOpen, setPromoteOpen] = useState(false);
   const found = useQuery({
     queryKey: cbomSourcesKeys.jobAssets(teamId, job.id),
     queryFn: () => getCbomJobAssets(teamId, job.id),
@@ -1149,9 +1175,21 @@ function DiscoveryJobRow({ teamId, job }: { teamId: number; job: CbomJob }) {
         <span className="font-medium text-zinc-900 dark:text-white">{live.node_name ?? "Scan node"}</span>
         <JobStatusBadge status={live.status} />
         {live.status === "success" && (
-          <button type="button" className="text-xs text-blue-600 dark:text-blue-400 cursor-pointer" onClick={() => setOpen(!open)}>
-            {pluralize(count, "open endpoint")} {open ? "(hide)" : "(show)"}
-          </button>
+          <>
+            <button type="button" className="text-xs text-blue-600 dark:text-blue-400 cursor-pointer" onClick={() => setOpen(!open)}>
+              {pluralize(count, "open endpoint")} {open ? "(hide)" : "(show)"}
+            </button>
+            {count > 0 && (
+              <button
+                type="button"
+                className="text-xs font-medium text-emerald-600 dark:text-emerald-400 cursor-pointer"
+                onClick={() => setPromoteOpen(true)}
+                data-testid={`network-discovery-promote-${job.id}`}
+              >
+                Promote to Server sources
+              </button>
+            )}
+          </>
         )}
         {note && <span className="text-xs text-zinc-500">{note}</span>}
         {progress && (
@@ -1168,12 +1206,17 @@ function DiscoveryJobRow({ teamId, job }: { teamId: number; job: CbomJob }) {
             (found.data?.items ?? []).map((a) => (
               <li key={a.id}>
                 {a.location}
+                {typeof a.facts?.hostname === "string" ? ` (${a.facts.hostname})` : ""}
+                {typeof a.facts?.os_guess === "string" ? ` · ${a.facts.os_guess}` : ""}
                 {typeof a.facts?.service === "string" ? ` · ${a.facts.service}` : ""}
               </li>
             ))
           )}
           {found.data && found.data.total > found.data.items.length && <li>… and {found.data.total - found.data.items.length} more</li>}
         </ul>
+      )}
+      {promoteOpen && (
+        <PromoteDiscoveredDialog teamId={teamId} jobId={job.id} open={promoteOpen} onOpenChange={setPromoteOpen} />
       )}
     </li>
   );

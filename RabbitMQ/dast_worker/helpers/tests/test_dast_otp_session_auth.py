@@ -19,6 +19,7 @@ from helpers.agent.session_auth import (
     _bounding_box_actionable,
     _click_locator_resilient,
     _click_xpath_resilient,
+    _cookie_scope_urls,
     _fill_otp_or_pin,
     _wait_for_otp_field,
     build_session_nuclei_template,
@@ -28,6 +29,7 @@ from helpers.agent.session_auth import (
     login_with_otp_form,
     materialize_session_template,
     page_has_logged_in_indicator,
+    _route_looks_like_logout,
     session_from_import,
 )
 from helpers.agent.utils import get_auth_login_template
@@ -857,9 +859,9 @@ def test_otp_login_verify_uses_resilient_click_not_plain_locator_click() -> None
 
 
 def test_click_locator_resilient_falls_back_to_js_when_click_fails() -> None:
-    """Unit: invalid box → force fail → JS evaluate succeeds (Session Import parity)."""
+    """Unit (C1): off-box controls invoke JS el.click() FIRST (before force=True); actionable boxes fall back to JS."""
 
-    class _Loc:
+    class _OffBoxJsFirst:
         def __init__(self) -> None:
             self.clicks: list[str] = []
 
@@ -868,16 +870,52 @@ def test_click_locator_resilient_falls_back_to_js_when_click_fails() -> None:
 
         def click(self, *args: object, **kwargs: object) -> None:
             self.clicks.append("click")
+
+        def evaluate(self, script: str) -> None:
+            self.clicks.append("evaluate")
+            assert "el.click" in script
+
+    loc_off = _OffBoxJsFirst()
+    assert _click_locator_resilient(loc_off, budget_ms=200) is True
+    # Bad/1x1 off-screen box (e.g. Flutter flt-semantics-placeholder): JS el.click() runs FIRST!
+    assert loc_off.clicks == ["evaluate"]
+
+    class _OffBoxJsFailsFallbackForce:
+        def __init__(self) -> None:
+            self.clicks: list[str] = []
+
+        def bounding_box(self) -> dict[str, float]:
+            return {"x": -1, "y": -1, "width": 1, "height": 1}
+
+        def evaluate(self, script: str) -> None:
+            self.clicks.append("evaluate")
+            raise RuntimeError("detached")
+
+        def click(self, *args: object, **kwargs: object) -> None:
+            self.clicks.append("click_force" if kwargs.get("force") else "click")
+
+    loc_fb = _OffBoxJsFailsFallbackForce()
+    assert _click_locator_resilient(loc_fb, budget_ms=200) is True
+    assert loc_fb.clicks == ["evaluate", "click_force"]
+
+    class _ActionableFallbackJs:
+        def __init__(self) -> None:
+            self.clicks: list[str] = []
+
+        def bounding_box(self) -> dict[str, float]:
+            return {"x": 20, "y": 20, "width": 100, "height": 40}
+
+        def click(self, *args: object, **kwargs: object) -> None:
+            self.clicks.append("click_force" if kwargs.get("force") else "click")
             raise TimeoutError("Locator.click: timeout 60000ms")
 
         def evaluate(self, script: str) -> None:
             self.clicks.append("evaluate")
             assert "el.click" in script
 
-    loc = _Loc()
-    assert _click_locator_resilient(loc, budget_ms=200) is True
-    # Skipped normal (bad box); force .click() fails → JS evaluate.
-    assert loc.clicks == ["click", "evaluate"]
+    loc_act = _ActionableFallbackJs()
+    assert _click_locator_resilient(loc_act, budget_ms=200) is True
+    assert loc_act.clicks == ["click", "click_force", "evaluate"]
 
 
 def test_click_xpath_resilient_js_clicks_offbox_verify(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1353,7 +1391,7 @@ def test_estimate_credits_avoids_otp_burn_and_reraises_auth_ssrf() -> None:
 
     src = inspect.getsource(agent_main.DASTAgent.estimate_credits)
     assert 'auth_type == "otp_form"' in src
-    assert 'auth_type == "session"' in src
+    assert 'auth_type in ("session", "password")' in src
     assert "establish_session(" in src
     assert "discover_authenticated_urls(" in src
     assert "except (DastAuthError, DastSsrfError):" in src
@@ -2310,10 +2348,1490 @@ def test_otp_login_async_auto_submit_rejected_retries_attempt_2(monkeypatch: pyt
         assert ("chg-1", "failed", "OTP not accepted") in store.results
         assert "chola_sid=retry_ok_888" in session.cookie_header
         assert session.local_storage.get("flutter.LoggedIn") == "true"
+        assert (session.post_login_url or "").endswith("/#/dashboard")
     finally:
         proxy.close()
         srv.shutdown()
         srv.server_close()
+
+
+def test_select_session_check_url_prefers_post_login_for_spa_root():
+    """Root/shell target URLs verify against captured post_login_url; explicit check_url & subpages win."""
+    from helpers.agent.session_auth import _select_session_check_url
+
+    base_auth = AuthRequirements(
+        auth_type="otp_form",
+        login_url="https://www.cholaone.com/#/login",
+        logged_in_indicator="Welcome",
+    )
+    sess = CapturedSession(
+        origin="https://www.cholaone.com",
+        local_storage={"flutter.LoggedIn": "true"},
+        post_login_url="https://www.cholaone.com/#/dashboard",
+    )
+    # Bare root target falls through to post_login_url so splash '/' -> '/#/login' doesn't false-fail
+    assert _select_session_check_url("https://www.cholaone.com/", base_auth, sess) == "https://www.cholaone.com/#/dashboard"
+
+    # Explicit session_check_url ALWAYS takes precedence
+    explicit_auth = base_auth.model_copy(update={"session_check_url": "https://www.cholaone.com/#/my-loans"})
+    assert _select_session_check_url("https://www.cholaone.com/", explicit_auth, sess) == "https://www.cholaone.com/#/my-loans"
+
+    # Non-root subpath shell + hash-route child also promotes to post_login_url
+    sub_sess = CapturedSession(
+        origin="https://app.example.com",
+        local_storage={"tok": "1"},
+        post_login_url="https://app.example.com/portal/#/dashboard",
+    )
+    assert _select_session_check_url("https://app.example.com/portal/", base_auth, sub_sess) == "https://app.example.com/portal/#/dashboard"
+
+    # Specific protected subpage target is NEVER silently bypassed in favour of a different post_login_url
+    protected_sess = CapturedSession(
+        origin="https://app.example.com",
+        local_storage={"tok": "1"},
+        post_login_url="https://app.example.com/home",
+    )
+    assert _select_session_check_url("https://app.example.com/admin", base_auth, protected_sess) == "https://app.example.com/admin"
+
+    # Query-routed protected target is NEVER silently bypassed
+    assert _select_session_check_url("https://www.cholaone.com/?page=admin", base_auth, sess) == "https://www.cholaone.com/?page=admin"
+
+    # HTTP -> HTTPS upgrade during login still promotes post_login_url
+    assert _select_session_check_url("http://www.cholaone.com/", base_auth, sess) == "https://www.cholaone.com/#/dashboard"
+
+    # Cross-origin or login-page post_login_url is rejected
+    xorig = CapturedSession(
+        origin="https://www.cholaone.com",
+        local_storage={"tok": "1"},
+        post_login_url="https://evil.example.com/#/dashboard",
+    )
+    assert _select_session_check_url("https://www.cholaone.com/", base_auth, xorig) == "https://www.cholaone.com/"
+
+    on_login = CapturedSession(
+        origin="https://www.cholaone.com",
+        local_storage={"tok": "1"},
+        post_login_url="https://www.cholaone.com/#/login",
+    )
+    assert _select_session_check_url("https://www.cholaone.com/", base_auth, on_login) == "https://www.cholaone.com/"
+
+
+def test_storage_state_init_js_and_url_redaction():
+    """localStorage uses native storage_state; sessionStorage uses origin+route-guarded init script;
+    IPv6 & HTTP->HTTPS upgrades are handled cleanly; URLs/repr never leak query or fragment tokens."""
+    from helpers.agent.session_auth import (
+        _origin_init_storage_js,
+        _playwright_storage_state,
+        _sanitize_url_for_log,
+    )
+
+    empty = CapturedSession(origin="https://www.cholaone.com")
+    assert _playwright_storage_state(empty) is None
+    assert _origin_init_storage_js(empty) == ""
+
+    # localStorage goes to native storage_state (never shipped to third-party iframe JS contexts)
+    ls_only = CapturedSession(
+        origin="https://www.cholaone.com:443",
+        local_storage={"flutter.LoggedIn": "true"},
+    )
+    state = _playwright_storage_state(ls_only)
+    assert state == {
+        "cookies": [],
+        "origins": [
+            {
+                "origin": "https://www.cholaone.com",
+                "localStorage": [{"name": "flutter.LoggedIn", "value": "true"}],
+            }
+        ],
+    }
+    assert _origin_init_storage_js(ls_only) == ""
+
+    # HTTP origin allows HTTPS upgrade; HTTPS never downgrades to HTTP
+    http_sess = CapturedSession(origin="http://app.example.com", local_storage={"k": "v"})
+    http_origins = [o["origin"] for o in _playwright_storage_state(http_sess)["origins"]]
+    assert http_origins == ["http://app.example.com", "https://app.example.com"]
+
+    # IPv6 literal hosts stay bracketed
+    v6_sess = CapturedSession(
+        origin="http://[::1]:8080",
+        local_storage={"k": "v"},
+        session_storage={"sid": "abc"},
+    )
+    assert _playwright_storage_state(v6_sess)["origins"][0]["origin"] == "http://[::1]:8080"
+    v6_js = _origin_init_storage_js(v6_sess)
+    assert '"http://[::1]:8080"' in v6_js
+    assert "sessionStorage.setItem" in v6_js
+    assert "localStorage.setItem" not in v6_js
+    assert "login|signin|sign-in|otp" in v6_js
+
+    # URL sanitization & repr hide query and fragment secrets
+    assert _sanitize_url_for_log("https://app.example.com/#/dashboard?token=SECRET123") == "https://app.example.com/#/dashboard"
+    assert _sanitize_url_for_log("https://app.example.com/#access_token=SECRET123") == "https://app.example.com/"
+    assert _sanitize_url_for_log("https://app.example.com/cb?code=SECRET123") == "https://app.example.com/cb"
+    s = CapturedSession(
+        origin="https://app.example.com",
+        verify_url="https://app.example.com/#/dashboard?token=SECRET_VERIFY",
+        post_login_url="https://app.example.com/#/dashboard?token=SECRET_POST",
+    )
+    assert "SECRET_VERIFY" not in repr(s)
+    assert "SECRET_POST" not in repr(s)
+    # Hash route wins over the /login shell path, so /login#/dashboard still seeds sessionStorage.
+    hash_sess = CapturedSession(
+        origin="https://www.cholaone.com",
+        session_storage={"bff_csrf": "csrf-1"},
+    )
+    hash_js = _origin_init_storage_js(hash_sess)
+    assert "hash.startsWith('#/')" in hash_js
+    assert "hashRoute" in hash_js
+
+
+def test_merge_refreshed_storage_keeps_one_shot_flutter_flags() -> None:
+    """Verify-browser intro/consent flags must not replace the login-time values."""
+    from helpers.agent.session_auth import _merge_refreshed_storage
+
+    dest = {
+        "flutter.csrfToken": "old-csrf",
+        "flutter.user_seen_intro": "false",
+        "flutter.LoggedIn": "true",
+        "chola_active_tab": "tab-a",
+    }
+    _merge_refreshed_storage(
+        dest,
+        {
+            "flutter.csrfToken": "new-csrf",
+            "flutter.user_seen_intro": "true",
+            "flutter.LoggedIn": "true",
+            "flutter.userDeviceId": "device-from-verify",
+            "consent_category_map_abc": "all",
+            "chola_active_tab": "tab-b",
+            "flutter.authToken": "rotated-token",
+        },
+    )
+    assert dest["flutter.csrfToken"] == "new-csrf"
+    assert dest["flutter.authToken"] == "rotated-token"
+    assert dest["flutter.LoggedIn"] == "true"
+    assert dest["flutter.user_seen_intro"] == "false"
+    assert "flutter.userDeviceId" not in dest
+    assert "consent_category_map_abc" not in dest
+    assert dest["chola_active_tab"] == "tab-a"
+
+
+def test_expired_storage_logout_clear_fails_fast_and_json_verify_still_discovers_links(monkeypatch):
+    """Playwright E2E:
+    1) Expired localStorage that triggers localStorage.clear() + redirect to /login fails fast
+       with DastAuthError (never re-injected into a redirect loop).
+    2) When verify_url is a JSON API endpoint (/api/me), discover_authenticated_urls falls back
+       to target_url and discovers HTML links.
+    """
+    pytest.importorskip("playwright.sync_api")
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from helpers.agent.session_auth import _verify_session_browser, discover_authenticated_urls
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/api/me":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"user":"alice","status":"ok"}')
+                return
+            if self.path == "/login":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                # If localStorage were mistakenly re-injected on /login, this would bounce back to /dashboard!
+                self.wfile.write(b"""<!doctype html><html><body><script>
+                  if (localStorage.getItem('tok')) { window.location.href = '/dashboard'; }
+                </script><h1>Sign In</h1></body></html>""")
+                return
+            if self.path == "/dashboard":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                # App detects expired token, clears storage, redirects to /login
+                self.wfile.write(b"""<!doctype html><html><body><script>
+                  if (localStorage.getItem('tok') === 'expired') {
+                    localStorage.clear();
+                    window.location.href = '/login';
+                  }
+                </script><h1>Dashboard</h1></body></html>""")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b'<!doctype html><html><body><a href="/reports">Reports</a></body></html>')
+
+        def log_message(self, *args):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    egress = ScanEgress([f"http://127.0.0.1:{port}/"])
+    proxy = EgressProxy(egress)
+    try:
+        expired_sess = CapturedSession(
+            origin=f"http://127.0.0.1:{port}",
+            local_storage={"tok": "expired"},
+        )
+        with pytest.raises(DastAuthError, match="redirected to login"):
+            _verify_session_browser(
+                expired_sess,
+                f"http://127.0.0.1:{port}/dashboard",
+                f"http://127.0.0.1:{port}/login",
+                "Welcome",
+                egress_proxy=proxy.url,
+                timeout_seconds=10,
+            )
+
+        json_sess = CapturedSession(
+            origin=f"http://127.0.0.1:{port}",
+            cookie_header="sid=ok",
+            verify_url=f"http://127.0.0.1:{port}/api/me",
+        )
+        urls = discover_authenticated_urls(
+            f"http://127.0.0.1:{port}/",
+            json_sess,
+            egress_proxy=proxy.url,
+            timeout_seconds=10,
+        )
+        assert f"http://127.0.0.1:{port}/reports" in urls
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_establish_session_verifies_spa_whose_root_always_redirects_to_login(monkeypatch):
+    """Playwright E2E: SPA where '/' unconditionally redirects to '/#/login' (like Flutter CholaOne)
+    still verifies cleanly via captured post_login_url + native storage_state pre-boot seeding,
+    and discover_authenticated_urls seeds from the verified authenticated route.
+    """
+    pytest.importorskip("playwright.sync_api")
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from helpers.agent.session_auth import discover_authenticated_urls, establish_session
+
+    html = """<!doctype html>
+<html><body>
+<div id="app"></div>
+<script>
+const app = document.getElementById('app');
+function render() {
+  const hash = window.location.hash || '';
+  if (!hash || hash === '#' || hash === '#/') {
+    // Mimics Flutter CholaOne performNavigationForWeb: root '/' ALWAYS redirects to '/#/login'
+    window.location.hash = '#/login';
+    return;
+  }
+  if (hash === '#/dashboard') {
+    // Synchronous boot-time storage check (fails if storage_state didn't seed pre-boot)
+    if (window.localStorage.getItem('flutter.LoggedIn') !== 'true') {
+      window.location.hash = '#/login';
+      return;
+    }
+    app.innerHTML = '<h1>Welcome Customer</h1><a href="/loans">My Loans</a><a href="/profile">Profile</a>';
+    return;
+  }
+  app.innerHTML = `
+    <input id="mobile" type="tel" />
+    <button id="send" type="button">Get OTP</button>
+    <div id="otp-wrap" style="display:none">
+      <input id="otp" maxlength="6" />
+      <div id="verify" role="button">Verify</div>
+    </div>`;
+  document.getElementById('send').onclick = () => {
+    document.getElementById('otp-wrap').style.display = 'block';
+  };
+  document.getElementById('otp').oninput = (e) => {
+    if (e.target.value === '654321') {
+      document.cookie = 'chola_sid=spa_verify_ok; path=/';
+      window.localStorage.setItem('flutter.LoggedIn', 'true');
+      window.localStorage.setItem('chola_active_tab', 'tab-01');
+      window.location.hash = '#/dashboard';
+      render();
+    }
+  };
+}
+window.addEventListener('hashchange', render);
+render();
+</script>
+</body></html>"""
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(html.encode())
+
+        def log_message(self, *args):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    egress = ScanEgress([f"http://127.0.0.1:{port}/"])
+    proxy = EgressProxy(egress)
+    try:
+        auth = AuthRequirements(
+            auth_type="otp_form",
+            login_url=f"http://127.0.0.1:{port}/#/login",
+            username="7011554991",
+            xpath_of_username_field="//input[@id='mobile']",
+            xpath_of_send_otp_button="//button[@id='send']",
+            xpath_of_otp_field="//input[@id='otp']",
+            xpath_of_submit_button="//*[@role='button' and contains(., 'Verify')]",
+            otp_source="static",
+            otp_code="654321",
+            logged_in_indicator="Welcome Customer",
+            # Explicitly omitted: must verify via post_login_url instead of root '/'
+            session_check_url=None,
+        )
+        session = establish_session(
+            f"http://127.0.0.1:{port}/",
+            auth,
+            egress=egress,
+            egress_proxy=proxy.url,
+            timeout_seconds=15,
+        )
+        assert session is not None
+        assert session.verified is True
+        assert (session.post_login_url or "").endswith("/#/dashboard")
+        assert (session.verify_url or "").endswith("/#/dashboard")
+
+        urls = discover_authenticated_urls(
+            f"http://127.0.0.1:{port}/",
+            session,
+            egress_proxy=proxy.url,
+            timeout_seconds=15,
+        )
+        assert f"http://127.0.0.1:{port}/loans" in urls
+        assert f"http://127.0.0.1:{port}/profile" in urls
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_c1_verify_session_browser_retriggers_flutter_a11y_and_honors_full_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """C1 Playwright E2E: delayed Flutter CanvasKit boot (>3s) mounts flt-semantics-placeholder
+    after initial check; _verify_session_browser periodically re-invokes enable_assistive_login_surface
+    and activates a11y via JS el.click() without capping poll budget at 12s."""
+    pytest.importorskip("playwright.sync_api")
+    import inspect
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from helpers.agent.session_auth import _verify_session_browser
+
+    # Ensure poll deadline honors full timeout_ms (no 12s ceiling)
+    src = inspect.getsource(_verify_session_browser)
+    assert "min(timeout_ms / 1000.0, 12.0)" not in src
+
+    html = """<!doctype html>
+<html><body>
+<div id="root">Loading CanvasKit...</div>
+<script>
+// Simulate Flutter CanvasKit taking 3.5s to mount its 1x1 off-screen semantics placeholder.
+setTimeout(() => {
+  const ph = document.createElement('flt-semantics-placeholder');
+  ph.setAttribute('role', 'button');
+  ph.setAttribute('aria-label', 'Enable accessibility');
+  ph.style.cssText = 'position:fixed;left:-1px;top:-1px;width:1px;height:1px;';
+  ph.addEventListener('click', () => {
+    ph.remove();
+    const sem = document.createElement('flt-semantics');
+    sem.setAttribute('aria-label', 'Welcome Customer Dashboard');
+    document.body.appendChild(sem);
+  });
+  document.body.appendChild(ph);
+}, 3500);
+</script>
+</body></html>"""
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(html.encode())
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    egress = ScanEgress([f"http://127.0.0.1:{port}/"])
+    proxy = EgressProxy(egress)
+    try:
+        sess = CapturedSession(
+            origin=f"http://127.0.0.1:{port}",
+            local_storage={"flutter.LoggedIn": "true"},
+        )
+        _verify_session_browser(
+            sess,
+            f"http://127.0.0.1:{port}/#/dashboard",
+            f"http://127.0.0.1:{port}/#/login",
+            "Welcome Customer",
+            egress_proxy=proxy.url,
+            timeout_seconds=15,
+        )
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_c2_post_otp_slow_hydration_captures_dashboard_and_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """C2 Playwright E2E: slow post-OTP hydration (2.5s async /verify_otp + /session/init)
+    finishes writing storage and navigating to /#/dashboard before login_with_otp_form captures state."""
+    pytest.importorskip("playwright.sync_api")
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    html = """<!doctype html>
+<html><body>
+<div id="app"></div>
+<script>
+const app = document.getElementById('app');
+function render() {
+  if (window.location.hash === '#/dashboard') {
+    app.innerHTML = '<h1>Welcome Hydrated User</h1>';
+    return;
+  }
+  app.innerHTML = `
+    <input id="mobile" type="tel" />
+    <button id="send" type="button">Send OTP</button>
+    <div id="otp-wrap" style="display:none">
+      <input id="otp" maxlength="6" />
+      <button id="verify" type="button">Verify</button>
+    </div>`;
+  document.getElementById('send').onclick = () => {
+    document.getElementById('otp-wrap').style.display = 'block';
+  };
+  document.getElementById('verify').onclick = () => {
+    document.getElementById('verify').remove();
+    // Simulate slow /verify_otp + /bff_api/session/init (~2.5s) before setting storage & hash
+    setTimeout(() => {
+      document.cookie = 'chola_sid=hydrated_cookie_99; path=/';
+      window.localStorage.setItem('flutter.LoggedIn', 'true');
+      window.sessionStorage.setItem('bff_token', 'sess_tok_hydrated');
+      window.location.hash = '#/dashboard';
+      render();
+    }, 2500);
+  };
+}
+window.addEventListener('hashchange', render);
+render();
+</script>
+</body></html>"""
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(html.encode())
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    egress = ScanEgress([f"http://127.0.0.1:{port}/"])
+    proxy = EgressProxy(egress)
+    try:
+        auth = AuthRequirements(
+            auth_type="otp_form",
+            login_url=f"http://127.0.0.1:{port}/#/login",
+            username="7011554991",
+            xpath_of_username_field="//input[@id='mobile']",
+            xpath_of_send_otp_button="//button[@id='send']",
+            xpath_of_otp_field="//input[@id='otp']",
+            xpath_of_submit_button="//button[@id='verify']",
+            otp_source="static",
+            otp_code="123456",
+            logged_in_indicator="Welcome Hydrated User",
+        )
+        sess = login_with_otp_form(
+            f"http://127.0.0.1:{port}/",
+            auth,
+            egress_proxy=proxy.url,
+            timeout_seconds=15,
+        )
+        assert (sess.post_login_url or "").endswith("/#/dashboard")
+        assert sess.local_storage.get("flutter.LoggedIn") == "true"
+        assert sess.session_storage.get("bff_token") == "sess_tok_hydrated"
+        assert "chola_sid=hydrated_cookie_99" in sess.cookie_header
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_c3_single_tab_lock_stripped_and_verify_refreshes_rotated_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    """C3 Unit + Playwright E2E:
+    1) Ephemeral single-tab coordination keys (chola_active_tab, chola_tab_replaced, case-insensitive)
+       are omitted from _playwright_storage_state, _origin_init_storage_js, and storage_init_js.
+    2) _verify_session_browser avoids single-tab kickout and merges refreshed localStorage,
+       sessionStorage, and same-origin rotated Authorization header back onto session."""
+    pytest.importorskip("playwright.sync_api")
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from helpers.agent.session_auth import (
+        _origin_init_storage_js,
+        _playwright_storage_state,
+        _verify_session_browser,
+    )
+
+    unit_sess = CapturedSession(
+        origin="https://www.cholaone.com",
+        local_storage={
+            "flutter.LoggedIn": "true",
+            "chola_active_tab": "old-tab-123",
+            "CHOLA_TAB_REPLACED": "true",
+        },
+        session_storage={
+            "csrf_tok": "abc",
+            "Chola_Active_Tab": "tab-999",
+        },
+    )
+    st = _playwright_storage_state(unit_sess)
+    assert st is not None
+    ls_names = {item["name"] for item in st["origins"][0]["localStorage"]}
+    assert ls_names == {"flutter.LoggedIn"}
+    ss_js = _origin_init_storage_js(unit_sess)
+    assert "csrf_tok" in ss_js
+    assert "Chola_Active_Tab" not in ss_js
+    full_js = unit_sess.storage_init_js()
+    assert "flutter.LoggedIn" in full_js
+    assert "chola_active_tab" not in full_js.lower()
+    assert "chola_tab_replaced" not in full_js.lower()
+
+    html = """<!doctype html>
+<html><body>
+<div id="app">Booting...</div>
+<script>
+// Kick out if stale single-tab lock key was mistakenly seeded into this fresh browser!
+if (localStorage.getItem('chola_active_tab') || localStorage.getItem('chola_tab_replaced')) {
+  window.location.href = '/#/login';
+} else {
+  // Simulate /bff_api/session/init rotating tokens and sending a fresh same-origin Authorization header
+  fetch('/bff_api/session/init', {
+    headers: { 'Authorization': 'Bearer rotated_same_origin_jwt_v2' }
+  }).then(() => {
+    localStorage.setItem('flutter.authToken', 'rotated_ls_token_v2');
+    localStorage.setItem('chola_active_tab', 'verify-browser-tab');
+    sessionStorage.setItem('bff_csrf', 'rotated_ss_csrf_v2');
+    document.getElementById('app').innerHTML = '<h1>Welcome Rotated Session</h1>';
+  });
+}
+</script>
+</body></html>"""
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/bff_api/session/init":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(html.encode())
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    egress = ScanEgress([f"http://127.0.0.1:{port}/"])
+    proxy = EgressProxy(egress)
+    try:
+        sess = CapturedSession(
+            origin=f"http://127.0.0.1:{port}",
+            local_storage={
+                "flutter.LoggedIn": "true",
+                "flutter.authToken": "old_ls_token_v1",
+                "chola_active_tab": "browser-1-lock",
+                "chola_tab_replaced": "1",
+            },
+            session_storage={"bff_csrf": "old_ss_csrf_v1"},
+            extra_headers={"Authorization": "Bearer old_jwt_v1"},
+        )
+        _verify_session_browser(
+            sess,
+            f"http://127.0.0.1:{port}/#/dashboard",
+            f"http://127.0.0.1:{port}/#/login",
+            "Welcome Rotated Session",
+            egress_proxy=proxy.url,
+            timeout_seconds=15,
+        )
+        assert sess.local_storage.get("flutter.authToken") == "rotated_ls_token_v2"
+        assert sess.session_storage.get("bff_csrf") == "rotated_ss_csrf_v2"
+        assert sess.extra_headers.get("Authorization") == "Bearer rotated_same_origin_jwt_v2"
+        # Newly created verify-browser tab lock must NOT overwrite/contaminate seedable storage
+        assert sess.local_storage.get("chola_active_tab") != "verify-browser-tab"
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_c4_discover_authenticated_urls_preserves_hash_routes_and_seeds_canvaskit_spa(monkeypatch: pytest.MonkeyPatch) -> None:
+    """C4 Playwright E2E:
+    1) Flutter CanvasKit SPA with ZERO <a> tags still returns sanitized post_login_url (#/dashboard).
+    2) Safe hash routes (#/loans, #/profile?token=SECRET -> #/profile) are preserved while
+       OAuth token fragments (#access_token=LEAK) and non-route anchors (#section) are stripped.
+    3) JSON verify_url (/api/me) and login URLs are never injected as HTML seeds."""
+    pytest.importorskip("playwright.sync_api")
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from helpers.agent.session_auth import discover_authenticated_urls
+
+    mode = {"page": "canvaskit"}
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/api/me":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"user":"alice"}')
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            if mode["page"] == "canvaskit":
+                # Zero <a> or <form> tags — pure canvas SPA
+                self.wfile.write(b"<!doctype html><html><body><canvas id='flt'></canvas></body></html>")
+            else:
+                self.wfile.write(
+                    b"""<!doctype html><html><body>
+                    <a href="#/loans">Loans</a>
+                    <a href="#/profile?token=SECRET_FRAG_TOKEN">Profile</a>
+                    <a href="#access_token=LEAKED_OAUTH">Bad Fragment</a>
+                    <a href="#section-top">Anchor</a>
+                    </body></html>"""
+                )
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    egress = ScanEgress([f"http://127.0.0.1:{port}/"])
+    proxy = EgressProxy(egress)
+    base = f"http://127.0.0.1:{port}"
+    try:
+        # 1) Pure CanvasKit SPA with 0 links -> must still return sanitized post_login_url!
+        canvas_sess = CapturedSession(
+            origin=base,
+            cookie_header="sid=ok",
+            post_login_url=f"{base}/#/dashboard?jwt=SECRET_QUERY",
+            verify_url=f"{base}/api/me",
+        )
+        urls_canvas = discover_authenticated_urls(f"{base}/", canvas_sess, egress_proxy=proxy.url, timeout_seconds=10)
+        assert f"{base}/#/dashboard" in urls_canvas
+        assert all("SECRET_QUERY" not in u for u in urls_canvas)
+        assert f"{base}/api/me" not in urls_canvas
+
+        # 2) SPA with hash links -> safe hash routes preserved, token/anchor fragments stripped
+        mode["page"] = "hash_links"
+        hash_sess = CapturedSession(
+            origin=base,
+            cookie_header="sid=ok",
+            post_login_url=f"{base}/#/dashboard",
+            verify_url=f"{base}/#/home",
+        )
+        urls_hash = discover_authenticated_urls(f"{base}/", hash_sess, egress_proxy=proxy.url, timeout_seconds=10)
+        assert f"{base}/#/dashboard" in urls_hash
+        assert f"{base}/#/home" in urls_hash
+        assert f"{base}/#/loans" in urls_hash
+        assert f"{base}/#/profile" in urls_hash
+        assert all("SECRET_FRAG_TOKEN" not in u for u in urls_hash)
+        assert all("LEAKED_OAUTH" not in u for u in urls_hash)
+        assert all("#section-top" not in u for u in urls_hash)
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_c5_nuclei_template_storage_seed_path_a11y_click_and_case_insensitive_headers() -> None:
+    """C5 + D3 Unit:
+    1) Storage injection navigates to lightweight same-origin /robots.txt (NOT about:blank, which
+       Nuclei v3.4.x rejects with -32000 Cannot navigate to invalid URL /about:blank) -> waitload ->
+       script (no single-tab lock keys) -> target_url -> waitload so Chromium loads SPA from frame 0.
+    2) Targeting /robots.txt itself switches seed path to /favicon.ico so target_url still reloads.
+    3) extract_html=True runs a safe flt-semantics-placeholder click script right before extract_html.
+    4) materialize_session_template checks headers case-insensitively and preserves all security invariants."""
+    sess = CapturedSession(
+        origin="https://www.cholaone.com",
+        cookie_header="chola_sid=secret_cookie_123",
+        extra_headers={"Authorization": "Bearer secret_jwt_456"},
+        local_storage={
+            "flutter.LoggedIn": "true",
+            "chola_active_tab": "stale_tab_lock",
+            "chola_tab_replaced": "true",
+        },
+    )
+    tpl = build_session_nuclei_template(
+        sess,
+        "https://www.cholaone.com/login#/dashboard",
+        extract_html=True,
+        placeholder=False,
+    )
+    ok, reason = validate_nuclei_yaml(tpl)
+    assert ok, reason
+    parsed = yaml.safe_load(tpl)
+    steps = parsed["headless"][0]["steps"]
+
+    nav_urls = [s["args"]["url"] for s in steps if s.get("action") == "navigate"]
+    assert nav_urls == [
+        "https://www.cholaone.com/robots.txt",
+        "https://www.cholaone.com/login#/dashboard",
+    ]
+    assert "about:blank" not in nav_urls
+
+    # Targeting /robots.txt switches seed URL to /favicon.ico
+    tpl_robots = yaml.safe_load(
+        build_session_nuclei_template(sess, "https://www.cholaone.com/robots.txt", extract_html=False)
+    )
+    robots_navs = [s["args"]["url"] for s in tpl_robots["headless"][0]["steps"] if s.get("action") == "navigate"]
+    assert robots_navs == [
+        "https://www.cholaone.com/favicon.ico",
+        "https://www.cholaone.com/robots.txt",
+    ]
+
+    # Storage script runs BEFORE target_url navigation and omits tab lock keys
+    storage_scripts = [
+        s["args"]["code"]
+        for s in steps
+        if s.get("action") == "script" and "localStorage.setItem" in (s.get("args", {}).get("code") or "")
+    ]
+    assert len(storage_scripts) == 1
+    assert "flutter.LoggedIn" in storage_scripts[0]
+    assert "chola_active_tab" not in storage_scripts[0]
+    assert "chola_tab_replaced" not in storage_scripts[0]
+
+    # Flutter a11y click script runs right before extract_html
+    script_names = [s.get("name") for s in steps if s.get("action") == "script" and s.get("name")]
+    assert script_names == ["enable_flutter_a11y", "extract_html"]
+    a11y_step = next(s for s in steps if s.get("name") == "enable_flutter_a11y")
+    assert "flt-semantics-placeholder" in a11y_step["args"]["code"]
+    extract_step = next(s for s in steps if s.get("name") == "extract_html")
+    assert "dast-a11y-text" in extract_step["args"]["code"]
+    assert "shadowRoot" in extract_step["args"]["code"]
+
+    # Case-insensitive header deduplication in materialize_session_template
+    from helpers.agent.session_auth import _header_placeholder
+
+    llm_lowercase_hdr = yaml.safe_dump(
+        {
+            "id": "probe",
+            "info": {"name": "probe", "author": "pdteam", "severity": "high"},
+            "headless": [
+                {
+                    "steps": [
+                        {"action": "setheader", "args": {"part": "request", "key": "cookie", "value": COOKIE_PLACEHOLDER}},
+                        {"action": "setheader", "args": {"part": "request", "key": "authorization", "value": _header_placeholder("Authorization")}},
+                        {"action": "navigate", "args": {"url": "https://www.cholaone.com/login#/dashboard"}},
+                    ]
+                }
+            ],
+        },
+        sort_keys=False,
+    )
+    mat = yaml.safe_load(materialize_session_template(llm_lowercase_hdr, sess))
+    mat_steps = mat["headless"][0]["steps"]
+    auth_hdrs = [
+        s for s in mat_steps
+        if s.get("action") == "setheader" and str(s["args"].get("key", "")).lower() == "authorization"
+    ]
+    assert len(auth_hdrs) == 1
+    assert auth_hdrs[0]["args"]["value"] == "Bearer secret_jwt_456"
+    # Re-injected storage seeds via /robots.txt (never about:blank) before target_url
+    mat_navs = [s["args"]["url"] for s in mat_steps if s.get("action") == "navigate"]
+    assert "about:blank" not in mat_navs
+    assert "https://www.cholaone.com/robots.txt" in mat_navs
+    assert mat_navs.index("https://www.cholaone.com/robots.txt") < mat_navs.index(
+        "https://www.cholaone.com/login#/dashboard"
+    )
+
+
+def test_d1_d2_hash_routed_login_shell_path_not_treated_as_login_redirect(monkeypatch: pytest.MonkeyPatch) -> None:
+    """D1 + D2 Unit:
+    - Hash-routed SPAs served at /login (e.g. CholaOne https://www.cholaone.com/login#/dashboard)
+      must NOT be classified as login redirects by _is_login_redirect or _route_looks_like_login.
+    - /login#/login and /login#/otp MUST still be classified as login routes.
+    - verify_session falls back from bare root session_check_url to non-login post_login_url when
+      root redirects to /#/login, while still failing closed if post_login_url fails."""
+    from helpers.agent import session_auth as sa
+
+    login_url = "https://www.cholaone.com/login#/login"
+    # Authenticated hash route under /login shell path -> NOT login!
+    assert sa._is_login_redirect("https://www.cholaone.com/", "https://www.cholaone.com/login#/dashboard", login_url) is False
+    assert sa._is_login_redirect("https://www.cholaone.com/login#/dashboard", "https://www.cholaone.com/login#/dashboard", login_url) is False
+    assert sa._route_looks_like_login("https://www.cholaone.com/login#/dashboard") is False
+
+    # Actual login/OTP hash routes -> STILL login!
+    assert sa._is_login_redirect("https://www.cholaone.com/", "https://www.cholaone.com/login#/login", login_url) is True
+    assert sa._is_login_redirect("https://www.cholaone.com/", "https://www.cholaone.com/login#/otp", login_url) is True
+    assert sa._is_login_redirect("https://www.cholaone.com/", "https://www.cholaone.com/#/login", login_url) is True
+    assert sa._route_looks_like_login("https://www.cholaone.com/login#/login") is True
+    assert sa._route_looks_like_login("https://www.cholaone.com/login#/otp") is True
+    # Non-hash-route /login or /login#anchor -> STILL login!
+    assert sa._is_login_redirect("https://www.cholaone.com/", "https://www.cholaone.com/login", None) is True
+    assert sa._route_looks_like_login("https://www.cholaone.com/login#top") is True
+
+    # D2: bare-root session_check_url fallback to post_login_url
+    calls: list[str] = []
+
+    def fake_verify_browser(sess, chk_url, l_url, ind, *, egress_proxy, timeout_seconds=25):
+        calls.append(chk_url)
+        if chk_url == "https://www.cholaone.com/":
+            raise DastAuthError("Session verification failed: https://www.cholaone.com/ redirected to login (https://www.cholaone.com/#/login).")
+
+    monkeypatch.setattr(sa, "_verify_session_browser", fake_verify_browser)
+    sess = CapturedSession(
+        origin="https://www.cholaone.com",
+        local_storage={"flutter.LoggedIn": "true"},
+        post_login_url="https://www.cholaone.com/login#/dashboard",
+    )
+    auth = AuthRequirements(
+        auth_type="otp_form",
+        otp_source="interactive",
+        login_url=login_url,
+        session_check_url="https://www.cholaone.com/",
+        logged_in_indicator="Welcome",
+    )
+    sa.verify_session(sess, auth, "https://www.cholaone.com/", egress=None, egress_proxy="socks5://127.0.0.1:9999")  # type: ignore[arg-type]
+    assert calls == ["https://www.cholaone.com/", "https://www.cholaone.com/login#/dashboard"]
+    assert sess.verified is True
+    assert sess.verify_url == "https://www.cholaone.com/login#/dashboard"
+
+
+def test_h1_h4_h7_noise_cookies_totp_rollover_and_apex_www_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """H1/H4/H7 Unit:
+    - H1: _auth_state_changed ignores analytics cookies (_ga, _gid, _fbp, AWSALB) and non-auth storage noise.
+    - H4: generate_totp waits when remaining window <= 8.0s and skips waiting when > 8.0s.
+    - H7: _allowed_origin_keys and _select_session_check_url accept apex <-> www. same-site redirects."""
+    from helpers.agent import session_auth as sa
+
+    # H1: analytics cookies and non-auth localStorage keys do NOT count as auth state change
+    assert sa._auth_state_changed(
+        pre_cookies="existing=1",
+        post_cookies="existing=1; _ga=GA1.1.123; _gid=GA1.1.456; _fbp=fb.1; AWSALB=lb1",
+        pre_ls={"theme": "light"},
+        post_ls={"theme": "dark", "chola_active_tab": "t2"},
+        pre_ss={},
+        post_ss={"ui_step": "2"},
+        pre_headers={},
+        post_headers={},
+        auth_storage_keys_only=True,
+    ) is False
+
+    # Real auth cookie / token storage DOES count as auth state change
+    assert sa._auth_state_changed(
+        pre_cookies="",
+        post_cookies="chola_sid=real_session_cookie",
+        pre_ls={},
+        post_ls={},
+        pre_ss={},
+        post_ss={},
+        pre_headers={},
+        post_headers={},
+        auth_storage_keys_only=True,
+    ) is True
+    assert sa._auth_state_changed(
+        pre_cookies="",
+        post_cookies="",
+        pre_ls={},
+        post_ls={"flutter.LoggedIn": "true"},
+        pre_ss={},
+        post_ss={},
+        pre_headers={},
+        post_headers={},
+        auth_storage_keys_only=True,
+    ) is True
+
+    # H4: TOTP 8.0s rollover safety margin
+    slept: list[float] = []
+    # t = 23.0 -> remaining = 7.0s (<= 8.0s) -> must sleep!
+    monkeypatch.setattr(sa.time, "time", lambda: 23.0)
+    monkeypatch.setattr(sa.time, "sleep", lambda s: slept.append(s))
+    code1 = generate_totp("JBSWY3DPEHPK3PXP")
+    assert len(code1) == 6 and code1.isdigit()
+    assert len(slept) == 1 and slept[0] >= 7.0
+
+    # t = 15.0 -> remaining = 15.0s (> 8.0s) -> no sleep!
+    slept.clear()
+    monkeypatch.setattr(sa.time, "time", lambda: 15.0)
+    code2 = generate_totp("JBSWY3DPEHPK3PXP")
+    assert len(code2) == 6 and code2.isdigit()
+    assert slept == []
+
+    # H7: apex <-> www. same-site origin matching
+    apex_keys = sa._allowed_origin_keys("https://cholaone.com/", None)
+    assert ("https", "cholaone.com", 443) in apex_keys
+    assert ("https", "www.cholaone.com", 443) in apex_keys
+    www_keys = sa._allowed_origin_keys("https://www.cholaone.com/", None)
+    assert ("https", "cholaone.com", 443) in www_keys
+
+    auth = AuthRequirements(
+        auth_type="otp_form",
+        login_url="https://cholaone.com/#/login",
+        logged_in_indicator="Welcome",
+    )
+    www_sess = CapturedSession(
+        origin="https://www.cholaone.com",
+        local_storage={"flutter.LoggedIn": "true"},
+        post_login_url="https://www.cholaone.com/#/dashboard",
+    )
+    assert sa._select_session_check_url("https://cholaone.com/", auth, www_sess) == "https://www.cholaone.com/#/dashboard"
+
+
+def test_h1_h2_h7_interactive_retry_with_mpin_resend_and_deferred_mark_verified(monkeypatch: pytest.MonkeyPatch) -> None:
+    """H1/H2/H7 Playwright E2E:
+    - H1: analytics cookies written during wait_for_otp do not mask a rejected OTP.
+    - H2: interactive mode retries Attempt 2 EVEN WHEN has_mpin=True and clicks Resend OTP.
+    - H7: mark_result(..., 'verified') is NOT called inside login_with_otp_form; it is called
+          ONLY after verify_session succeeds in establish_session (and marked 'failed' if verify fails)."""
+    pytest.importorskip("playwright.sync_api")
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from helpers.agent.session_auth import establish_session
+
+    state = {"resend_clicks": 0, "verify_fail": False}
+
+    html = """<!doctype html>
+<html><body>
+<div id="app"></div>
+<script>
+const app = document.getElementById('app');
+function render() {
+  if (window.location.hash === '#/dashboard') {
+    app.innerHTML = '<h1>Welcome MPIN User</h1>';
+    return;
+  }
+  app.innerHTML = `
+    <input id="mobile" type="tel" />
+    <button id="send" type="button">Send OTP</button>
+    <div id="otp-wrap" style="display:none">
+      <input id="otp" maxlength="6" />
+      <button id="verify" type="button">Verify OTP</button>
+      <button id="resend" type="button" style="display:none">Resend OTP</button>
+      <div id="err"></div>
+    </div>
+    <div id="mpin-wrap" style="display:none">
+      <input id="mpin" maxlength="4" />
+      <button id="mpin-submit" type="button">Login MPIN</button>
+    </div>`;
+  document.getElementById('send').onclick = () => {
+    document.getElementById('otp-wrap').style.display = 'block';
+    // Simulate analytics cookie arriving while waiting for live OTP
+    setTimeout(() => { document.cookie = '_ga=GA1.2.999999; path=/'; document.cookie = 'AWSALB=lb999; path=/'; }, 200);
+  };
+  document.getElementById('resend').onclick = () => {
+    fetch('/resend-ping');
+  };
+  document.getElementById('verify').onclick = () => {
+    const code = document.getElementById('otp').value;
+    if (code === '888888') {
+      document.getElementById('otp-wrap').style.display = 'none';
+      document.getElementById('mpin-wrap').style.display = 'block';
+    } else {
+      document.getElementById('err').textContent = 'Invalid OTP';
+      document.getElementById('resend').style.display = 'inline-block';
+    }
+  };
+  document.getElementById('mpin-submit').onclick = () => {
+    if (document.getElementById('mpin').value === '4321') {
+      document.cookie = 'chola_sid=mpin_retry_ok; path=/';
+      window.localStorage.setItem('flutter.LoggedIn', 'true');
+      window.location.hash = '#/dashboard';
+      render();
+    }
+  };
+}
+window.addEventListener('hashchange', render);
+render();
+</script>
+</body></html>"""
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/resend-ping":
+                state["resend_clicks"] += 1
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            if state["verify_fail"] and self.path == "/verify-fail":
+                self.wfile.write(b"<!doctype html><html><body>No indicator here</body></html>")
+                return
+            self.wfile.write(html.encode())
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    class _Store:
+        def __init__(self, codes: list[str]) -> None:
+            self._codes = codes
+            self.attempts: list[int] = []
+            self.results: list[tuple[str, str, str]] = []
+
+        def has_existing_challenge(self, scan_id: object, task_id: object) -> bool:
+            return False
+
+        def create_challenge(self, **kwargs: object) -> dict[str, object]:
+            att = int(kwargs.get("attempt", 1))
+            self.attempts.append(att)
+            return {"challenge_id": f"chg-{att}", "status": "pending", "attempt": att, "max_attempts": 2}
+
+        def wait_for_otp(self, challenge_id: str, **kwargs: object) -> str:
+            time.sleep(0.35)
+            return self._codes[0 if challenge_id == "chg-1" else 1]
+
+        def mark_result(self, challenge_id: str, status: str, reason: str = "") -> None:
+            self.results.append((challenge_id, status, reason))
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    egress = ScanEgress([f"http://127.0.0.1:{port}/"])
+    proxy = EgressProxy(egress)
+    try:
+        auth = AuthRequirements(
+            auth_type="otp_form",
+            login_url=f"http://127.0.0.1:{port}/#/login",
+            username="7011554991",
+            xpath_of_username_field="//input[@id='mobile']",
+            xpath_of_send_otp_button="//button[@id='send']",
+            xpath_of_otp_field="//input[@id='otp']",
+            xpath_of_submit_button="//button[@id='verify']",
+            xpath_of_mpin_field="//input[@id='mpin']",
+            xpath_of_mpin_submit_button="//button[@id='mpin-submit']",
+            mpin="4321",
+            otp_source="interactive",
+            logged_in_indicator="Welcome MPIN User",
+        )
+        # 1) login_with_otp_form retries Attempt 2 despite has_mpin=True & analytics cookies,
+        #    clicks Resend OTP, succeeds, and does NOT prematurely call mark_result('verified')!
+        store1 = _Store(["111111", "888888"])
+        sess1 = login_with_otp_form(
+            f"http://127.0.0.1:{port}/",
+            auth,
+            egress_proxy=proxy.url,
+            timeout_seconds=12,
+            otp_store=store1,
+            scan_id=101,
+            team_id=1,
+            task_id="t1",
+            interactive_timeout_seconds=15,
+        )
+        assert store1.attempts == [1, 2]
+        assert state["resend_clicks"] >= 1
+        assert ("chg-1", "failed", "OTP not accepted") in store1.results
+        assert not any(st == "verified" for _, st, _ in store1.results)
+        assert sess1.challenge_id == "chg-2"
+
+        # 2) establish_session marks 'verified' ONLY after verify_session succeeds
+        store2 = _Store(["111111", "888888"])
+        sess2 = establish_session(
+            f"http://127.0.0.1:{port}/",
+            auth,
+            egress=egress,
+            egress_proxy=proxy.url,
+            timeout_seconds=12,
+            otp_store=store2,
+            scan_id=102,
+            team_id=1,
+            task_id="t2",
+            interactive_timeout_seconds=15,
+        )
+        assert sess2 is not None and sess2.verified is True
+        assert ("chg-2", "verified", "") in store2.results
+
+        # 3) If verify_session fails, establish_session marks challenge 'failed' (never 'verified')
+        state["verify_fail"] = True
+        store3 = _Store(["111111", "888888"])
+        bad_verify_auth = auth.model_copy(
+            update={"session_check_url": f"http://127.0.0.1:{port}/verify-fail"}
+        )
+        with pytest.raises(DastAuthError):
+            establish_session(
+                f"http://127.0.0.1:{port}/",
+                bad_verify_auth,
+                egress=egress,
+                egress_proxy=proxy.url,
+                timeout_seconds=10,
+                otp_store=store3,
+                scan_id=103,
+                team_id=1,
+                task_id="t3",
+                interactive_timeout_seconds=15,
+            )
+        assert not any(st == "verified" for _, st, _ in store3.results)
+        assert any(cid == "chg-2" and st == "failed" for cid, st, _ in store3.results)
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_h3_h4_disabled_verify_auto_submit_and_split_otp_boxes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """H3/H4 Playwright E2E: split 6-box OTP auto-submits on digit 6 while disabling Verify
+    button during a 1.1s async check (within 1.5s grace_deadline); Verify is NEVER force-clicked."""
+    pytest.importorskip("playwright.sync_api")
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    verify_clicks = {"count": 0}
+
+    html = """<!doctype html>
+<html><body>
+<div id="app"></div>
+<script>
+const app = document.getElementById('app');
+function render() {
+  if (window.location.hash === '#/dashboard') {
+    app.innerHTML = '<h1>Welcome Split AutoSubmit</h1>';
+    return;
+  }
+  app.innerHTML = `
+    <input id="mobile" type="tel" />
+    <button id="send" type="button">Send OTP</button>
+    <div id="otp-wrap" style="display:none">
+      <div class="otp-boxes">
+        <input class="otp-digit" maxlength="1" />
+        <input class="otp-digit" maxlength="1" />
+        <input class="otp-digit" maxlength="1" />
+        <input class="otp-digit" maxlength="1" />
+        <input class="otp-digit" maxlength="1" />
+        <input class="otp-digit" maxlength="1" />
+      </div>
+      <button id="verify" type="button">Verify</button>
+    </div>`;
+  document.getElementById('send').onclick = () => {
+    document.getElementById('otp-wrap').style.display = 'block';
+  };
+  const btn = document.getElementById('verify');
+  btn.onclick = () => {
+    fetch('/verify-clicked');
+  };
+  const boxes = Array.from(document.querySelectorAll('.otp-digit'));
+  boxes.forEach((box) => {
+    box.addEventListener('input', () => {
+      const val = boxes.map(b => b.value).join('');
+      if (val === '246810') {
+        btn.disabled = true;
+        btn.setAttribute('aria-disabled', 'true');
+        btn.setAttribute('aria-busy', 'true');
+        setTimeout(() => {
+          document.cookie = 'chola_sid=split_autosubmit_ok; path=/';
+          window.localStorage.setItem('flutter.LoggedIn', 'true');
+          window.location.hash = '#/dashboard';
+          render();
+        }, 1100);
+      }
+    });
+  });
+}
+window.addEventListener('hashchange', render);
+render();
+</script>
+</body></html>"""
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/verify-clicked":
+                verify_clicks["count"] += 1
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(html.encode())
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    egress = ScanEgress([f"http://127.0.0.1:{port}/"])
+    proxy = EgressProxy(egress)
+    try:
+        auth = AuthRequirements(
+            auth_type="otp_form",
+            login_url=f"http://127.0.0.1:{port}/#/login",
+            username="7011554991",
+            xpath_of_username_field="//input[@id='mobile']",
+            xpath_of_send_otp_button="//button[@id='send']",
+            xpath_of_otp_field="//input[@class='otp-digit']",
+            xpath_of_submit_button="//button[@id='verify']",
+            otp_source="static",
+            otp_code="246810",
+            logged_in_indicator="Welcome Split AutoSubmit",
+        )
+        sess = login_with_otp_form(
+            f"http://127.0.0.1:{port}/",
+            auth,
+            egress_proxy=proxy.url,
+            timeout_seconds=15,
+        )
+        assert "chola_sid=split_autosubmit_ok" in sess.cookie_header
+        assert (sess.post_login_url or "").endswith("/#/dashboard")
+        assert verify_clicks["count"] == 0
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_password_form_autodetect_stateful_tokenlogin_and_double_slash_portal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unified password login:
+    1) Auto-detects username/password/submit fields when XPaths are omitted on an Apache-Wicket-style
+       stateful ``/csr/mpts/auth/tokenlogin?0`` form with hidden CSRF token + JSESSIONID cookie.
+    2) Preserves double-slash paths (``/integratedIssuing-agentPortal//mpts/eis/app``) and handles
+       special-character passwords (``:``, ``#``, quotes) safely in both Playwright and YAML templates.
+    3) Fails closed on wrong password and never leaks the password in error messages.
+    """
+    pytest.importorskip("playwright.sync_api")
+    import threading
+    import urllib.parse
+    import yaml
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from helpers.agent.session_auth import discover_authenticated_urls, establish_session
+    from helpers.checks.nuclei.construct_temp import construct_login_template
+
+    special_pw = 'R@nd0m:Pass#1"\' '
+
+    class _PortalHandler(BaseHTTPRequestHandler):
+        def _has_cookie(self, name: str, val: str) -> bool:
+            return f"{name}={val}" in (self.headers.get("Cookie") or "")
+
+        def do_GET(self) -> None:
+            if self.path.startswith("/csr/mpts/auth/tokenlogin"):
+                html = """<!doctype html><html><body>
+                <h2>CSR Token Login</h2>
+                <form method="POST" action="/csr/mpts/auth/tokenlogin?0-1.IFormSubmitListener-loginForm">
+                  <input type="hidden" name="csrf_tok" value="wicket_csrf_99"/>
+                  <input type="text" name="userId" placeholder="User ID"/>
+                  <input type="password" name="password" placeholder="Password"/>
+                  <button type="submit">Log In</button>
+                </form></body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html.encode())
+                return
+
+            if self.path.startswith("/csr/mpts/home"):
+                if not self._has_cookie("JSESSIONID", "csr_sess_ok"):
+                    self.send_response(302)
+                    self.send_header("Location", "/csr/mpts/auth/tokenlogin?1")
+                    self.end_headers()
+                    return
+                html = """<!doctype html><html><body>
+                <h1>CSR Dashboard</h1>
+                <a href="/csr/mpts/customers?2">Customers</a>
+                <a href="/csr/mpts/cards?2">Cards</a>
+                </body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html.encode())
+                return
+
+            if self.path == "/integratedIssuing-agentPortal//mpts/eis/app":
+                if self._has_cookie("AGT_SID", "agt_sess_ok"):
+                    html = """<!doctype html><html><body>
+                    <h1>Agent Portal Home</h1>
+                    <a href="/integratedIssuing-agentPortal//mpts/eis/issuance">Issuance</a>
+                    </body></html>"""
+                else:
+                    html = """<!doctype html><html><body>
+                    <h2>Agent Login</h2>
+                    <form method="POST" action="/integratedIssuing-agentPortal//mpts/eis/login">
+                      <input type="text" id="agt_user" name="uid"/>
+                      <input type="password" id="agt_pass" name="pwd"/>
+                      <button type="submit" id="agt_btn">Sign In</button>
+                    </form></body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(html.encode())
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            n = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(n).decode("utf-8", errors="replace")
+            form = urllib.parse.parse_qs(body, keep_blank_values=True)
+            if self.path.startswith("/csr/mpts/auth/tokenlogin"):
+                uid = (form.get("userId") or [""])[0]
+                pw = (form.get("password") or [""])[0]
+                csrf = (form.get("csrf_tok") or [""])[0]
+                if uid == "Infosec" and pw == special_pw and csrf == "wicket_csrf_99":
+                    self.send_response(302)
+                    self.send_header("Set-Cookie", "JSESSIONID=csr_sess_ok; Path=/; HttpOnly")
+                    self.send_header("Location", "/csr/mpts/home?1")
+                    self.end_headers()
+                    return
+                self.send_response(302)
+                self.send_header("Location", "/csr/mpts/auth/tokenlogin?1")
+                self.end_headers()
+                return
+
+            if self.path == "/integratedIssuing-agentPortal//mpts/eis/login":
+                uid = (form.get("uid") or [""])[0]
+                pw = (form.get("pwd") or [""])[0]
+                if uid == "Viman" and pw == special_pw:
+                    self.send_response(302)
+                    self.send_header("Set-Cookie", "AGT_SID=agt_sess_ok; Path=/")
+                    self.send_header("Location", "/integratedIssuing-agentPortal//mpts/eis/app")
+                    self.end_headers()
+                    return
+                self.send_response(302)
+                self.send_header("Location", "/integratedIssuing-agentPortal//mpts/eis/app")
+                self.end_headers()
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _PortalHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    base = f"http://127.0.0.1:{port}"
+    egress = ScanEgress([f"{base}/"])
+    proxy = EgressProxy(egress)
+    try:
+        # 1) Stateful ?0 tokenlogin with BLANK XPaths (auto-detect) and optional indicator omitted
+        csr_auth = AuthRequirements(
+            auth_type="password",
+            login_url=f"{base}/csr/mpts/auth/tokenlogin?0",
+            username="Infosec",
+            password=special_pw,
+        )
+        csr_sess = establish_session(
+            f"{base}/csr/mpts/auth/tokenlogin?0",
+            csr_auth,
+            egress=egress,
+            egress_proxy=proxy.url,
+            timeout_seconds=20,
+        )
+        assert csr_sess is not None and csr_sess.verified
+        assert "JSESSIONID=csr_sess_ok" in csr_sess.cookie_header
+        assert (csr_sess.post_login_url or "").startswith(f"{base}/csr/mpts/home")
+        csr_urls = discover_authenticated_urls(f"{base}/csr/mpts/home?1", csr_sess, egress_proxy=proxy.url, timeout_seconds=15)
+        assert any("/csr/mpts/customers" in u for u in csr_urls)
+
+        # 2) Double-slash portal path with explicit XPaths + optional logged_in_indicator
+        agt_auth = AuthRequirements(
+            auth_type="password",
+            login_url=f"{base}/integratedIssuing-agentPortal//mpts/eis/app",
+            username="Viman",
+            password=special_pw,
+            xpath_of_username_field="//*[@id='agt_user']",
+            xpath_of_password_field="//*[@id='agt_pass']",
+            xpath_of_submit_button="//*[@id='agt_btn']",
+            logged_in_indicator="Agent Portal Home",
+        )
+        agt_sess = establish_session(
+            f"{base}/integratedIssuing-agentPortal//mpts/eis/app",
+            agt_auth,
+            egress=egress,
+            egress_proxy=proxy.url,
+            timeout_seconds=20,
+        )
+        assert agt_sess is not None and agt_sess.verified
+        assert "AGT_SID=agt_sess_ok" in agt_sess.cookie_header
+
+        # 3) Wrong password fails closed and never leaks password
+        bad_pw = "WrongSecretPass:999#!"
+        bad_auth = AuthRequirements(
+            auth_type="password",
+            login_url=f"{base}/csr/mpts/auth/tokenlogin?0",
+            username="Infosec",
+            password=bad_pw,
+        )
+        with pytest.raises(DastAuthError) as exc_info:
+            establish_session(
+                f"{base}/csr/mpts/auth/tokenlogin?0",
+                bad_auth,
+                egress=egress,
+                egress_proxy=proxy.url,
+                timeout_seconds=15,
+            )
+        assert bad_pw not in str(exc_info.value)
+
+        # 4) Legacy YAML builder stays valid YAML even with special characters
+        rendered = construct_login_template(agt_auth)
+        parsed_yaml = yaml.safe_load(rendered)
+        assert isinstance(parsed_yaml, dict)
+        assert parsed_yaml["headless"][0]["steps"][0]["args"]["url"] == agt_auth.login_url
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_cookie_scope_keeps_path_scoped_session_and_logout_is_not_success() -> None:
+    """JSESSIONID Path=/csr must be queried with the live page URL, not the bare origin."""
+
+    class _Page:
+        url = "https://bank.example/csr/mpts/app/InstitutionSelection?1"
+
+    urls = _cookie_scope_urls(_Page(), ["https://bank.example"])
+    assert urls[0] == "https://bank.example"
+    assert urls[-1] == _Page.url
+    assert _route_looks_like_logout(
+        "https://bank.example/integratedIssuing-agentPortal//mpts/eis/app/logoutformsubmit"
+    )
+    assert not _route_looks_like_logout(
+        "https://bank.example/csr/mpts/app/InstitutionSelection?1"
+    )
+
 
 
 

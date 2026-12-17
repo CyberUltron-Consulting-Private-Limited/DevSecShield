@@ -76,7 +76,7 @@ def test_ntia_passes_on_rich_inventory() -> None:
     assert by_id["NTIA-7"] == "pass"
     assert by_id["NTIA-8"] == "na"  # recommended, not a minimum element (M5)
     assert by_id["NTIA-9"] == "na"  # recommended, not a minimum element (M5)
-    assert by_id["NTIA-10"] == "pass"  # vuln_scanner
+    assert by_id["NTIA-10"] == "na"  # not a minimum element (QA round 4 q2 m4-3)
 
 
 def test_ntia_missing_hash_is_recommended_not_scored() -> None:

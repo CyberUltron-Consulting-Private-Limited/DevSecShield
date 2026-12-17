@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from backend.utilities.dashboard.bom_risk_score import cbom_finding_risk_score
+from backend.utilities.cvss.assess import attach_cvss
 from backend.utilities.dashboard.finding_metrics import get_issue_status_metrics
 from backend.utilities.dashboard.remediation_metrics import get_remediation_metrics
 from backend.utilities.dashboard.scan import generate_scan_dashboard
@@ -35,13 +35,13 @@ def _finding(row: dict, index: int, team: dict | None) -> dict:
     from backend.utilities.cbom_sources.cbom_rows import display_row
 
     shown = display_row(_display_row(row))
-    return {
+    out = {
         "id": str(shown.get("bom_ref") or f"ci-{index}"),
         "bom_ref": shown.get("bom_ref") or None,
         "title": shown.get("title") or "",
         "description": shown.get("description") or "",
         "impact": shown.get("impact") or "low",  # findings only reach here; a legacy one without impact is Low
-        "risk_score": cbom_finding_risk_score(shown),
+        "risk_score": 0.0,
         "status": "not_started",
         "compliance_controls": shown.get("compliance_controls") or [],
         "owasp_top_10": shown.get("owasp_top_10") or [],
@@ -73,6 +73,8 @@ def _finding(row: dict, index: int, team: dict | None) -> dict:
         "snippet_note": shown.get("snippet_note"),
         "weak": bool(shown.get("weak")),
     }
+    attach_cvss("cbom", shown, out)
+    return out
 
 
 def project_cbom_ci_page(run: dict, *, team: dict | None) -> dict | None:

@@ -278,7 +278,7 @@ def generate_dast_dashboard_data(scans: list[Scan]) -> dict:
         cat = (fd.get("category") or "").strip().lower().replace(" ", "_")
         if cat and cat in DAST_CATEGORIES_ALL:
             category_counts[cat] += 1
-        if cat in DAST_CATEGORIES_FIVE:
+        if cat in DAST_CATEGORIES_ALL:
             risk_sum_per_category[cat] += score
             risk_count_per_category[cat] += 1
 
@@ -311,7 +311,7 @@ def generate_dast_dashboard_data(scans: list[Scan]) -> dict:
     owasp_top_10_issues = {k: owasp_counts.get(k, 0) for k in OWASP_DAST_KEYS}
     average_risk_score_per_category = {
         c: round(risk_sum_per_category[c] / risk_count_per_category[c], 1) if risk_count_per_category[c] > 0 else 0.0
-        for c in DAST_CATEGORIES_FIVE
+        for c in DAST_CATEGORIES_ALL
     }
     average_risk_score_per_confidence = {
         k: round(risk_sum_per_confidence[k] / risk_count_per_confidence[k], 1) if risk_count_per_confidence[k] > 0 else 0.0
@@ -1950,7 +1950,6 @@ def generate_cbom_dashboard_data(scans: list[Scan], sources: Any = None, *, team
 
 
 AI_BOM_RISK_SCORE_FOR_IMPACT = {"critical": 10.0, "high": 7.5, "medium": 5.0, "low": 2.5}
-AI_BOM_MODEL_COMPONENT_TYPES = {"local_model_file", "huggingface_model", "embedding_model"}
 
 
 def _ai_bom_results(scan: Scan) -> list:
@@ -2035,6 +2034,16 @@ def generate_ai_bom_dashboard_data(scans: list[Scan], profile: Any = None) -> di
             continue
         if partial_ai_bom_scan(scan):
             partial_scan_ids.append(scan.id)
+        # governance readiness: the scans' regulatory checks summed, the results card's and the PDF's basis (QA3 N4).
+        # Every scan the tile reads adds its card's counts, one with no AI component too: its organisational checks
+        # still need evidence on its card, so the tile's pass / fail / needs-evidence are the sums of the cards of
+        # ``risk_posture_scope.scan_ids`` (QA stg4 q3 N8: 655 on the tile against 665 on the cards)
+        _ai_bom_compliance = (
+            scan.scan_data.get("ai_bom_compliance")
+            if isinstance(scan.scan_data, dict)
+            else None
+        )
+        team_readiness = add_readiness(team_readiness, readiness(_ai_bom_compliance, profile))
         results = _ai_bom_results(scan)
         if not results:
             continue
@@ -2115,13 +2124,6 @@ def generate_ai_bom_dashboard_data(scans: list[Scan], profile: Any = None) -> di
             })
 
         # Framework FAIL counts from ai_bom_compliance (mirrors single-scan dashboard)
-        _ai_bom_compliance = (
-            scan.scan_data.get("ai_bom_compliance")
-            if isinstance(scan.scan_data, dict)
-            else None
-        )
-        # governance readiness: the scans' regulatory checks summed, the results card's and the PDF's basis (QA3 N4)
-        team_readiness = add_readiness(team_readiness, readiness(_ai_bom_compliance, profile))
         if isinstance(_ai_bom_compliance, dict):
             for _fw_key, _fw in _ai_bom_compliance.items():
                 if _fw_key == "disclaimer" or not isinstance(_fw, dict):

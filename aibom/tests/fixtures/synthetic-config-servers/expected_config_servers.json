@@ -65,16 +65,60 @@
       ],
       "outcome": "negative",
       "why": "`Protocol 2` restricts SSH to protocol 2; `Port 22` is recorded as the declared listener with no disabling posture signal"
+    },
+    {
+      "address": "haproxy.frontend[1]",
+      "path": "haproxy.cfg",
+      "line": 3,
+      "kind": "tls_endpoint",
+      "native_type": "haproxy",
+      "provider": "self_hosted",
+      "layers": {
+        "transport": "ENCRYPTED_DECLARED"
+      },
+      "verdict": "ENCRYPTED_DECLARED",
+      "key_management": "unspecified",
+      "unknown_reason": null,
+      "default_row": null,
+      "finding_codes": [],
+      "covers": [
+        "haproxy:bind",
+        "haproxy:http-request redirect"
+      ],
+      "outcome": "negative",
+      "why": "`bind :443 ssl crt` declares TLS; the section's plaintext bind is its own fact, so the TLS endpoint is never a plaintext listener (PR #557 review M1)"
+    },
+    {
+      "address": "haproxy.frontend[1].plaintext",
+      "path": "haproxy.cfg",
+      "line": 2,
+      "kind": "tls_endpoint",
+      "native_type": "haproxy",
+      "provider": "self_hosted",
+      "layers": {
+        "transport": "ENCRYPTED_DECLARED"
+      },
+      "verdict": "ENCRYPTED_DECLARED",
+      "key_management": "unspecified",
+      "unknown_reason": null,
+      "default_row": null,
+      "finding_codes": [],
+      "covers": [
+        "haproxy:bind",
+        "haproxy:http-request redirect"
+      ],
+      "outcome": "negative",
+      "why": "`bind :80` only redirects: `http-request redirect scheme https` is an https redirect, so the plaintext bind is not an unencrypted listener (PR #557 review M1)"
     }
   ],
   "totals": {
-    "facts": 3,
+    "facts": 5,
     "by_kind": {
       "ssh_service": 1,
-      "tls_endpoint": 2
+      "tls_endpoint": 4
     },
     "by_verdict": {
-      "ENCRYPTED_DECLARED": 3
+      "ENCRYPTED_DECLARED": 5
     },
     "by_code": {},
     "out_of_scope": 0,

@@ -71,15 +71,32 @@ def _props(component: dict[str, Any]) -> dict[str, str]:
     return out
 
 
+def _same_package_as_library(pin: dict[str, Any], library: dict[str, Any] | None) -> bool:
+    """``pin`` (``name@version``, an advisory match) names the same package and version as ``library``."""
+    if not isinstance(library, dict):
+        return False
+    name, _, version = str(pin.get("name") or "").rpartition("@")
+    version = version if name else str(pin.get("version") or "")
+    name = name or str(pin.get("name") or "")
+    norm = lambda v: re.sub(r"[-_.]+", "-", v.strip().lower())  # noqa: E731
+    return bool(name and version.strip()) and norm(name) == norm(str(library.get("name") or "")) and (
+        version.strip() == str(library.get("version") or "").strip())
+
+
 def with_library_purls(bom: dict[str, Any]) -> dict[str, Any]:
     """A copy of a CBOM with a purl on every library component that lacks one (and has a known ecosystem)."""
     if not isinstance(bom, dict) or not isinstance(bom.get("components"), list):
         return bom
     out = copy.deepcopy(bom)
+    by_ref = {str(c.get("bom-ref")): c for c in out["components"] if isinstance(c, dict) and c.get("bom-ref")}
     for comp in out["components"]:
         if not isinstance(comp, dict) or comp.get("type") != "library" or comp.get("purl"):
             continue
         props = _props(comp)
+        if _same_package_as_library(comp, by_ref.get(str(props.get("crypto:libraryRef") or ""))):
+            # a vulnerable pin linked to the code lane's row for the same package and version: one package, one
+            # purl, on the library row (staging QA round 4 q2 m4-9: the CBOM listed jsonwebtoken twice)
+            continue
         if _platform_library(str(comp.get("name") or "")):
             continue  # standard library modules are not packages: no purl (staging QA round 3, m-Q2-20)
         eco = ecosystem_of(props.get("crypto:ecosystem")) or ecosystem_of(props.get("crypto:language"))

@@ -31,6 +31,8 @@ export interface RegisterRow {
   /** engine step 3: the asset's sources' owners and the highest data classification of its systems */
   owners?: string[];
   data_classification?: string | null;
+  /** staging QA round 4 N4-02: true only on a row only deleted sources read (listed with ``scope=removed|all``) */
+  removed_from_scope?: boolean;
 }
 
 export interface RegisterPage {
@@ -51,6 +53,8 @@ export interface RegisterSummary {
   closures_by_week: { week: string; total: number; by_cause: Record<string, number>; q0_gaps_opened?: number;
     q0_gaps_open_at_week_end?: number }[];
   pending_regrade: number;
+  /** the assets only deleted sources read: outside ``total`` and the list's default rows (D12 section G) */
+  removed_from_scope?: { total: number; q_grades: Record<string, number> };
   estate: { stale: boolean; stale_reason?: string | null } | null;
   model_version: string;
   server_time: string;
@@ -62,7 +66,17 @@ export interface RegisterFilters {
   family?: string;
   exposure?: string;
   source?: string;
+  /** staging QA round 4 N4-02: unset = the register's population (the rows ``summary.total`` counts and D12 prints);
+   * "removed" = only the rows only deleted sources read; "all" = both, each row flagged */
+  scope?: RegisterScope;
 }
+
+export type RegisterScope = "removed" | "all";
+export const SCOPE_OPTIONS: { value: "" | RegisterScope; label: string }[] = [
+  { value: "", label: "In scope" },
+  { value: "removed", label: "Removed from scope" },
+  { value: "all", label: "Both (removed flagged)" },
+];
 
 export interface HeatmapCell {
   family: string | null;
@@ -141,13 +155,13 @@ export async function downloadRegisterCsv(teamId: number, f: RegisterFilters, no
   const url = URL.createObjectURL(response.data as Blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = csvFileName(teamId, now);
+  a.download = csvFileName(teamId, now, f.scope);
   a.click();
   URL.revokeObjectURL(url);
 }
 
-export function csvFileName(teamId: number, now: Date): string {
-  return `quantum-risk-register-team${teamId}-${now.toISOString().slice(0, 10)}.csv`;
+export function csvFileName(teamId: number, now: Date, scope?: RegisterScope): string {
+  return `quantum-risk-register${scope ? `-${scope}` : ""}-team${teamId}-${now.toISOString().slice(0, 10)}.csv`;
 }
 
 export function useRegister(teamId: number | undefined, f: RegisterFilters) {

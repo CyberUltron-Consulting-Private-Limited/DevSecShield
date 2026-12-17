@@ -84,7 +84,7 @@ const complianceBarChartConfig = {
 
 const riskScoreAreaChartConfig = {
   finding: { label: "Finding" },
-  score: { label: "Risk score", color: "hsl(217 91% 60%)" },
+  score: { label: "CVSS", color: "hsl(217 91% 60%)" },
 } satisfies ChartConfig;
 
 type KpiCardData = CbomScanDashboardData["card_data"];
@@ -122,6 +122,14 @@ export function riskScoreHint(c: KpiCardData): string | null {
   const note = c.risk_posture_status !== "unverified" ? c.risk_unverified?.note : null;
   return note ? `${hint} · ${note}` : hint;
 }
+/** A Sources run's "Quantum vulnerable" tile counts rows (as "Crypto assets", the list row, the chip and the filter);
+ * when a certificate read at several places makes the distinct count (the readiness basis) differ, it says so
+ * (staging QA round 4 N4-01). Code scans carry no distinct count: no hint. */
+export function quantumVulnerableHint(c: KpiCardData): string | null {
+  const distinct = c.distinct_quantum_vulnerable;
+  if (typeof distinct !== "number" || distinct === c.total_quantum_vulnerable) return null;
+  return `${distinct} distinct (the readiness basis)`;
+}
 /** The seven KPI tiles (label, icon, colours, tip, raw value): one definition for the code scan's dashboard and the
  * Sources run summary (views/SummaryKpis.tsx), so the two cannot drift. */
 /** A tile with no figure ("—", "n/a", "Withheld", "incomplete", "Not assessed"): neutral grey, never a "good" colour
@@ -140,7 +148,7 @@ export const KPI_TILES: ReadonlyArray<{ key: string; label: string; icon: Lucide
   tone?: (c: KpiCardData) => string }> = [
   { key: "assets", label: "Crypto assets", value: (c) => c.total_crypto_assets, icon: Lock, box: "bg-violet-100 dark:bg-violet-900/30 text-violet-600 dark:text-violet-400", tip: "cbom.res.kpi.assets" },
   { key: "weak", label: "Weak", value: (c) => c.total_weak_algorithms, icon: ShieldAlert, box: "bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400", tip: "cbom.res.kpi.weak" },
-  { key: "qv", label: "Quantum vulnerable", value: (c) => c.total_quantum_vulnerable, icon: AlertTriangle, box: "bg-orange-100 dark:bg-orange-900/30 text-orange-600 dark:text-orange-400", tip: "cbom.res.kpi.qv" },
+  { key: "qv", label: "Quantum vulnerable", value: (c) => c.total_quantum_vulnerable, hint: quantumVulnerableHint, icon: AlertTriangle, box: "bg-orange-100 dark:bg-orange-900/30 text-orange-600 dark:text-orange-400", tip: "cbom.res.kpi.qv" },
   { key: "certs", label: "Certificates", value: (c) => c.total_certificates, icon: ShieldCheck, box: "bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400", tip: "cbom.res.kpi.certs" },
   { key: "keys", label: "Keys", value: (c) => c.total_keys, icon: Key, box: "bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400", tip: "cbom.res.kpi.keys" },
   // the share NOT ready toned by the risk bands (0 % ready red, 100 % green); grey when nothing was judged (N9)
@@ -162,8 +170,8 @@ export type DashboardChartPart = (typeof DASHBOARD_CHART_PARTS)[number];
 export function CbomDashboardCharts({
   dashboard,
   findingsList,
-  riskScoresTitle = "Risk scores per finding",
-  riskScoresDescription = "Risk score by finding (top 24, descending)",
+  riskScoresTitle = "CVSS scores per finding",
+  riskScoresDescription = "CVSS by finding (top 24, descending)",
   riskScoresTip = "cbom.res.risk_scores",
   quantumTip = "cbom.res.quantum",
   parts,
@@ -264,7 +272,7 @@ export function CbomDashboardCharts({
   const complianceChartHeight = Math.max(280, complianceChartRows.length * 36);
   const hasComplianceData = complianceBarData.length > 0;
 
-  // Risk scores per finding
+  // CVSS scores per finding
   const riskScoresAreaData = useMemo(() => {
     if (!findingsList || findingsList.length === 0) return [];
     return findingsList
@@ -599,7 +607,7 @@ export function CbomDashboardCharts({
                   <ChartTooltipContent
                     className="gap-2 py-2.5 px-3 min-w-48"
                     hideIndicator
-                    formatter={(value) => ["Risk score  :  ", value]}
+                    formatter={(value) => ["CVSS  :  ", value]}
                     labelFormatter={(_, payload) => {
                       const fullName = (payload?.[0]?.payload as { fullName?: string } | undefined)?.fullName;
                       return fullName ? <span className="block font-medium text-zinc-900 dark:text-zinc-100">{fullName}</span> : "—";

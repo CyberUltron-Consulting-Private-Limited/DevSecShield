@@ -299,6 +299,22 @@ export interface IACScanMetadata {
   dependency_diagram?: string | null;
 }
 
+/** CVSS v3.1 on a finding. `kind` published is a stored vector; assessment is scored here from the base metrics. */
+export interface CvssView {
+  applicable?: boolean
+  score: number
+  rating: "None" | "Low" | "Medium" | "High" | "Critical" | string
+  vector: string | null
+  version: "3.1" | string
+  kind: "published" | "assessment" | string
+  publisher: "CNA" | "NVD" | "CISA-ADP" | null
+  cve: string | null
+  reason: string | null
+  note: string | null
+  exploit_maturity: "High" | null
+  collector_impact?: string | null
+}
+
 /** SAST finding from backend get_findings_for_scan_type (for table + toggle status) */
 export interface SastFinding {
   id: string
@@ -314,6 +330,7 @@ export interface SastFinding {
   location?: string | null
   snippet?: string | null
   remediation?: RemediationData | null
+  cvss?: CvssView | null
 }
 
 /** IAC finding from backend get_findings_for_scan_type (IAC branch: includes category, resource) */
@@ -333,6 +350,7 @@ export interface IACFinding {
   category?: string | null
   resource?: string | null
   remediation?: RemediationData | null
+  cvss?: CvssView | null
 }
 
 /** SBOM/SCA finding from backend get_findings_for_scan_type (sbom_sca branch) */
@@ -354,6 +372,7 @@ export interface SbomFinding {
   /** the manifest range a guessed version came from: the match is unverified and not counted (review 6032108510 m2) */
   version_guessed_from?: string | null
   remediation?: RemediationData | null
+  cvss?: CvssView | null
 }
 
 /** SBOM/SCA scan metadata from backend get_scan_metadata (sbom_sca branch) */
@@ -2206,6 +2225,7 @@ export interface CbomFinding {
   snippet_note?: string | null
   weak?: boolean
   finding_codes?: string[]
+  cvss?: CvssView | null
 }
 
 /** CBOM scan metadata from backend get_scan_metadata (cbom branch) */
@@ -2280,7 +2300,11 @@ export interface CbomScanDashboardData {
     total_informational?: number
     quantum_readiness_judged?: boolean
     total_weak_algorithms: number
+    /** a Sources run: the quantum-vulnerable asset rows, on the basis of total_crypto_assets (the list row, the chip and
+     * ?quantum=true count the same rows; staging QA round 4 N4-01) */
     total_quantum_vulnerable: number
+    /** a Sources run: the distinct quantum-vulnerable assets (a certificate at several places once: the readiness basis) */
+    distinct_quantum_vulnerable?: number
     total_certificates: number
     total_keys: number
     /** null on a Sources run whose readiness posture withholds (quantum_readiness_status says why): never 0 % */
@@ -4311,7 +4335,7 @@ export {
 // only `secrets_set`.  Pollers and list fetchers never toast (they run every few seconds); mutations do.
 
 export type CbomSourceKind =
-    | "linux_servers" | "windows_servers" | "active_directory" | "kubernetes" | "database"
+    | "linux_servers" | "windows_servers" | "active_directory" | "vcenter" | "kubernetes" | "database"
     | "aws_account" | "azure_subscription" | "gcp_project" | "oci_tenancy" | "ca_connector" | "idp" | "network_range"
     | "appliance" | "key_manager" | "host_agent" | "container_images" | "ct_logs"
 export type CbomSourceGroup = "servers" | "kubernetes" | "databases" | "cloud" | "identity" | "network"
@@ -4765,6 +4789,9 @@ export interface CbomRunPosture {
     assets: number
     /** the run's asset rows, coverage aside: the one count the list row and the header show (pre-staging QA 3 N10) */
     asset_rows?: number
+    /** the quantum-vulnerable asset rows (``run_quantum.with_quantum``: the list row's count; staging QA round 4 N4-01);
+     * ``pqc_classes["quantum-vulnerable"]`` is the distinct count the readiness reads */
+    quantum_vulnerable_rows?: number
     /** what since-deleted sources read in this run: listed, counted in no figure (pre-staging QA 3 Q101) */
     deleted_sources?: { name: string; assets: number }[]
     pqc_classes: Record<CbomPqcClass, number>
@@ -5270,6 +5297,83 @@ const setCbomNetworkStop = async (team_id: number, on: boolean): Promise<CbomSou
     }
 }
 
+export interface CbomDiscoveredHost {
+    key: string
+    source: string
+    ip: string | null
+    addresses: string[]
+    hostname: string | null
+    os_family: "linux" | "windows" | "mixed" | "network" | "other"
+    os_name: string | null
+    ports: number[]
+    services: string[]
+    ssh: boolean
+    winrm_https: boolean
+    rdp: boolean
+    linux_target: string | null
+    windows_target: string | null
+    covered_linux: boolean
+    covered_windows: boolean
+    already_covered: boolean
+    metadata: Record<string, unknown>
+}
+
+export interface CbomDiscoveredSummary {
+    job_id: number
+    node_id: number | null
+    feed: string
+    counts: {
+        total: number
+        linux: number
+        windows: number
+        windows_winrm_ready: number
+        windows_rdp_only: number
+        mixed: number
+        other: number
+        already_covered: number
+    }
+    hosts: CbomDiscoveredHost[]
+}
+
+export interface CbomPromoteRequest {
+    dry_run?: boolean
+    node_id?: number | null
+    include_linux?: boolean
+    include_windows?: boolean
+    include_rdp_only_windows?: boolean
+    linux_source_name?: string | null
+    windows_source_name?: string | null
+    linux_login_user?: string
+    linux_port?: number
+    linux_tier?: 1 | 2
+    linux_credential_type?: "node_key" | "vault" | "ssh_ca"
+    linux_vault?: { provider: string; path: string } | null
+    windows_login_user?: string
+    windows_port?: number
+    windows_credential_type?: "vault" | "password"
+    windows_vault?: { provider: string; path: string } | null
+    windows_password?: string | null
+    windows_ca_pem?: string | null
+    window?: "network" | "any"
+    sync_to_fleet?: boolean
+    reconcile_fleet?: boolean
+}
+
+export interface CbomPromoteResult {
+    dry_run: boolean
+    job_id: number
+    feed: string
+    node_id: number
+    counts: CbomDiscoveredSummary["counts"]
+    linux_targets: string[]
+    windows_targets: string[]
+    skipped_existing: string[]
+    estimated_credits: number
+    warnings: string[]
+    created_sources: { id: number; kind: string; name: string; targets: number }[]
+    fleet: Record<string, unknown> | null
+}
+
 const startCbomDiscovery = async (team_id: number): Promise<{ jobs: CbomJob[] }> => {
     try {
         const response = await api.post(`${cbomSourcesBase(team_id)}/discovery`)
@@ -5277,6 +5381,219 @@ const startCbomDiscovery = async (team_id: number): Promise<{ jobs: CbomJob[] }>
         return response.data
     } catch (error) {
         showErrorToast(error, "Error starting the discovery sweep")
+        throw error
+    }
+}
+
+const autoDetectCbomSubnets = async (
+    team_id: number,
+    body: { node_id?: number | null; start_sweep?: boolean; mode?: "full" | "fragile" } = { start_sweep: true },
+): Promise<{ created_ranges: { id: number; name: string; cidr: string; node_id: number }[]; skipped_cidrs: string[]; jobs: CbomJob[] }> => {
+    try {
+        const response = await api.post(`${cbomSourcesBase(team_id)}/discovery/auto-subnets`, body)
+        const n = response.data?.created_ranges?.length ?? 0
+        toast.success(n > 0 ? `Auto-detected ${n} private subnet(s) and queued discovery` : "Subnets already added; discovery queued")
+        return response.data
+    } catch (error) {
+        showErrorToast(error, "Error auto-detecting subnets from scan nodes")
+        throw error
+    }
+}
+
+export interface CbomDiscoveredSourceRef {
+    id: number | null
+    name: string
+    kind: string
+    enabled: boolean
+    last_test_status: string
+    last_test_summary?: string | null
+}
+
+export interface CbomDiscoveredInventoryHost {
+    key: string
+    ip: string | null
+    hostname: string | null
+    subnet: string
+    os_family: "linux" | "windows" | "mixed" | "network"
+    os_name: string | null
+    ports: number[]
+    services: string[]
+    databases: string[]
+    tls_versions: string[]
+    certificates_count: number
+    winrm_https: boolean
+    sources: string[]
+    last_seen_at: string | null
+    network_cbom_collected?: boolean
+    scan_status?: "scannable" | "network_only" | "not_scannable"
+    scan_blockers?: string[]
+    configured_source?: CbomDiscoveredSourceRef | null
+    last_probe_status?: string | null
+    last_probe_error?: string | null
+}
+
+export interface CbomDiscoveredUnreachableHost {
+    ip: string
+    subnet: string
+    status: string
+    reason: string
+    source: string
+    seen_at: string | null
+}
+
+export interface CbomDiscoveredNodeStatus {
+    id: number | null
+    name: string
+    hostname: string | null
+    status: "online" | "offline"
+    source_ips: string[]
+    last_heartbeat_at: string | null
+    last_error: string | null
+    local_subnets: string[]
+}
+
+export interface CbomDiscoveredProgress {
+    job_id: number | null
+    status: string
+    done: number
+    total: number
+    remaining: number
+    pct: number
+    updated_at: string | null
+    cidrs: string[]
+}
+
+export interface CbomDiscoveredInventoryCert {
+    target: string
+    location: string
+    subject: string
+    issuer: string
+    algorithm: string | null
+    key_size: number | null
+    not_after: string | null
+    self_signed: boolean
+}
+
+export interface CbomNonReachabilityItem {
+    code: string
+    label: string
+    category: "auth" | "protocol" | "credential" | "network" | string
+    detail: string
+    count: number
+}
+
+export interface CbomActiveJobItem {
+    job_id: number
+    kind: string
+    status: string
+    label: string
+    done: number
+    total: number
+    remaining: number
+    pct: number
+    updated_at: string | null
+}
+
+export interface CbomDiscoveredInventory {
+    summary: {
+        total_hosts: number
+        linux_servers: number
+        windows_servers: number
+        mixed_servers: number
+        network_devices: number
+        named_hosts: number
+        databases: number
+        tls_endpoints: number
+        certificates: number
+        ssh_endpoints: number
+        ike_endpoints: number
+        identity_providers: number
+        signing_keys: number
+        kubernetes_clusters: number
+        subnets_discovered: number
+        winrm_ready: number
+        rdp_only: number
+        scan_nodes: number
+        nodes_online?: number
+        nodes_offline?: number
+        configured_sources: number
+        scannable_hosts?: number
+        network_only_hosts?: number
+        not_scannable_hosts?: number
+        unreachable_hosts?: number
+        discovery_done?: number
+        discovery_total?: number
+        source_kind_counts?: Record<string, number>
+        pending_jobs?: Record<string, number>
+    }
+    nodes?: CbomDiscoveredNodeStatus[]
+    discovery_status?: CbomDiscoveredProgress | null
+    active_jobs?: CbomActiveJobItem[]
+    pending_jobs?: Record<string, number>
+    non_reachability_breakdown?: CbomNonReachabilityItem[]
+    charts: {
+        by_category: { category: string; count: number }[]
+        by_os: { name: string; value: number; key: string }[]
+        by_subnet: { subnet: string; total: number; linux: number; windows: number; mixed: number; network: number }[]
+        by_service: { service: string; key: string; count: number }[]
+    }
+    hosts: CbomDiscoveredInventoryHost[]
+    unreachable_hosts?: CbomDiscoveredUnreachableHost[]
+    certificates: CbomDiscoveredInventoryCert[]
+    identity_and_cloud: {
+        kind: string
+        name: string
+        location: string
+        provider: string
+        details: string
+        scan_status?: string
+        reason?: string
+    }[]
+}
+
+const getCbomDiscoveredInventory = async (team_id: number): Promise<CbomDiscoveredInventory> => {
+    const response = await api.get(`${cbomSourcesBase(team_id)}/inventory/discovered`)
+    return response.data as CbomDiscoveredInventory
+}
+
+export interface CbomTestAllReachabilityResponse {
+    draft_sources_created: number
+    draft_sources_updated: number
+    created_by_kind: Record<string, number>
+    network_subnets_queued: number
+    discovery_jobs_queued: number
+    server_tests_queued: number
+    hosts_checked: number
+    hosts_reachable: number
+    hosts_credential_blocked: number
+    reason_counts: { code?: string; label?: string; count?: number }[]
+    idp_tests: { source_id: number; status?: string; message?: string }[]
+}
+
+const testAllCbomDiscoveredReachability = async (team_id: number): Promise<CbomTestAllReachabilityResponse> => {
+    try {
+        const response = await api.post(`${cbomSourcesBase(team_id)}/inventory/test-all`)
+        return response.data as CbomTestAllReachabilityResponse
+    } catch (error) {
+        showErrorToast(error, "Error starting all-asset reachability test")
+        throw error
+    }
+}
+
+const getCbomJobDiscovered = async (team_id: number, job_id: number): Promise<CbomDiscoveredSummary> => {
+    const response = await api.get(`${cbomSourcesBase(team_id)}/jobs/${job_id}/discovered`)
+    return response.data as CbomDiscoveredSummary
+}
+
+const promoteCbomJobDiscovered = async (team_id: number, job_id: number, body: CbomPromoteRequest): Promise<CbomPromoteResult> => {
+    try {
+        const response = await api.post(`${cbomSourcesBase(team_id)}/jobs/${job_id}/promote`, body)
+        if (!body.dry_run) {
+            toast.success("Discovered hosts promoted")
+        }
+        return response.data as CbomPromoteResult
+    } catch (error) {
+        showErrorToast(error, "Error promoting discovered hosts")
         throw error
     }
 }
@@ -5395,6 +5712,7 @@ export interface CbomRunAssetItem extends CbomAsset {
     assignment_status?: CbomWaveStatusName | null
     wave?: CbomRemediationItemRef | null
     risk_score?: number | null
+    cvss?: CvssView | null
     algorithm_name?: string | null
     algorithm_type?: string | null
     crypto_strength?: string | null
@@ -5848,6 +6166,11 @@ export {
     updateCbomSourcesSettings,
     setCbomNetworkStop,
     startCbomDiscovery,
+    autoDetectCbomSubnets,
+    getCbomDiscoveredInventory,
+    testAllCbomDiscoveredReachability,
+    getCbomJobDiscovered,
+    promoteCbomJobDiscovered,
     updateCbomEvidenceArea,
     createCbomVendor,
     updateCbomVendor,

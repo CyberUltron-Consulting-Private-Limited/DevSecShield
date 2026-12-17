@@ -30,6 +30,7 @@ KNOWN_PROVIDERS = frozenset(
         "alibaba",
         "pypi",
         "credential",
+        "aws",
         "local",
     }
 )
@@ -69,7 +70,7 @@ _SAAS_ONCE_LOCAL = frozenset({"google", "groq", "together", "openrouter", "deeps
 
 _FRAMEWORK_TYPES = frozenset({"ml_framework", "ai_framework", "framework"})
 _MODEL_TYPES = frozenset(
-    {"local_model_file", "huggingface_model", "embedding_model", "model"}
+    {"local_model_file", "local_model", "huggingface_model", "embedding_model", "model"}
 )
 _ARTIFACT_SUFFIXES = (".bin", ".safetensors", ".gguf", ".pt", ".pth", ".onnx")
 
@@ -121,7 +122,7 @@ PROVIDER_LABELS = {
     "cohere": "Cohere", "mistral": "Mistral AI", "huggingface": "Hugging Face", "azure": "Azure OpenAI",
     "ollama": "Ollama (self-hosted)", "google": "Google", "groq": "Groq", "together": "Together AI",
     "openrouter": "OpenRouter", "deepseek": "DeepSeek", "xai": "xAI", "alibaba": "Alibaba Cloud", "pypi": "PyPI",
-    "credential": "Not applicable (credential)", "local": "Local (in the repository)",
+    "credential": "Not applicable (credential)", "local": "Local (in the repository)", "aws": "AWS",
 }
 
 
@@ -139,7 +140,8 @@ def is_model_asset(asset: dict[str, Any]) -> bool:
     ``component_kind`` "model" (QA round 2, Q2-06). Weight files are ``local_model_file`` (models)."""
     kind = str(asset.get("component_kind") or asset.get("asset_kind") or "").lower()
     ctype = str(asset.get("component_type") or asset.get("asset_type") or "").lower()
-    return kind == "model" or ctype in {"local_model_file", "huggingface_model", "embedding_model", "self_hosted_model"}
+    return kind == "model" or ctype in {"local_model_file", "local_model", "huggingface_model", "embedding_model",
+                                         "self_hosted_model"}
 
 
 def aibom_model_key(asset: dict[str, Any], provider: str) -> tuple:
@@ -151,6 +153,11 @@ def aibom_model_key(asset: dict[str, Any], provider: str) -> tuple:
     if ref:
         return ("bom_ref", str(ref))
     return (provider, asset.get("component_name") or asset.get("title") or "Unknown")
+
+
+#: a secret kind the engine stored as a row's name before it gave the provider (aibom secret_scan.SECRET_KINDS)
+SECRET_KIND_PROVIDERS = {"aws_access_key_id": "aws", "openai_api_key": "openai", "anthropic_api_key": "anthropic",
+                         "huggingface_token": "huggingface"}
 
 
 def resolve_aibom_provider(asset: dict[str, Any]) -> str:
@@ -165,6 +172,11 @@ def resolve_aibom_provider(asset: dict[str, Any]) -> str:
         or ""
     )
     stored_l = str(stored).strip().lower()
+    if stored_l == "credential":
+        # a key stored before the engine named its provider (QA stg4 q3 N5): an AWS access key is AWS's
+        kind = str(asset.get("component_name") or asset.get("title") or "").strip().lower()
+        if kind in SECRET_KIND_PROVIDERS:
+            return SECRET_KIND_PROVIDERS[kind]
     if stored_l in KNOWN_PROVIDERS and stored_l != "local":
         return stored_l
 

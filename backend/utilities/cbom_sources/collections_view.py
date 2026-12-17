@@ -930,30 +930,36 @@ def dedup_counts(rows: Iterable[SourcesRow], resolution: Resolution) -> dict[str
     # pre-staging QA 3 A-09: the estate keys EVERY current row (not only the observation the view kept), so the view's
     # fold and the estate's can differ both ways. ``estate_repeats``: kept rows the estate counts as one asset with
     # another kept row (two settings of one RDS instance). ``estate_splits``: assets the estate keeps apart where the
-    # view counted one observation (a certificate two AWS roles read that the estate cannot correlate: one register row
-    # per source), plus the estate assets of rows the view dropped for a code-scan row. Each counted from the keys.
-    current = [r for r in rows if not is_deleted_source(r.collection) and linkable(r)]
-    keys = AK.correlate(current) if current else []
+    # view counted one observation, plus the estate assets of rows the view dropped for a code-scan row. Each counted
+    # from the estate's own keys.
+    # staging QA round 4 R3-01: EVERY current row, of any type. A row that cannot correlate (``estate._linkless``: a
+    # host key, a setting, a library, a key with no cloud id) is its own estate asset per source (its per-source
+    # observation key, ``asset_key``), while the view may still fold it with another source's read of the same
+    # target and location (``resource_identity``): that fold is a split too (staging team 2: lab-linux-tier1's host
+    # keys and settings, the IdP signing keys two sources read: "Unexplained difference +6").
+    current = [r for r in rows if not is_deleted_source(r.collection)]
+    linked = [r for r in current if linkable(r)]
+    linked_keys = iter(AK.correlate(linked) if linked else [])
+    keyed: list[tuple[SourcesRow, Any]] = []
+    for r in current:
+        k = next(linked_keys) if linkable(r) else None
+        keyed.append((r, k if isinstance(k, str) else ("nc", r.collection.source_ref, r.asset_key)))
     groups: dict[str, set[Any]] = {}
-    for r, k in zip(current, keys):
-        groups.setdefault(r.identity, set()).add(k if isinstance(k, str) else ("nc", r.collection.source_ref,
-                                                                               r.asset_key))
-    held = [groups.get(r.identity, set()) for r in kept if linkable(r)]
+    for r, ek in keyed:
+        groups.setdefault(r.identity, set()).add(ek)
+    held = [groups.get(r.identity, set()) for r in kept]
     union: set[Any] = set().union(*held) if held else set()
     every: set[Any] = set().union(*groups.values()) if groups else set()
     out["estate_repeats"] = sum(len(g) for g in held) - len(union)
     out["estate_splits"] = sum(max(len(g) - 1, 0) for g in held) + len(every - union)
     # staging QA round 3 R3-01: the estate assets of current rows that ONLY collections whose source's latest attempt
     # failed hold. The view counts them (the source's last completed collection); the register holds them as "not
-    # read" (the failed attempt read nothing), so the register's not-read term must not add them a second time. A
-    # linkable asset counts when every current row the estate keys to it is such a collection's; any other row is its
-    # own estate asset.
+    # read" (the failed attempt read nothing), so the register's not-read term must not add them a second time. An
+    # estate asset counts when every current row the estate keys to it is such a collection's.
     stale_keys: dict[Any, bool] = {}
-    for r, k in zip(current, keys):
-        ek = k if isinstance(k, str) else ("nc", r.collection.source_ref, r.asset_key)
+    for r, ek in keyed:
         stale_keys[ek] = stale_keys.get(ek, True) and latest_attempt_failed(r.collection)
-    out["held_not_read"] = (sum(1 for v in stale_keys.values() if v)
-                            + sum(1 for r in kept if not linkable(r) and latest_attempt_failed(r.collection)))
+    out["held_not_read"] = sum(1 for v in stale_keys.values() if v)
     return out
 
 

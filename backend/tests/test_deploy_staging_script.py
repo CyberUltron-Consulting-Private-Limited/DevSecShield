@@ -241,6 +241,13 @@ if argv[:1] == ["compose"]:
             sys.exit(1)
         print("team 1: 0 assets re-aggregated")
         sys.exit(0)
+    if sub == "run" and "backend.utilities.auth.permanent_otp" in opts:
+        save({"cmd": "permanent_otp", "tag": tag, "args": []})
+        if st.get("fail_otp"):
+            print("permanent sign-in code: not configured", file=sys.stderr)
+            sys.exit(1)
+        print("permanent sign-in code refreshed")
+        sys.exit(0)
     if sub == "run" and "backend.utilities.cbom_sources.estate" in opts:  # the CB-20 estate backfill one-shot
         save({"cmd": "estate_backfill", "tag": tag, "args": opts[opts.index("backend.utilities.cbom_sources.estate") + 1:]})
         if st.get("fail_backfill"):
@@ -706,9 +713,12 @@ def test_every_deploy_heals_the_agility_store_after_the_estate_backfill(tmp_path
     ok(host.ship("t1"))
     mark = len(host.state["log"])
     proc = ok(host.ship("t2"))
-    steps = [(e["cmd"], e["tag"], e["args"]) for e in host.log_since(mark) if e["cmd"] in ("estate_backfill", "agility_heal")]
-    assert steps == [("estate_backfill", "t2", ["backfill"]), ("agility_heal", "t2", ["heal"])]
+    steps = [(e["cmd"], e["tag"], e["args"]) for e in host.log_since(mark)
+             if e["cmd"] in ("estate_backfill", "agility_heal", "permanent_otp")]
+    assert steps == [("estate_backfill", "t2", ["backfill"]), ("agility_heal", "t2", ["heal"]),
+                     ("permanent_otp", "t2", [])]
     assert "agility heal done" in proc.stdout + proc.stderr
+    assert "permanent sign-in code refreshed" in proc.stdout + proc.stderr
 
 
 def test_a_failed_agility_heal_warns_and_keeps_the_deploy(tmp_path):

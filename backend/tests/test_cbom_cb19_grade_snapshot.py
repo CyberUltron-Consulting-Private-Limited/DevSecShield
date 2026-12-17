@@ -255,10 +255,10 @@ def test_two_concurrent_starts_around_a_patch_each_snapshot_what_they_read(api, 
 
 def test_a_scheduled_run_snapshots_at_its_slot(api, world):
     engine, _ids = world
-    source(api)
+    src = source(api)
     set_mosca(api, **MOSCA)
     r = api("POST", "/1/cbom/sources/schedules", json={"name": "nightly", "frequency": "daily", "time_of_day": "02:00",
-                                                        "include": {"servers": True}})
+                                                        "include": {"servers": True}, "source_ids": [src["id"]]})
     assert r.status_code == 201, r.text
     sched = r.json()["schedule"]
     set_mosca(api, threat_years=25)  # changed after the schedule was saved, before its slot

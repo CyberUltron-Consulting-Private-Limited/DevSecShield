@@ -301,6 +301,10 @@ async def format_input_for_scan(
                         "bucket_name": s3_upload_response["bucket"],
                         "object_name": s3_upload_response["object_name"],
                     }
+                    # the archive's file name: a flat upload's repository is named after it, never after the worker's
+                    # random extraction directory (review 6235087631 of #556, m1)
+                    if getattr(uploaded_file, "filename", None):
+                        zip_context["upload_name"] = str(uploaded_file.filename)[:200]
                     scan_kwargs["zip_dict_context"] = zip_context
                 elif start_scan_payload.ai_bom.repo_context:
                     scan_kwargs["repo_dict_context"] = start_scan_payload.ai_bom.repo_context.model_dump()

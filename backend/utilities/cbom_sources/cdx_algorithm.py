@@ -111,6 +111,20 @@ def _symmetric(upper: str, flat: str, key_size: int | None, mode: str | None) ->
                 "oid": "1.2.840.113549.3.4"}
     if flat.startswith("RC2"):
         return {"primitive": "block-cipher", "classicalSecurityLevel": 64, "nistQuantumSecurityLevel": 0}
+    if flat.startswith(("ARIA", "CAMELLIA")):
+        # 128-bit block ciphers with AES's key sizes (RFC 5794, RFC 3713): the same SP 800-57 strength and NIST PQC
+        # category anchors by key size as AES (staging QA round 3 / 4 q2 m-Q2-12: no quantum level)
+        bits = _bits(upper)
+        if bits is None and key_size in _AES_BASE:
+            bits = key_size
+        out = {"primitive": "ae" if mode in ("GCM", "CCM") else "block-cipher"}
+        if mode:
+            out["mode"] = _CDX_MODE.get(mode, "other")
+        if bits in _AES_BASE:
+            out["parameterSetIdentifier"] = str(bits)
+            out["classicalSecurityLevel"] = bits
+            out["nistQuantumSecurityLevel"] = _SYMMETRIC_LEVEL[bits]
+        return out
     if not (flat.startswith("AES") or "XTSAES" in flat):
         return None
     bits = _bits(upper.replace("PLAIN64", ""))

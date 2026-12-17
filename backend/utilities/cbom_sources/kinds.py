@@ -23,7 +23,7 @@ MAX_PEM_BYTES = 64 * 1024
 
 GROUPS = ("servers", "kubernetes", "databases", "cloud", "identity", "network")
 
-VaultProvider = Literal["hashicorp", "cyberark", "aws_secrets_manager", "azure_key_vault"]
+VaultProvider = Literal["hashicorp", "cyberark", "aws_secrets_manager", "azure_key_vault", "arcon_pam"]
 _HOST_RE = re.compile(r"^[A-Za-z0-9._:-]{1,253}$")
 MAX_HOST_CAS = 20  # host CAs per Linux source (#59; scan_node hostcert.MAX_HOST_CAS)
 _LOGIN_RE = re.compile(r"^[A-Za-z0-9._@$\\:+-]{1,64}$")
@@ -209,6 +209,10 @@ class ServersConfig(_Source):
             data.pop("host_ca_keys", None)
         if isinstance(data, dict) and data.get("tls_mode") == "ldaps":
             data.pop("tls_mode", None)  # Active Directory's default: the dump of a source saved before it is unchanged
+        if isinstance(data, dict) and data.get("discover_computers") is True:
+            data.pop("discover_computers", None)  # Active Directory's default: keep existing connection versions
+        if isinstance(data, dict) and data.get("include_powered_off") is False:
+            data.pop("include_powered_off", None)
         return data
 
     @model_validator(mode="after")
@@ -288,12 +292,26 @@ class ActiveDirectoryConfig(WindowsServersConfig):
     # "ldaps": TLS from the first byte; "starttls": plain LDAP upgraded with StartTLS before anything is sent.  Omitted
     # from the dump while "ldaps", so sources saved before it existed keep their connection version.
     tls_mode: Literal["ldaps", "starttls"] = "ldaps"
+    discover_computers: bool = True
 
     @model_validator(mode="after")
     def _ad_tls(self) -> "ActiveDirectoryConfig":
         if self.tls_mode == "starttls" and self.port in AD_LDAPS_PORTS:
             raise ValueError(f"port: {self.port} is an LDAPS port; StartTLS runs on the plain LDAP port (389, or 3268 "
                              "for the global catalog)")
+        return self
+
+
+class VCenterConfig(WindowsServersConfig):
+    """VMware vCenter / vSphere read-only inventory discovery over HTTPS (443) via the vSphere Automation REST API."""
+    port: int = Field(default=443, ge=1, le=65535)
+    login_user: str = Field(default="zs-cbom@vsphere.local", max_length=64)
+    include_powered_off: bool = False
+
+    @model_validator(mode="after")
+    def _vcenter_https(self) -> "VCenterConfig":
+        if self.port in (80, 8080):
+            raise ValueError(f"port: {self.port} is plain HTTP; vCenter discovery requires HTTPS (443)")
         return self
 
 
@@ -1254,6 +1272,9 @@ KINDS: dict[str, KindSpec] = {
     # FIX-B3: read-only LDAPS / StartTLS collector on the scan node (collectors/active_directory.py)
     "active_directory": KindSpec("active_directory", "servers", "Active Directory", ActiveDirectoryConfig, _server_secrets,
                                  frozenset(), _always, _always, (*_SERVER_WHERE, "tls_mode")),
+    # VMware vCenter / vSphere read-only inventory discovery on the scan node (collectors/vcenter.py)
+    "vcenter": KindSpec("vcenter", "servers", "VMware vCenter", VCenterConfig, _server_secrets,
+                        frozenset(), _always, _always, (*_SERVER_WHERE, "include_powered_off")),
     "kubernetes": KindSpec("kubernetes", "kubernetes", "Kubernetes cluster", KubernetesConfig,
                            lambda c: {"kubeconfig"} if c.credential_type == "kubeconfig" else set(),
                            frozenset(), _always, _always, ("api_url", "context", "ca_pem", "vault")),

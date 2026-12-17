@@ -29,6 +29,7 @@ DEFAULT_PORTS = [
     {"port": 1433, "protocol": "tds", "label": "SQL Server"},
     {"port": 22, "protocol": "ssh", "label": "SSH"},
     {"port": 3389, "protocol": "rdp", "label": "RDP"},
+    {"port": 5986, "protocol": "tls", "label": "WinRM HTTPS"},
     {"port": 500, "protocol": "ike", "label": "IKE"},
     {"port": 4500, "protocol": "ike", "label": "IKE NAT-T"},
     {"port": 9093, "protocol": "tls", "label": "Kafka"},

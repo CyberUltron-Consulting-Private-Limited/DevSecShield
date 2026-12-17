@@ -3105,6 +3105,132 @@ def _drop_jwt_header_peeks(
     return keep
 
 
+# jsonwebtoken's ``jwt.decode(token)`` never verifies the signature (its documentation:
+# "use it only for untrusted input ... use jwt.verify"); a result whose claims are then
+# used is an unsigned token trusted (staging QA round 4 q2 m4-8). A decode only read for
+# its header (the ``kid`` of a key lookup) or followed by ``jwt.verify`` of the same
+# token is a peek, as in Python.
+_JS_JWT_IMPORT = re.compile(
+    r"(?:\b(?:const|let|var)\s+(\w+)\s*=\s*require\s*\(\s*['\"]jsonwebtoken['\"]\s*\)"
+    r"|\bimport\s+(?:\*\s+as\s+)?(\w+)\s+from\s+['\"]jsonwebtoken['\"])")
+_JS_WINDOW = 40
+# reads that do not trust the claims for a decision: the header (a key lookup), the
+# token's times (a refresh check), and logging (review 6235148256 of #559)
+_JS_PEEK_FIELDS = frozenset({"header", "exp", "iat", "nbf"})
+_JS_LOG_CALL = re.compile(r"\b(?:console\.\w+|logger\.\w+|log\.\w+|log|debug)\s*\(\s*$")
+_JS_FUNCTION_START = re.compile(r"(\bfunction\b[^{]*|=>\s*|\)\s*)\{\s*$")
+
+
+def _js_block_after(lines: list[str], i: int) -> list[str]:
+    """The lines after ``lines[i]`` up to the end of its block (a ``}`` indented less
+    than it)."""
+    level = len(lines[i]) - len(lines[i].lstrip())
+    out: list[str] = []
+    for ln in lines[i + 1:i + 1 + _JS_WINDOW]:
+        if ln.strip().startswith("}") and len(ln) - len(ln.lstrip()) < level:
+            break
+        out.append(ln)
+    return out
+
+
+def _indent_of(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _js_function_body(lines: list[str], i: int) -> list[str]:
+    """The lines of the function around ``lines[i]`` (from the nearest enclosing line
+    that opens a function body to the ``}`` that closes it); the whole file when none.
+    """
+    level = _indent_of(lines[i])
+    start = None
+    for j in range(i - 1, -1, -1):
+        ln = lines[j]
+        opens = _JS_FUNCTION_START.search(ln.rstrip())
+        if ln.strip() and _indent_of(ln) < level and opens:
+            start = j
+            break
+    if start is None:
+        return lines
+    top = _indent_of(lines[start])
+    for k in range(start + 1, len(lines)):
+        if lines[k].strip().startswith("}") and _indent_of(lines[k]) <= top:
+            return lines[start:k + 1]
+    return lines[start:]
+
+
+def _js_claims_used(var: str, body: list[str]) -> bool:
+    """``var`` (the decoded token) is read for a claim: a property other than the
+    header or the token's times, or the whole object returned or passed on (not only
+    logged)."""
+    use = re.compile(rf"(?<![\w.$]){re.escape(var)}\b(?!\s*=[^=])"
+                     rf"(\s*(?:\.\s*\w+|\[[^\]]*\]))?")
+    for ln in body:
+        if re.search(rf"\b(?:const|let|var)\s+{re.escape(var)}\b", ln):
+            break
+        for u in use.finditer(ln):
+            acc = re.sub(r"[\s.\[\]'\"]", "", u.group(1) or "")
+            if acc:
+                if acc in _JS_PEEK_FIELDS:
+                    continue
+                if acc == "payload":  # decode(token, {complete: true}).payload.<claim>
+                    rest = re.match(r"\s*(?:\.\s*(\w+)|\[\s*['\"](\w+))", ln[u.end():])
+                    field = (rest.group(1) or rest.group(2)) if rest else ""
+                    if field in _JS_PEEK_FIELDS:
+                        continue
+                return True
+            if _JS_LOG_CALL.search(ln[:u.start()]):
+                continue
+            return True
+    return False
+
+
+def _js_unverified_decodes(lines: list[str], already: set[int]) -> list[Detection]:
+    """jsonwebtoken ``decode`` results whose claims are trusted with no ``verify`` in
+    the same function (before or after it, a condition included: review 6235148256)."""
+    receivers = {
+        m.group(1) or m.group(2) for ln in lines for m in _JS_JWT_IMPORT.finditer(ln)
+    }
+    if not receivers:
+        return []
+    names = "|".join(re.escape(r) for r in sorted(receivers))
+    call = rf"\b(?:{names})\s*\.\s*decode\s*\(\s*([\w.]+)\s*(?:,\s*\{{[^}}]*\}})?\s*\)"
+    # the whole decoded token assigned (a property read off it is the ``direct`` case)
+    assign = re.compile(
+        rf"\b(?:const|let|var)\s+(\w+)\s*=\s*(?:await\s+)?{call}(?!\s*[.\[])"
+    )
+    direct = re.compile(rf"{call}\s*(?:\.\s*(\w+)|\[\s*['\"](\w+)['\"]\s*\])")
+    verify = re.compile(rf"\b(?:{names})\s*\.\s*verify\s*\(")
+    found: list[Detection] = []
+    for i, line in enumerate(lines):
+        line_no = i + 1
+        if line_no in already or line.lstrip().startswith(("//", "*")):
+            continue
+        hit = direct.search(line)
+        m = assign.search(line) if not hit else None
+        if hit:
+            field = hit.group(2) or hit.group(3)
+            if field in _JS_PEEK_FIELDS:
+                continue
+            if field == "payload":
+                rest = re.match(r"\s*(?:\.\s*(\w+)|\[\s*['\"](\w+))", line[hit.end():])
+                if rest and (rest.group(1) or rest.group(2)) in _JS_PEEK_FIELDS:
+                    continue
+        elif not (m and _js_claims_used(m.group(1), _js_block_after(lines, i))):
+            continue
+        if any(verify.search(ln) for ln in _js_function_body(lines, i)):
+            continue  # the function verifies the token: the decode only reads it
+        found.append(
+            Detection(
+                key="jwt-none",
+                line_no=line_no,
+                variant=None,
+                library="JWT",
+                receiver_bound=True,
+            )
+        )
+    return found
+
+
 # Go: ``block, err := aes.NewCipher(key)`` then ``cipher.NewGCM(block)`` — the mode lives on another statement,
 # bound through the block variable to the NEAREST preceding constructor of that name in the same function.
 _GO_BLOCK_DECL = re.compile(
@@ -3644,6 +3770,9 @@ def detect_crypto(
         _bind_js_keygen_options(work_lines, out)
     if jwt_file and lang == _PY:
         out = _drop_jwt_header_peeks(work_lines, out, _evidence)
+    if jwt_file and lang == _JS:
+        flagged = {d.line_no for d in out if d.key == "jwt-none"}
+        out = out + _js_unverified_decodes(work_lines, flagged)
     return out
 
 

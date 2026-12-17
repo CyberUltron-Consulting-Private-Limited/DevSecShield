@@ -120,7 +120,9 @@ R_NTIA_AUTHOR = _ntia("NTIA-6", "Author of SBOM data")
 R_NTIA_TS = _ntia("NTIA-7", "Timestamp")
 R_NTIA_HASH = _ntia("NTIA-8", "Component hash / checksum (recommended)")
 R_NTIA_LICENSE = _ntia("NTIA-9", "Component license (recommended)")
-R_NTIA_VULN = _ntia("NTIA-10", "Vulnerability assessment linkage")
+R_NTIA_VULN = _ntia(
+    "NTIA-10", "Vulnerability assessment linkage (not a minimum element)"
+)
 
 
 @register_check(R_NTIA_SUPPLIER)
@@ -276,24 +278,27 @@ def _ntia_license(r: ScanResult, req: Requirement) -> CheckResult:
 
 @register_check(R_NTIA_VULN)
 def _ntia_vuln(r: ScanResult, req: Requirement) -> CheckResult:
+    """Vulnerability linkage is no NTIA minimum element (July 2021, section VI lists it
+    beyond the minimum: "vulnerability data ... separate from the SBOM"), so it is
+    shown with what the SBOM carries, outside the minimum elements' pass / fail and
+    coverage, as NTIA-8 / NTIA-9 are (staging QA round 4 q2 m4-3)."""
     comps = _sbom_components(r)
     if not comps:
         return NA("no dependencies")
+    prefix = "Not a minimum element: "
     if _bom_prop(r, "sbom:vuln_scanner"):
-        return PASS(
-            f"vulnerability scanner stamped ({_bom_prop(r, 'sbom:vuln_scanner')})",
-            [c.bom_ref for c in comps],
+        return NA(
+            f"{prefix}vulnerability scanner stamped "
+            f"({_bom_prop(r, 'sbom:vuln_scanner')})"
         )
     assessed = [
         c for c in comps if (c.properties or {}).get("sbom:vuln_assessed") == "true"
     ]
     if assessed:
-        return PASS(
-            f"{len(assessed)} component(s) marked vulnerability-assessed",
-            [c.bom_ref for c in assessed],
-        )
-    return FAIL(
-        "no vulnerability assessment tooling or vuln_assessed evidence on SBOM",
+        return NA(f"{prefix}{len(assessed)} component(s) marked vulnerability-assessed")
+    return NA(
+        f"{prefix}no vulnerability assessment tooling or vuln_assessed evidence on "
+        "SBOM",
         [c.bom_ref for c in comps],
     )
 

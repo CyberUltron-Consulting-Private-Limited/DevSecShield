@@ -40,7 +40,13 @@ from backend.utilities.cbom_sources.removal import remove_source
 from backend.utilities.cbom_sources.settings import get_or_create_settings
 from backend.utilities.cbom_sources.transports.limits import MAX_FLEET_TARGETS_PER_SOURCE  # imports nothing
 
-KIND_FOR_TRANSPORT = {"ssh": "linux_servers", "awx": "awx_hosts", "salt": "salt_hosts", "ssm": "ssm_hosts"}
+KIND_FOR_TRANSPORT = {
+    "ssh": "linux_servers",
+    "winrm": "windows_servers",
+    "awx": "awx_hosts",
+    "salt": "salt_hosts",
+    "ssm": "ssm_hosts",
+}
 OPEN = ("pending", "claimed")
 
 
@@ -78,7 +84,10 @@ def batch_key(d: Decision, kind: str) -> str:
     return hashlib.sha256("|".join(str(p) for p in parts).encode()).hexdigest()[:32]
 
 
-def _line(view: Any) -> str:
+def _line(view: Any, kind: str = "linux_servers") -> str:
+    # Windows WinRM verifies the server's TLS certificate against the target name: prefer FQDN when available.
+    if kind == "windows_servers":
+        return str(view.hostname or view.address)
     return str(view.address or view.hostname)
 
 
@@ -97,6 +106,13 @@ def _config(kind: str, d: Decision, lines: list[str], handles: dict[str, str], c
                                "credential_type": cred.credential_type, "vault": c.get("vault"), "tier": d.tier}
         if cred.credential_type == "ssh_ca":
             raw["ssh_ca_id"], raw["ssh_principals"] = c.get("ssh_ca_id"), c.get("ssh_principals") or []
+    elif kind == "windows_servers":
+        if cred is None:
+            raise ValueError("the credential was not found")
+        c = dict(cred.config or {})
+        raw = {"targets": lines, "port": c.get("port", 5986), "login_user": c.get("login_user") or "svc-zscbom",
+               "host_key_policy": "tofu", "credential_type": cred.credential_type, "vault": c.get("vault"),
+               "ca_pem": c.get("ca_pem"), "tier": 1}
     else:  # F1.3 fleet kinds (FleetHostsConfig): every address of each line, for the never-scan check at dispatch
         raw = {"transport_id": d.transport_id, "targets": lines, "handles": handles, "tier": d.tier}
         if "addresses" in getattr(spec.model, "model_fields", {}):
@@ -169,7 +185,7 @@ def reconcile(session: Session, team_id: int, now: _dt.datetime, *, actor_id: in
     placeholder = 0
     for key, group in sorted(groups.items()):
         d: Decision = group["decision"]
-        size = d.batch_size if group["kind"] == "linux_servers" else min(d.batch_size, MAX_FLEET_TARGETS_PER_SOURCE)
+        size = d.batch_size if group["kind"] in ("linux_servers", "windows_servers") else min(d.batch_size, MAX_FLEET_TARGETS_PER_SOURCE)
         existing = sorted(sid for sid, s in managed.items() if s.batch_key == key)
         members: dict[int, list[Any]] = {sid: [] for sid in existing}
         rest = []
@@ -202,9 +218,9 @@ def reconcile(session: Session, team_id: int, now: _dt.datetime, *, actor_id: in
         else:
             key, group = new_sources[sid]
             d, kind = group["decision"], group["kind"]
-        lines = sorted({_line(v) for v in vs})
-        handles = {_line(v): (v.handles or {}).get(d.transport or "", "") for v in vs if (v.handles or {}).get(d.transport or "")}
-        addresses = {_line(v): sorted(set(v.addresses or []) | ({v.address} if v.address else set())) for v in vs}
+        lines = sorted({_line(v, kind) for v in vs})
+        handles = {_line(v, kind): (v.handles or {}).get(d.transport or "", "") for v in vs if (v.handles or {}).get(d.transport or "")}
+        addresses = {_line(v, kind): sorted(set(v.addresses or []) | ({v.address} if v.address else set())) for v in vs}
         cred = credentials.get(d.credential_id) if d.credential_id else None
         segment_column = hasattr(CbomCollectionSource, "node_segment")
         if d.node_segment is not None and not segment_column:
@@ -226,9 +242,9 @@ def reconcile(session: Session, team_id: int, now: _dt.datetime, *, actor_id: in
                 continue
             if sid in busy:
                 current_lines = set((source.config or {}).get("targets") or [])
-                kept = [v for v in vs if _line(v) in current_lines]
-                waiting = [v for v in vs if _line(v) not in current_lines]
-                if len({_line(v) for v in kept}) == len(current_lines):
+                kept = [v for v in vs if _line(v, kind) in current_lines]
+                waiting = [v for v in vs if _line(v, kind) not in current_lines]
+                if len({_line(v, kind) for v in kept}) == len(current_lines):
                     # nothing leaves: additions (or a node / credential change) wait for the open job, which an edit
                     # would cancel
                     out.deferred += 1
@@ -238,7 +254,7 @@ def reconcile(session: Session, team_id: int, now: _dt.datetime, *, actor_id: in
                 # what is to be added waits for the next reconcile.  The kept lines' config (only their handles and
                 # addresses) is built and checked first, so a refused edit never cancels the job
                 if kept:
-                    kept_lines = {_line(v) for v in kept}
+                    kept_lines = {_line(v, kind) for v in kept}
                     try:
                         config = _config(kind, d, sorted(kept_lines), {k: h for k, h in handles.items() if k in kept_lines},
                                          cred, {k: a for k, a in addresses.items() if k in kept_lines}

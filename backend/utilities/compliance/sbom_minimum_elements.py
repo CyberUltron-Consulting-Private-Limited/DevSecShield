@@ -14,19 +14,14 @@ from typing import Any, Callable
 _UNKNOWN_LICENCE = {"", "noassertion", "none", "unknown", "not_declared", "licenseref-not-declared"}
 
 
-# Package registries distribute components; they are not a component's supplier (staging QA round 3, m-Q2-15). The
-# same rule as the engine's NTIA-1 / CERT-In supplier check (aibom.sbom.compliance.REGISTRY_NAMES), so the element
-# table and the framework verdicts count the same components.
-_REGISTRIES = frozenset({"pypi", "pypi.org", "npm", "npmjs", "maven", "maven central", "nuget", "crates.io", "go",
-                         "rubygems", "hex", "packagist", "debian", "alpine", "rpm", "github"})
-
-
+# One supplier rule with the served SBOM and the engine's verdicts (sbom_supplier): a language registry is never a
+# supplier, a distribution is the supplier of its deb / apk / rpm packages (review 6235148256 of #559, ruling (a)).
 def _supplier(c: dict[str, Any]) -> bool:
+    from backend.utilities.compliance.sbom_supplier import counts_as_supplier
+
     sup = c.get("supplier")
     name = (str(sup.get("name") or "").strip() if isinstance(sup, dict) else "") or str(c.get("publisher") or "").strip()
-    if name.lower() == "github":  # GitHub supplies its own Actions only
-        return str(c.get("purl") or "").partition("pkg:github/")[2].split("/", 1)[0].lower() in {"actions", "github"}
-    return bool(name) and name.lower() not in _REGISTRIES
+    return counts_as_supplier(name, str(c.get("purl") or ""))
 
 
 def _unique_id(c: dict[str, Any]) -> bool:
@@ -38,6 +33,9 @@ def _hash(c: dict[str, Any]) -> bool:
 
 
 def _licence(c: dict[str, Any]) -> bool:
+    """A declared licence (the one definition, staging QA round 4 q2 m4-2): a ``licenses`` entry whose id, name or
+    expression is not empty and not an "unknown" placeholder (NOASSERTION, NONE, LicenseRef-not-declared, …). The BOM's
+    ``dss:licence_coverage``, NTIA-9, CERT-In T5, the page's chip, note and table and the PDF all count this."""
     for item in c.get("licenses") or []:
         if not isinstance(item, dict):
             continue
@@ -92,6 +90,11 @@ _COMPONENT_ELEMENTS: list[tuple[str, str, str, bool, Callable[[dict[str, Any]], 
 ]
 
 
+# NTIA "The Minimum Elements For a Software Bill of Materials" (July 2021), section VI: recommended data fields
+_NTIA_RECOMMENDED = frozenset({"NTIA-8", "NTIA-9"})
+NTIA_RECOMMENDED_LABEL = "Recommended (not a minimum element)"
+
+
 def minimum_elements(bom: dict[str, Any] | None) -> dict[str, Any]:
     """Rows ``{element, ntia, cert_in, present, total, status}``; status is pass / partial / missing (a "when
     known" element that is partly present is ``partial``, never a failure)."""
@@ -107,6 +110,10 @@ def minimum_elements(bom: dict[str, Any] | None) -> dict[str, Any]:
 
     for element, ntia, cert_in, _required, test in _COMPONENT_ELEMENTS:
         add(element, ntia, cert_in, sum(1 for c in comps if test(c)), total)
+        if ntia in _NTIA_RECOMMENDED:
+            # NTIA lists it as a recommended data field, not a minimum element (the framework verdicts say so too,
+            # QA round 4 q2); CERT-In Table 5 lists it among its fields, so its status stays with the counts
+            rows[-1]["ntia_recommended"] = True
     reach = _reachable(bom)
     root = str(((bom.get("metadata") or {}).get("component") or {}).get("bom-ref") or "")
     deps = [d for d in bom.get("dependencies") or [] if isinstance(d, dict)]
@@ -135,4 +142,7 @@ def minimum_elements(bom: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-__all__ = ["flat_graph", "minimum_elements"]
+declared_licence = _licence
+has_hash = _hash
+
+__all__ = ["NTIA_RECOMMENDED_LABEL", "declared_licence", "flat_graph", "has_hash", "minimum_elements"]

@@ -68,12 +68,13 @@ def test_posture_facts_are_not_algorithms(api, world):
         assert "cryptoProperties" not in comp
         props = {p["name"]: p["value"] for p in comp["properties"]}
         assert props["zs:component_role"] == "posture_fact" and props["zs:asset_type"]
-    # a storage setting that states its cipher stays an algorithm, with its OID and quantum level
-    labdb = by_name["labdb"]["cryptoProperties"]
-    assert labdb["assetType"] == "algorithm" and labdb["algorithmProperties"]["nistQuantumSecurityLevel"] == 5
-    assert "oid" not in labdb  # AES with no mode: no single OID, none invented, and the document says so
-    assert {"name": "zs:oid_basis", "value": "not resolvable to one OID (no mode or hash read); none is invented"} in \
-        by_name["labdb"]["properties"]
+    # a storage setting that states its cipher is the encrypted resource, which uses an algorithm component named for
+    # the cipher, with its quantum level (staging QA stg4 Q4-02)
+    labdb_props = {p["name"]: p["value"] for p in by_name["labdb"]["properties"]}
+    assert by_name["labdb"]["type"] == "data" and labdb_props["zs:component_role"] == "encrypted_resource"
+    aes = next(c for c in doc["components"] if c["bom-ref"] == labdb_props["zs:algorithm_ref"])
+    labdb = aes["cryptoProperties"]
+    assert aes["name"] == "AES-256" and labdb["algorithmProperties"]["nistQuantumSecurityLevel"] == 5
     # no algorithm component is a bare "other" any more
     other = [c["name"] for c in doc["components"] if c.get("type") == "cryptographic-asset"
              and c["cryptoProperties"]["assetType"] == "algorithm"
@@ -97,7 +98,7 @@ def test_real_algorithms_carry_oids_from_algid(api, world):
     assert algs["3DES"]["algorithmProperties"]["nistQuantumSecurityLevel"] == 0
     comps = {c["name"]: c for c in doc["components"]}
     missing = sorted(name for name, cp in algs.items() if "oid" not in cp)
-    assert missing and all(name.startswith(("AES", "3DES")) or name in ("labdb",) for name in missing), missing
+    assert missing and all(name.startswith(("AES", "3DES")) for name in missing), missing
     for name in missing:
         assert any(p["name"] == "zs:oid_basis" for p in comps[name]["properties"]), name
 

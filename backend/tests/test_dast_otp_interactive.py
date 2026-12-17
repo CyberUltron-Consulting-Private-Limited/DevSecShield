@@ -1,8 +1,8 @@
 """Backend tests for interactive live DAST OTP, estimation 400 mapping, redaction, and dispatch hardening."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 import logging
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +12,10 @@ from sqlmodel import Session, SQLModel, create_engine
 
 from backend.new_models import DastScanProfile, Team, TeamMembership, User
 from backend.utilities.dast.auth_crypto import encrypt_auth
-from backend.utilities.dast.dispatch import clear_inflight_for_scan, run_dast_from_profile
+from backend.utilities.dast.dispatch import (
+    clear_inflight_for_scan,
+    run_dast_from_profile,
+)
 from backend.utilities.dast.otp_challenge import (
     COLLECTION_NAME,
     clean_otp_submission,
@@ -329,3 +332,244 @@ def test_sanitize_otp_challenge_meta_never_exposes_secret_fields() -> None:
     assert out is not None
     assert out["challenge_id"] == "cid-1"
     assert "otp_value" not in out
+
+
+def _make_dast_api_client(monkeypatch: pytest.MonkeyPatch):
+    """Build an in-memory SQLite + in-memory Mongo TestClient for DAST scan GET/POST OTP endpoints."""
+    import os
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy.pool import StaticPool
+
+    os.environ.setdefault("JWT_SECRET_KEY", "dast-otp-interactive-test-secret")
+    os.environ.setdefault("JWT_REFRESH_SECRET_KEY", "dast-otp-interactive-test-refresh")
+
+    from backend.main import app
+    from backend.new_models import Scan
+    from backend.utilities.auth.auth_utils import create_access_token
+
+    eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    SQLModel.metadata.create_all(eng)
+    col = _InMemCollection()
+    mongo_db = {COLLECTION_NAME: col}
+
+    monkeypatch.setattr("backend.get_db.get_db", lambda: eng)
+    monkeypatch.setattr("backend.routers.scans.get_db", lambda: eng)
+    monkeypatch.setattr("backend.routers.scans.get_mongo_client_db", lambda: mongo_db)
+    monkeypatch.setattr("backend.routers.scans.check_if_user_is_in_team", lambda *_a, **_k: None)
+    monkeypatch.setattr("backend.routers.scans.get_messages_from_scan", lambda **_k: [])
+    monkeypatch.setattr("backend.routers.scans.get_findings_for_scan_type", lambda **_k: [])
+    monkeypatch.setattr("backend.routers.scans.generate_scan_dashboard", lambda **_k: None)
+
+    with Session(eng) as session:
+        team = Team(name="otp-live-team", credit_balance=20.0)
+        session.add(team)
+        session.commit()
+        session.refresh(team)
+        user = User(
+            email="live-otp@example.com",
+            password="x",
+            first_name="Live",
+            last_name="Otp",
+            default_team_id=team.id,
+            session_active=True,
+        )
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        session.add(TeamMembership(team_id=team.id, user_id=user.id, role="admin"))
+        session.commit()
+        tid, uid = team.id, user.id
+
+    headers = {"Authorization": f"Bearer {create_access_token('live-otp@example.com', version=0)}"}
+    return TestClient(app), eng, col, tid, uid, headers, Scan
+
+
+def test_get_scan_preserves_expired_and_failed_otp_challenge_and_overlays_during_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, eng, col, tid, uid, headers, Scan = _make_dast_api_client(monkeypatch)
+    now = datetime.now(timezone.utc)
+
+    def _create_scan(scan_status: str, info: dict | None = None) -> int:
+        with Session(eng) as session:
+            sc = Scan(
+                title="DAST OTP test",
+                team_id=tid,
+                owner_user_id=uid,
+                scan_type="dast",
+                scan_status=scan_status,
+                task_id=None,
+                scan_data={},
+                info=info,
+            )
+            session.add(sc)
+            session.commit()
+            session.refresh(sc)
+            return sc.id
+
+    # 1. Active `started` scan with `expired` challenge -> kept in info.otp_challenge (not popped)
+    s_exp = _create_scan("started", {"current": 5})
+    col.insert_one(
+        {
+            "_id": "ch-exp-1",
+            "scan_id": s_exp,
+            "team_id": tid,
+            "status": "expired",
+            "prompt_hint": "Enter OTP",
+            "created_at": now,
+            "expires_at": now - timedelta(seconds=5),
+        }
+    )
+    r_exp = client.get(f"/{tid}/dast/scan/{s_exp}", headers=headers)
+    assert r_exp.status_code == 200, r_exp.text
+    assert r_exp.json()["info"]["otp_challenge"]["status"] == "expired"
+    assert r_exp.json()["info"]["otp_challenge"]["challenge_id"] == "ch-exp-1"
+
+    # 2. Active `started` scan with `failed` challenge -> kept in info.otp_challenge (not popped)
+    s_fail = _create_scan("started", {"current": 5})
+    col.insert_one(
+        {
+            "_id": "ch-fail-1",
+            "scan_id": s_fail,
+            "team_id": tid,
+            "status": "failed",
+            "prompt_hint": "Enter OTP",
+            "created_at": now,
+            "expires_at": now + timedelta(seconds=60),
+        }
+    )
+    r_fail = client.get(f"/{tid}/dast/scan/{s_fail}", headers=headers)
+    assert r_fail.status_code == 200, r_fail.text
+    assert r_fail.json()["info"]["otp_challenge"]["status"] == "failed"
+
+    # 3. `pending` scan with live `waiting` challenge in Mongo -> overlaid immediately (Bug #4)
+    s_pend = _create_scan("pending", None)
+    col.insert_one(
+        {
+            "_id": "ch-pend-1",
+            "scan_id": s_pend,
+            "team_id": tid,
+            "status": "waiting",
+            "prompt_hint": "Enter SMS OTP",
+            "created_at": now,
+            "expires_at": now + timedelta(seconds=120),
+        }
+    )
+    r_pend = client.get(f"/{tid}/dast/scan/{s_pend}", headers=headers)
+    assert r_pend.status_code == 200, r_pend.text
+    assert r_pend.json()["info"]["otp_challenge"]["status"] == "waiting"
+    assert r_pend.json()["info"]["otp_challenge"]["challenge_id"] == "ch-pend-1"
+
+    # 4. `failure` teardown scan with `expired` challenge -> keeps both error and otp_challenge
+    s_teardown = _create_scan("failure", {"error": "OTP timed out"})
+    col.insert_one(
+        {
+            "_id": "ch-td-1",
+            "scan_id": s_teardown,
+            "team_id": tid,
+            "status": "expired",
+            "prompt_hint": "Enter OTP",
+            "created_at": now,
+            "expires_at": now - timedelta(seconds=5),
+        }
+    )
+    r_td = client.get(f"/{tid}/dast/scan/{s_teardown}", headers=headers)
+    assert r_td.status_code == 200, r_td.text
+    assert r_td.json()["info"]["error"] == "OTP timed out"
+    assert r_td.json()["info"]["otp_challenge"]["status"] == "expired"
+
+    # 5. Terminal `success` scan -> omits otp_challenge even if Mongo doc / stale info exists
+    s_ok = _create_scan("success", {"otp_challenge": {"challenge_id": "stale", "status": "waiting"}})
+    col.insert_one(
+        {
+            "_id": "ch-ok-1",
+            "scan_id": s_ok,
+            "team_id": tid,
+            "status": "verified",
+            "created_at": now,
+            "expires_at": now + timedelta(seconds=60),
+        }
+    )
+    r_ok = client.get(f"/{tid}/dast/scan/{s_ok}", headers=headers)
+    assert r_ok.status_code == 200, r_ok.text
+    info_ok = r_ok.json().get("info")
+    assert not (isinstance(info_ok, dict) and "otp_challenge" in info_ok)
+
+
+def test_post_otp_accepts_pending_scan_when_mongo_challenge_waiting_and_rejects_otherwise(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, eng, col, tid, uid, headers, Scan = _make_dast_api_client(monkeypatch)
+    now = datetime.now(timezone.utc)
+
+    def _create_scan(scan_status: str) -> int:
+        with Session(eng) as session:
+            sc = Scan(
+                title="DAST OTP submit",
+                team_id=tid,
+                owner_user_id=uid,
+                scan_type="dast",
+                scan_status=scan_status,
+                task_id=None,
+                scan_data={},
+            )
+            session.add(sc)
+            session.commit()
+            session.refresh(sc)
+            return sc.id
+
+    # 1. Postgres still `pending`, but worker already created `waiting` challenge in Mongo -> 200 accepted!
+    s_pend_ok = _create_scan("pending")
+    col.insert_one(
+        {
+            "_id": "ch-pend-ok",
+            "scan_id": s_pend_ok,
+            "team_id": tid,
+            "status": "waiting",
+            "prompt_hint": "Enter OTP",
+            "otp_value": None,
+            "created_at": now,
+            "expires_at": now + timedelta(seconds=120),
+        }
+    )
+    r1 = client.post(
+        f"/{tid}/dast/scan/{s_pend_ok}/otp",
+        headers=headers,
+        json={"challenge_id": "ch-pend-ok", "otp_code": "123456"},
+    )
+    assert r1.status_code == 200, r1.text
+    assert r1.json() == {"status": "submitted", "challenge_id": "ch-pend-ok"}
+    assert col.docs["ch-pend-ok"]["otp_value"] == "123456"
+
+    # 2. Postgres `pending`, NO challenge in Mongo -> 409 otp_not_waiting
+    s_pend_empty = _create_scan("pending")
+    r2 = client.post(
+        f"/{tid}/dast/scan/{s_pend_empty}/otp",
+        headers=headers,
+        json={"challenge_id": "ch-none", "otp_code": "123456"},
+    )
+    assert r2.status_code == 409, r2.text
+    assert r2.json()["code"] == "otp_not_waiting"
+
+    # 3. Terminal / unstarted scan statuses -> 409 otp_not_waiting even if Mongo has a doc
+    for bad_status in ("success", "failure", "NOT_STARTED", "cancelled"):
+        sid = _create_scan(bad_status)
+        col.insert_one(
+            {
+                "_id": f"ch-{bad_status}",
+                "scan_id": sid,
+                "team_id": tid,
+                "status": "waiting",
+                "otp_value": None,
+                "created_at": now,
+                "expires_at": now + timedelta(seconds=120),
+            }
+        )
+        resp = client.post(
+            f"/{tid}/dast/scan/{sid}/otp",
+            headers=headers,
+            json={"challenge_id": f"ch-{bad_status}", "otp_code": "123456"},
+        )
+        assert resp.status_code == 409, f"expected 409 for {bad_status}, got {resp.status_code}"
+        assert resp.json()["code"] == "otp_not_waiting"

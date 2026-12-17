@@ -229,13 +229,13 @@ export default function DASTResults({
     if (score == null) return false;
     if (filter === "critical") return score >= 9;
     if (filter === "high") return score >= 7 && score < 9;
-    if (filter === "medium") return score >= 5 && score < 7;
-    if (filter === "low") return score < 5;
+    if (filter === "medium") return score >= 4 && score < 7;
+    if (filter === "low") return score < 4;
     return true;
   }
 
   const RISK_SCORE_LABELS: Record<RiskScoreFilter, string> = {
-    all: "Risk score",
+    all: "CVSS",
     critical: "Critical",
     high: "High",
     medium: "Medium",
@@ -901,7 +901,7 @@ export default function DASTResults({
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Vulnerability Category Issues Distribution</CardTitle>
-            <CardDescription>Five categories</CardDescription>
+            <CardDescription>Issue count by category</CardDescription>
           </CardHeader>
           <CardContent>
             {vulnCategoryBarData.every((d) => d.count === 0) ? (
@@ -920,7 +920,7 @@ export default function DASTResults({
           </CardContent>
         </Card>
 
-        {/* Risk scores per category (area/line) */}
+        {/* CVSS scores per category (area/line) */}
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Risk Scores per Category</CardTitle>
@@ -1245,7 +1245,7 @@ function FindingsTable({
               <TableHead className="min-w-[200px]">URL</TableHead>
               <TableHead className="min-w-[200px]">Description</TableHead>
               <TableHead className="min-w-[90px]">Impact</TableHead>
-              <TableHead className="min-w-[90px] text-center">Risk score</TableHead>
+              <TableHead className="min-w-[90px] text-center">CVSS</TableHead>
               <TableHead className="min-w-[100px]">Status</TableHead>
               <TableHead className="min-w-[120px]">Category</TableHead>
               <TableHead className="min-w-[90px]">Confidence</TableHead>
@@ -1301,7 +1301,7 @@ function FindingsTable({
                       className={`inline-flex items-center justify-center min-w-9 px-2 py-1 rounded-md text-xs font-semibold tabular-nums ${
                         riskScore >= 9 ? "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200" :
                         riskScore >= 7 ? "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200" :
-                        riskScore >= 5 ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200" :
+                        riskScore >= 4 ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200" :
                         "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200"
                       }`}
                     >
@@ -1425,7 +1425,7 @@ function FindingDetailDialog({
               </Badge>
             </div>
             <div>
-              <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">Risk score</div>
+              <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">CVSS</div>
               <span className="text-sm font-medium tabular-nums">{finding.risk_score ?? "—"}</span>
             </div>
             <div>

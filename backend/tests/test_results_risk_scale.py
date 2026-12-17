@@ -76,7 +76,10 @@ def _filter_tiers(component: str) -> dict[str, tuple[float, float]]:
 # ------------------------------------------------------------------------------------------------ results APIs
 @pytest.mark.parametrize("scan_type", sorted(RESULTS_PAGES))
 def test_findings_score_on_the_0_to_10_scale(stored, scan_type):
-    assert _scores(scan_type) == {"Critical": 10.0, "High": 7.5, "Medium": 5.0, "Low": 2.5}
+    # No CVE and no CWE: the number is a CVSS v3.1 assessment (Attack Complexity High), not the old flat map.
+    rows = findings_mod.get_findings_for_scan_type(scan_type, 35)
+    assert {f["cvss"]["collector_impact"]: f["risk_score"] for f in rows} == {
+        "Critical": 8.1, "High": 7.4, "Medium": 4.8, "Low": 3.7}
 
 
 @pytest.mark.parametrize("scan_type", sorted(RESULTS_PAGES))
@@ -88,9 +91,11 @@ def test_the_critical_and_high_filters_keep_their_findings(stored, scan_type):
     tiers = _filter_tiers(component)
     assert {tier: lo for tier, (lo, _hi) in tiers.items() if tier != "low"} == {
         band: floor for band, floor in risk_scale.RISK_BANDS if band != "low"}
-    for impact, score in _scores(scan_type).items():
+    for finding in findings_mod.get_findings_for_scan_type(scan_type, 35):
+        score = finding["risk_score"]
+        rating = finding["cvss"]["rating"].lower()
         kept = [tier for tier, (lo, hi) in tiers.items() if lo <= score < hi]
-        assert kept == [impact.lower()] == [risk_scale.risk_band(score)], (scan_type, impact, score, kept)
+        assert kept == [rating] == [risk_scale.risk_band(score)], (scan_type, finding["cvss"]["collector_impact"], score, kept)
 
 
 # the colour thresholds of each results table's risk badge: red, orange, amber (below: green)

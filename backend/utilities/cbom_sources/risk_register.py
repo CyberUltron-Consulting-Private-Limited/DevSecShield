@@ -27,6 +27,8 @@ import datetime as _dt
 import hashlib
 import io
 import json
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Iterator, Sequence
 
@@ -50,7 +52,9 @@ BATCH = 500
 REGRADE_BATCH = 2000
 LIMIT_MAX = 500
 CSV_COLUMNS = ("item_key", "q_grade", "q_label", "q_reason", "label", "asset_type", "family", "exposure",
-               "source_name", "application", "presence", "sources", "last_run_id", "last_observed_at",
+               "source_name", "application", "presence",
+               # staging QA round 4 N4-02: true only on a row only deleted sources read (``scope=removed|all``)
+               "removed_from_scope", "sources", "last_run_id", "last_observed_at",
                "model_version", "owners", "data_classification",
                # SOW D12 (audit A-15): what the grade read and how to fix it, per asset (``add_detail``)
                *("sow_class", "also_quantum_broken", "pqc_class", "algorithm", "key_size", "fips_203_204_205", "cnsa_2_0", "sp800_131a", "fix_class",
@@ -560,7 +564,11 @@ def pending(session: Session, team_id: int, *, graded_live: int | None = None) -
 
 
 # ----------------------------------------------------------------------------- the API
-FILTERS = ("grade", "reason", "kind", "source", "application", "family", "exposure", "type", "presence")
+FILTERS = ("grade", "reason", "kind", "source", "application", "family", "exposure", "type", "presence", "scope")
+# staging QA round 4 N4-02: which rows the list, its total and the CSV hold. ``current`` (the default): the register's
+# population, the rows ``summary`` totals and D12 prints (an asset only deleted sources read is left out, Rule P);
+# ``removed``: only those rows (D12 section G, with the deleted source's name); ``all``: both, each row flagged
+SCOPES = ("current", "removed", "all")
 
 
 def encode_after(rank: int, key: str) -> str:
@@ -584,6 +592,11 @@ def _where(team_id: int, f: dict[str, Any]) -> list[Any]:
                       ("type", _RT.c.asset_type), ("presence", _RT.c.presence)):
         if f.get(name):
             cond.append(col == f[name])
+    scope = f.get("scope") or "current"
+    if scope == "current":
+        cond.append(~_removed_condition(team_id))
+    elif scope == "removed":
+        cond.append(_removed_condition(team_id))
     return cond
 
 
@@ -718,25 +731,113 @@ def public_row(r: Any) -> dict[str, Any]:
             "asset_type": r.asset_type, "family": r.family, "source_ref": r.source_ref, "source_name": r.source_name,
             "application": r.application, "exposure": r.exposure, "presence": r.presence, "sources": r.sources,
             "last_run_id": r.last_run_id, "last_observed_at": iso_z(r.last_observed_at),
-            "model_version": r.model_version, "updated_at": iso_z(r.updated_at)}
+            "model_version": r.model_version, "updated_at": iso_z(r.updated_at),
+            "removed_from_scope": bool(getattr(r, "removed_from_scope", False))}
 
 
 _SUMMARY_FILTERS = {"grade", "reason", "family", "presence"}
 
 
 def _total(session: Session, team_id: int, filters: dict[str, Any]) -> int:
-    """The filtered row count: from cbomregistersummary when every filter is one of its dimensions (CB-32), else a
-    count over the filter's index."""
-    active = {k: v for k, v in filters.items() if v}
+    """The filtered row count: every row the filter matches (from cbomregistersummary when every filter is one of its
+    dimensions, CB-32; else a count over the filter's index), less the rows only deleted sources read unless ``scope``
+    asks for them. Those come from ``removed_tally`` (one grouped read, cached per team and register state), never
+    from a per-row test of their condition (PR #558 review M1: that cost 20-80x at 300k rows)."""
+    active = {k: v for k, v in filters.items() if v and k != "scope"}
+    scope = filters.get("scope") or "current"
+    removed = _tally_match(removed_tally(session, team_id), active) if scope != "all" else 0
+    if scope == "removed":
+        return removed
     if set(active) <= _SUMMARY_FILTERS:
         from backend.utilities.cbom_sources import estate_summary_ddl as SUMMARY
 
         want_grade = active.get("grade")
-        return sum(n for grade, reason, fam, presence, n in SUMMARY.register_groups(session, team_id)
-                   if (not want_grade or (grade is None if want_grade == "none" else grade == want_grade))
-                   and (not active.get("reason") or reason == active["reason"])
-                   and (not active.get("family") or fam == active["family"])
-                   and (not active.get("presence") or presence == active["presence"]))
+        every = sum(n for grade, reason, fam, presence, n in SUMMARY.register_groups(session, team_id)
+                    if (not want_grade or (grade is None if want_grade == "none" else grade == want_grade))
+                    and (not active.get("reason") or reason == active["reason"])
+                    and (not active.get("family") or fam == active["family"])
+                    and (not active.get("presence") or presence == active["presence"]))
+    else:
+        every = _count(session, team_id, {**active, "scope": "all"})
+    return every - removed
+
+
+# PR #558 review M1: the register rows only deleted sources read, grouped by every list filter's column. One grouped
+# read evaluates ``_removed_condition`` (two correlated EXISTS per row); the list total, the summary's removed tallies
+# and its presence split all take their numbers from it. Kept per team while the register's state is unchanged:
+# its grade/presence tallies (the trigger-kept summary), the team's live sources, its newest run and the
+# estate's row count per kind (a run that marks a deleted source's observations moves these), for at most
+# ``_TALLY_TTL_S`` seconds
+_TALLY_DIMS = (("grade", "q_grade"), ("reason", "q_reason"), ("kind", "item_kind"), ("source", "source_ref"),
+               ("application", "application"), ("family", "family"), ("exposure", "exposure"),
+               ("type", "asset_type"), ("presence", "presence"))
+_TALLY_TTL_S = 60.0
+_TALLY_MAX = 64
+_TALLY: "OrderedDict[int, tuple[Any, float, list[tuple]]]" = OrderedDict()
+_TALLY_LOCK = threading.Lock()
+
+
+def clear_tally_cache() -> None:
+    with _TALLY_LOCK:
+        _TALLY.clear()
+
+
+def _tally_stamp(session: Session, team_id: int) -> Any:
+    from backend.new_models import CbomCollectionRun
+    from backend.utilities.cbom_sources import estate_summary_ddl as SUMMARY
+
+    live = tuple(sorted(str(u) for u in session.execute(sa.select(CbomCollectionSource.source_uid).where(
+        CbomCollectionSource.team_id == team_id, CbomCollectionSource.source_uid.is_not(None))).scalars()))  # type: ignore[union-attr]
+    run = tuple(session.execute(sa.select(sa.func.max(CbomCollectionRun.id), sa.func.max(CbomCollectionRun.last_updated))
+                                .where(CbomCollectionRun.team_id == team_id)).one())
+    estate = tuple(sorted(session.execute(sa.text("SELECT kind, n FROM cbomestatecount WHERE team_id = :t"),
+                                          {"t": team_id}).all()))
+    return (tuple(sorted(SUMMARY.register_groups(session, team_id), key=repr)), live, run, estate)
+
+
+def removed_tally(session: Session, team_id: int) -> list[tuple]:
+    """``(q_grade, q_reason, item_kind, source_ref, application, family, exposure, asset_type, presence, n)`` of the
+    register rows only deleted sources read (``_removed_condition``), cached (see above)."""
+    import time
+
+    stamp = _tally_stamp(session, team_id)
+    now = time.monotonic()
+    with _TALLY_LOCK:
+        hit = _TALLY.get(team_id)
+        if hit is not None and hit[0] == stamp and now - hit[1] < _TALLY_TTL_S:
+            _TALLY.move_to_end(team_id)
+            return hit[2]
+    cols = [getattr(_RT.c, col) for _f, col in _TALLY_DIMS]
+    rows = [tuple(r[:-1]) + (int(r[-1]),) for r in session.execute(
+        sa.select(*cols, sa.func.count()).where(_removed_condition(team_id)).group_by(*cols)).all()]
+    with _TALLY_LOCK:
+        _TALLY[team_id] = (stamp, now, rows)
+        _TALLY.move_to_end(team_id)
+        while len(_TALLY) > _TALLY_MAX:
+            _TALLY.popitem(last=False)
+    return rows
+
+
+def _tally_match(rows: list[tuple], active: dict[str, Any]) -> int:
+    """The removed rows a list filter matches (``_where``'s equality tests, ``grade=none`` for no grade)."""
+    pos = {name: i for i, (name, _col) in enumerate(_TALLY_DIMS)}
+    total = 0
+    for row in rows:
+        ok = True
+        for name, want in active.items():
+            got = row[pos[name]]
+            if name == "grade" and want == "none":
+                ok = got is None
+            else:
+                ok = got == want
+            if not ok:
+                break
+        if ok:
+            total += row[-1]
+    return total
+
+
+def _count(session: Session, team_id: int, filters: dict[str, Any]) -> int:
     return int(session.execute(sa.select(sa.func.count()).select_from(_RT).where(*_where(team_id, filters))).scalar_one())
 
 
@@ -744,7 +845,10 @@ def list_register(session: Session, team_id: int, filters: dict[str, Any], *, af
                   limit: int, detail: bool = False, now: _dt.datetime | None = None) -> dict[str, Any]:
     """One keyset page in (q_rank, item_key) order. ``total`` is counted on the first page only (``None`` on the
     next ones; the UI reads the first page's): at 1.5M rows a count per page cost more than the page (CB-32)."""
-    q = sa.select(_RT).where(*_where(team_id, filters))
+    scope = filters.get("scope") or "current"
+    flag = (_removed_condition(team_id) if scope == "all" else sa.literal(scope == "removed")).label(
+        "removed_from_scope")
+    q = sa.select(_RT, flag).where(*_where(team_id, filters))
     if after is not None:  # a row-value range, so the (…, q_rank, item_key) index seeks to it (CB-32)
         q = q.where(sa.tuple_(_RT.c.q_rank, _RT.c.item_key) > sa.tuple_(after[0], after[1]))
     rows = list(session.execute(q.order_by(_RT.c.q_rank, _RT.c.item_key).limit(limit + 1)).all())
@@ -752,6 +856,8 @@ def list_register(session: Session, team_id: int, filters: dict[str, Any], *, af
     rows = rows[:limit]
     total = None if after is not None else _total(session, team_id, filters)
     items = [public_row(r) for r in rows]
+    if scope != "current":
+        _deleted_source_names(session, team_id, items)
     _add_business(session, team_id, items)
     if detail:  # SOW D12: the CSV's per-asset columns (``add_detail``), on request (they read the stored rows)
         add_detail(session, team_id, items, now or utcnow())
@@ -786,17 +892,18 @@ def _removed_condition(team_id: int) -> Any:
 def removed_groups(session: Session, team_id: int) -> list[tuple[Any, Any, Any, Any, int]]:
     """``(q_grade, q_reason, family, source_ref, n)`` of the register rows only deleted sources read (#497 review
     6057627810 M3): every figure of D12 (total, grades, Q0 reasons, families, default Mosca count, heat-map) leaves
-    them out by subtracting these groups, so the large tallies keep reading the trigger-kept summary."""
-    return [(g, r, f, s, int(n)) for g, r, f, s, n in session.execute(
-        sa.select(_RT.c.q_grade, _RT.c.q_reason, _RT.c.family, _RT.c.source_ref, sa.func.count())
-        .where(_removed_condition(team_id))
-        .group_by(_RT.c.q_grade, _RT.c.q_reason, _RT.c.family, _RT.c.source_ref)).all()]
+    them out by subtracting these groups, so the large tallies keep reading the trigger-kept summary. Summed from
+    ``removed_tally`` (PR #558 review M1: one cached grouped read for the summary and the list)."""
+    out: dict[tuple, int] = {}
+    for row in removed_tally(session, team_id):
+        g, r, _k, ref, _app, f, _exp, _type, _presence, n = row
+        out[(g, r, f, ref)] = out.get((g, r, f, ref), 0) + n
+    return [(g, r, f, ref, n) for (g, r, f, ref), n in out.items()]
 
 
 def removed_from_scope(session: Session, team_id: int, *, items: int = 0) -> dict[str, Any]:
     """``{"total", "q_grades", "items"}``: the register rows of assets only deleted sources read (``items``: up to
     that many rows, worst first). ``summary`` leaves them out of ``total`` and ``q_grades``."""
-    from backend.utilities.cbom_sources import estate as E
     from backend.utilities.cbom_sources import qgrade as QG
 
     groups = removed_groups(session, team_id)
@@ -809,17 +916,27 @@ def removed_from_scope(session: Session, team_id: int, *, items: int = 0) -> dic
         out["items"] = [public_row(r) for r in session.execute(sa.select(_RT).where(_removed_condition(team_id))
                                                                .order_by(_RT.c.q_rank, _RT.c.item_key)
                                                                .limit(items)).all()]
-        # staging QA round 3 R3-06: a row re-graded after its source was deleted has no source name (the source row
-        # is gone); D12 section G's "Last read by (deleted)" reads the name the estate kept for that source
-        refs = sorted({i["source_ref"] for i in out["items"] if not i.get("source_name") and i.get("source_ref")})
-        if refs:
-            es = E._ES
-            names = {ref: name for ref, name in session.execute(sa.select(es.c.source_ref, es.c.source_name).where(
-                es.c.team_id == team_id, es.c.source_ref.in_(refs))).all() if name}
-            for i in out["items"]:
-                if not i.get("source_name"):
-                    i["source_name"] = names.get(i.get("source_ref") or "")
+        for i in out["items"]:
+            i["removed_from_scope"] = True
+        _deleted_source_names(session, team_id, out["items"])
     return out
+
+
+def _deleted_source_names(session: Session, team_id: int, items: list[dict[str, Any]]) -> None:
+    """Staging QA round 3 R3-06: a row re-graded after its source was deleted has no source name (the source row is
+    gone); D12 section G's "Last read by (deleted)", and the list's and CSV's removed rows (round 4 N4-02), read the
+    name the estate kept for that source."""
+    from backend.utilities.cbom_sources import estate as E
+
+    refs = sorted({i["source_ref"] for i in items if not i.get("source_name") and i.get("source_ref")})
+    if not refs:
+        return
+    es = E._ES
+    names = {ref: name for ref, name in session.execute(sa.select(es.c.source_ref, es.c.source_name).where(
+        es.c.team_id == team_id, es.c.source_ref.in_(refs))).all() if name}
+    for i in items:
+        if not i.get("source_name"):
+            i["source_name"] = names.get(i.get("source_ref") or "")
 
 
 def summary(session: Session, team_id: int, now: _dt.datetime, *, weeks: int = 12) -> dict[str, Any]:
@@ -970,8 +1087,10 @@ def _present_removed(session: Session, team_id: int) -> int:
 
 def _removed_presence(session: Session, team_id: int) -> dict[str, int]:
     """The presence of the register rows ``removed_from_scope`` leaves out (the reconciliation's presence split)."""
-    return {str(p): int(n) for p, n in session.execute(sa.select(_RT.c.presence, sa.func.count()).where(
-        _removed_condition(team_id)).group_by(_RT.c.presence)).all()}
+    out: dict[str, int] = {}
+    for row in removed_tally(session, team_id):  # PR #558 review M1: the cached grouped read
+        out[str(row[-2])] = out.get(str(row[-2]), 0) + row[-1]
+    return out
 
 
 def default_assumptions(session: Session, team_id: int, inputs: TeamInputs | None = None, *,
@@ -1091,13 +1210,10 @@ def report(session: Session, team_id: int, now: _dt.datetime) -> dict[str, Any]:
                         .order_by(CbomQ0Gap.reason, CbomQ0Gap.opened_at, CbomQ0Gap.id).limit(REPORT_Q0)).all()
     every = list_register(session, team_id, {}, after=None, limit=REPORT_ALL, detail=True, now=now)
     # #497 review M2: an asset only deleted sources read is listed under "Removed from scope", outside every table
-    # and total of the document (the summary leaves it out of ``total`` / ``q_grades``)
+    # and total of the document (the summary leaves it out of ``total`` / ``q_grades``). Staging QA round 4 N4-02:
+    # ``list_register`` leaves them out itself (its default scope), so every one of them is out, not only the first
+    # ``REMOVED_ITEMS_MAX`` the section lists
     removed = removed_from_scope(session, team_id, items=REMOVED_ITEMS_MAX)
-    gone = {r["item_key"] for r in removed["items"]}
-    for page, less in ((top, removed["q_grades"].get("Q1", 0)), (every, removed["total"])):
-        page["items"] = [r for r in page["items"] if r["item_key"] not in gone]
-        if page["total"] is not None:
-            page["total"] = max(int(page["total"]) - int(less), 0)
     return {"summary": summary(session, team_id, now), "heatmap": heatmap(session, team_id),
             "removed_from_scope": removed,
             "top_q1": top["items"], "top_q1_total": top["total"],
@@ -1114,7 +1230,8 @@ def get_item(session: Session, team_id: int, key: str) -> dict[str, Any] | None:
     from backend.utilities.cbom_sources import estate as E
     from backend.utilities.cbom_sources.q0register import public_gap
 
-    row = session.execute(sa.select(_RT).where(_RT.c.team_id == team_id, _RT.c.item_key == key)).first()
+    row = session.execute(sa.select(_RT, _removed_condition(team_id).label("removed_from_scope")).where(
+        _RT.c.team_id == team_id, _RT.c.item_key == key)).first()
     if row is None:
         return None
     latest = E.latest_rows(session, team_id, [key]).get(key) or {"observations": {}}
@@ -1123,6 +1240,8 @@ def get_item(session: Session, team_id: int, key: str) -> dict[str, Any] | None:
                                                 CbomQ0Gap.item_key == f"asset:{key}")
                         .order_by(CbomQ0Gap.opened_at.desc())).all()  # type: ignore[union-attr,attr-defined]
     item = public_row(row)
+    if item["removed_from_scope"]:
+        _deleted_source_names(session, team_id, [item])
     _add_business(session, team_id, [item])
     return {"item": item, "observations": sorted(observations, key=lambda o: o["source_ref"]),
             "q0_gaps": [public_gap(g, _dt.datetime.utcnow()) for g in gaps]}
@@ -1164,4 +1283,4 @@ def csv_rows(engine, team_id: int, filters: dict[str, Any], *, batch: int = 1000
 
 __all__ = ["DETAIL_FIELDS", "add_detail", "TeamInputs", "team_inputs", "refresh", "apply_write", "regrade_team", "regrade_due", "pending",
            "list_register", "summary", "heatmap", "report", "not_correlated", "get_item", "csv_rows", "encode_after", "decode_after", "RANK",
-           "ASSET_Q0_REASONS", "CSV_COLUMNS", "FILTERS", "LIMIT_MAX"]
+           "ASSET_Q0_REASONS", "CSV_COLUMNS", "FILTERS", "LIMIT_MAX", "SCOPES", "removed_tally", "clear_tally_cache"]

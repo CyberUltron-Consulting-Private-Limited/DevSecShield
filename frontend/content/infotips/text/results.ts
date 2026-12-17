@@ -57,9 +57,9 @@ const TEXT = {
   },
   // src: RabbitMQ/worker/helpers/context/schema.py:18, backend/utilities/db/findings.py:87-105, backend/utilities/db/findings.py:129-153 — impact as stored with the finding
   "results.table.impact": {
-    what: "The severity the scan's analysis gave this finding: Critical, High, Medium or Low.",
-    why: "Fix Critical and High first.",
-    example: "High for a vulnerable dependency with a known remote exploit.",
+    what: "The CVSS v3.1 rating of this finding: None 0.0, Low 0.1–3.9, Medium 4.0–6.9, High 7.0–8.9, Critical 9.0–10.0. When no published score exists, the badge is a ZeroShield assessment, not an NVD score.",
+    why: "The band is the one FIRST publishes for the score in the CVSS column.",
+    example: "High · assessment, for a quantum-vulnerable RSA key scored 7.4.",
   },
   // src: frontend/components/SASTResults.tsx:650-655,1172, frontend/components/SbomResults.tsx:150-155,1282 — number of entries in the finding's owasp_top_10
   "results.table.owasp": {

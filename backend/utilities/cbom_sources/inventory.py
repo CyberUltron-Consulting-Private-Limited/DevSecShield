@@ -1005,6 +1005,59 @@ POSTURE_FACT_KIND = {
 }
 
 
+# staging QA stg4 Q4-02: a resource that is protected by or issues with an algorithm (an S3 bucket's server-side
+# encryption, a database's TDE, an encrypted volume, a CA's certificate profile or issuer) is not itself a CycloneDX algorithm: it is the
+# component it is (its type and ``zs:component_role``), and it ``dependsOn`` an algorithm component named for the
+# algorithm (``zs:algorithm_ref``, shared by every resource with the same algorithm, ``zs:part_of`` = its role)
+RESOURCE_KIND = {
+    "storage_encryption": ("data", "encrypted_resource"),
+    "db_encryption": ("data", "encrypted_resource"),
+    "disk_encryption": ("data", "encrypted_resource"),
+    "ca_template": ("data", "certificate_profile"),
+    "ca_authority": ("platform", "certificate_authority"),
+}
+
+
+def _resource_algorithm(row: CbomCollectedAsset, facts: dict[str, Any], curve: str | None, mode: str,
+                        parts: CertificateParts, role: str) -> str | None:
+    """The bom-ref of the algorithm component a resource row uses (named for the algorithm: AES-256, RSA-2048,
+    a post-quantum signature by its algid name), or None when the row states no algorithm."""
+    stated = _stated_algorithm(row, facts)
+    if not stated or stated.lower() == "unknown":
+        return None
+    named = _key_algorithm_name(row)
+    name, alg_curve = named if named is not None else (stated, curve)
+    size = row.key_size if isinstance(row.key_size, int) and not isinstance(row.key_size, bool) else None
+    if size and not alg_curve and not re.search(r"\d", name):
+        name = f"{name}-{size}"  # AES with a 256-bit key is AES-256, as the key rows name it
+    upper_mode = mode.upper() if mode else None
+    described = CDX_ALG.describe(name, key_size=size, curve=alg_curve, mode=upper_mode)
+    primitive = described.get("primitive") or (facts.get("primitive") if facts.get("primitive") in _CDX_PRIMITIVES
+                                                else "unknown")
+
+    def build(ref: str) -> dict[str, Any]:
+        comp = _algorithm(ref, name, primitive, curve=alg_curve)
+        crypto = comp["cryptoProperties"]
+        algo = crypto["algorithmProperties"]
+        # the strength the asset's key size gives (an XTS key is two AES keys: 512 bits is AES-256)
+        for key in ("parameterSetIdentifier", "curve", "mode", "padding", "classicalSecurityLevel",
+                    "nistQuantumSecurityLevel"):
+            if key in described and key not in algo:
+                algo[key] = described[key]
+        if upper_mode and "mode" not in algo:
+            algo["mode"] = mode if mode in _CDX_MODES else "other"
+        crypto["algorithmProperties"] = _ordered(algo)
+        if "oid" in described and "oid" not in crypto and _OID.match(str(described["oid"])):
+            crypto["oid"] = described["oid"]
+        return comp
+
+    # one component per algorithm as described: AES-256 stated by a bucket and by a 256-bit TDE key is one, an XTS
+    # volume with a 256-bit and one with a 512-bit key are two
+    content = (name, alg_curve, mode or None, described.get("parameterSetIdentifier"),
+               described.get("classicalSecurityLevel"))
+    return parts.ref("resource-algorithm", content, build, part_of=role)
+
+
 def _component(row: CbomCollectedAsset, source_name: str | None, view: dict[str, Any] | None = None,
                prov: PROV.JobProvenance | None = None, shared: dict[tuple, list] | None = None,
                parts: CertificateParts | None = None, elsewhere: POSTURE.JudgedElsewhere | None = None,
@@ -1069,6 +1122,20 @@ def _component(row: CbomCollectedAsset, source_name: str | None, view: dict[str,
             out["purl"] = purl
         return out
     crypto: dict[str, Any] = {"assetType": row.cdx_type if row.cdx_type in ("certificate", "protocol", "related-crypto-material") else "algorithm"}
+    resource = RESOURCE_KIND.get(row.asset_type) if crypto["assetType"] == "algorithm" else None
+    alg_ref = _resource_algorithm(row, facts, curve, str(facts.get("mode") or "").lower(),
+                                  parts if parts is not None else CertificateParts(), resource[1]) if resource else None
+    if resource is not None and alg_ref is not None:
+        kind, role = resource
+        props.append({"name": "zs:component_role", "value": role})
+        if row.algorithm:
+            props.append({"name": "zs:algorithm", "value": row.algorithm})
+        props.append({"name": "zs:algorithm_ref", "value": alg_ref})
+        if row.protocol:
+            props.append({"name": "zs:protocol", "value": row.protocol})
+        props += _detail_properties(row, facts, {}, size, curve, signature, pqc, assessed) + provenance
+        return {"type": kind, "bom-ref": ref, "name": str(name)[:255],
+                "evidence": {"occurrences": [{"location": row.location}]}, "properties": props}
     if crypto["assetType"] == "algorithm" and row.cdx_type != "algorithm" and not _stated_algorithm(row, facts):
         # staging QA stg3 Q4-02: a posture fact (an OS crypto policy, a database's settings, a tablespace without
         # encryption, a key store or cluster) states no algorithm, so it is not a CycloneDX algorithm: it is the
@@ -1329,6 +1396,8 @@ def _document(session: Session, run: CbomCollectionRun, now: _dt.datetime
             "timestamp": iso_z(now),
             # the build that wrote this file; the run's own judge is zs:engine_version (CB-03)
             "tools": {"components": [{"type": "application", "name": "ZeroShield CBOM Sources", "version": build_version()}]},
+            # what the BOM describes: the run (staging QA round 3 / 4 q2 m-Q2-12: no metadata.component)
+            "component": {"type": "application", "bom-ref": f"urn:zs:run:{run.id}", "name": f"Sources run #{run.id}"},
             "properties": [
                 {"name": "zs:run_id", "value": str(run.id)},
                 {"name": "zs:team_id", "value": str(run.team_id)},  # with zs:run_id, what binds a signed file (D11)

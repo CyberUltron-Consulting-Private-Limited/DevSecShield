@@ -33,6 +33,7 @@ import {
   scheduleBody,
   scheduleDraft,
   scheduleProblem,
+  scheduleSourcesSummary,
   type ScheduleDraft,
 } from "./scheduleForm";
 import { Checkbox2, ConfirmDialog, EmptyState, ErrorBlock, Field, LoadingBlock, SectionCard, StatusBadge } from "./shared";
@@ -195,6 +196,10 @@ export default function SchedulesCard({ teamId }: { teamId: number }) {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [deleting, setDeleting] = useState<CbomSchedule | null>(null);
   const q = useQuery({ queryKey: cbomOpsKeys.schedules(teamId), queryFn: () => listCbomSchedules(teamId), retry: 1 });
+  // staging QA stg4 N3: the list names the sources each schedule scans (the same query the form's picker reads)
+  const sourcesQuery = useQuery({ queryKey: cbomSourcesKeys.sources(teamId), queryFn: () => listCbomSources(teamId), retry: 1 });
+  const teamSources = sourcesQuery.data?.sources;
+  const [openSources, setOpenSources] = useState<number | null>(null);
   const toggle = useMutation({
     mutationFn: (s: CbomSchedule) => updateCbomSchedule(teamId, s.id, { enabled: !s.enabled, expected_version: s.row_version }),
     onSettled: () => queryClient.invalidateQueries({ queryKey: cbomOpsKeys.schedules(teamId) }),
@@ -220,7 +225,9 @@ export default function SchedulesCard({ teamId }: { teamId: number }) {
               <EmptyState title="No schedules" body="A weekly run keeps the inventory current and resolves findings that were fixed." />
             )}
             <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
-              {q.data.schedules.map((s) => (
+              {q.data.schedules.map((s) => {
+                const covered = scheduleSourcesSummary(s, teamSources);
+                return (
                 <li key={s.id} className="py-2 space-y-2" data-testid={`schedule-${s.id}`}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0 space-y-0.5">
@@ -235,7 +242,27 @@ export default function SchedulesCard({ teamId }: { teamId: number }) {
                         {/* in the team's zone, like the slot time before it: a browser in another zone showed
                             "Daily at 19:11 (Asia/Kolkata) · next Nov 10, 01:41 PM" */}
                         {s.next_run_at ? ` · next ${formatDateTime(s.next_run_at, q.data.timezone)}` : ""}
+                        {" · "}
+                        {covered.legacy ? (
+                          <span className="text-amber-700 dark:text-amber-400" data-testid={`schedule-sources-${s.id}`}
+                                title="Saved before a schedule had to name its sources: it scans every source of its groups. Edit it to pick the sources.">
+                            {covered.label}
+                          </span>
+                        ) : (
+                          <button type="button" className="underline decoration-dotted cursor-pointer"
+                                  data-testid={`schedule-sources-${s.id}`} title={covered.names.join(", ")}
+                                  aria-expanded={openSources === s.id}
+                                  onClick={() => setOpenSources(openSources === s.id ? null : s.id)}>
+                            {covered.label}
+                          </button>
+                        )}
                       </p>
+                      {openSources === s.id && !covered.legacy && (
+                        <ul className="text-xs text-zinc-600 dark:text-zinc-400 list-disc pl-5 break-words"
+                            data-testid={`schedule-source-names-${s.id}`}>
+                          {covered.names.map((n, i) => <li key={`${n}-${i}`}>{n}</li>)}
+                        </ul>
+                      )}
                       {s.last_message && <p className="text-xs text-zinc-500 break-words">Last: {s.last_message}</p>}
                     </div>
                     <div className="flex gap-2">
@@ -259,7 +286,8 @@ export default function SchedulesCard({ teamId }: { teamId: number }) {
                                   onDone={() => setEditingId(null)} />
                   )}
                 </li>
-              ))}
+                );
+              })}
             </ul>
             {adding ? (
               <ScheduleForm teamId={teamId} timezone={q.data.timezone} onDone={() => setAdding(false)} />

@@ -332,3 +332,57 @@ def test_dast_input_digest_includes_auth_type_excludes_secrets() -> None:
     assert "totp_secret" not in scrubbed["auth"]
     assert "mpin" not in scrubbed["auth"]
     assert "password" not in scrubbed["auth"]
+
+
+def test_password_auth_allows_optional_xpaths_and_verification_hints() -> None:
+    """Password mode allows omitting XPaths (auto-detect) and preserves optional verify fields."""
+    pw_auth = AuthRequirements.model_validate(
+        {
+            "auth_type": "password",
+            "login_url": "https://portal.example/csr/mpts/auth/tokenlogin?0",
+            "username": "Infosec",
+            "password": "R@nd0m:Pass#1",
+            "session_check_url": "https://portal.example/csr/mpts/home",
+            "logged_in_indicator": "CSR Dashboard",
+        }
+    )
+    assert pw_auth.auth_type == "password"
+    assert pw_auth.xpath_of_username_field is None
+    assert pw_auth.logged_in_indicator == "CSR Dashboard"
+
+    stored = encrypt_auth(pw_auth.model_dump())
+    assert "R@nd0m:Pass#1" not in json.dumps(stored)
+    assert stored["session_check_url"] == "https://portal.example/csr/mpts/home"
+    assert stored["logged_in_indicator"] == "CSR Dashboard"
+    restored = decrypt_auth(stored)
+    assert restored["password"] == "R@nd0m:Pass#1"
+    assert restored["logged_in_indicator"] == "CSR Dashboard"
+
+
+def test_dast_dashboard_includes_all_twelve_categories_and_extra_categories() -> None:
+    """Category distribution and security assessment charts must never hide non-five categories."""
+    from backend.utilities.dashboard.scan import DAST_CHART_CATEGORIES, generate_scan_dashboard
+
+    fake_scan = types.SimpleNamespace(
+        id=999,
+        scan_status="success",
+        scan_data={
+            "results": [
+                {"title": "CSP weak", "impact": "High", "category": "security_headers_and_hardening", "confidence": "High"},
+                {"title": "Leak", "impact": "High", "category": "information_disclosure", "confidence": "High"},
+                {"title": "Path traversal", "impact": "Medium", "category": "file_and_resource", "confidence": "Medium"},
+            ],
+            "metadata": {"urls_included": ["https://portal.example/home"], "urls_excluded": []},
+        },
+    )
+    dash = generate_scan_dashboard(scan_type="dast", scan_id=None, scan_object=fake_scan)
+    for cat in ("security_headers_and_hardening", "information_disclosure", "file_and_resource", "server_side_execution", "denial_of_service"):
+        assert cat in DAST_CHART_CATEGORIES
+    dist = dash["vulnerability_category_issues_distribution"]
+    assess = dash["security_category_assessment"]
+    assert dist["security_headers_and_hardening"] == 1
+    assert dist["information_disclosure"] == 1
+    assert dist["file_and_resource"] == 1
+    assert assess["security_headers_and_hardening"] > 0
+    assert assess["information_disclosure"] > 0
+    assert assess["file_and_resource"] > 0

@@ -15,6 +15,7 @@ from helpers.tools.ai_bom_agent.summary_manager import AIBOMSummaryManager, Fina
 from helpers.tools.ai_bom_agent.parser import parse_detections_to_strings, generate_cyclonedx_aibom, ai_bom_json_to_string
 from helpers.tools.ai_bom_agent.ai_rules import MODEL_FILE_EXTENSIONS, LANGUAGE_EXTENSIONS
 from helpers.context.progress_writer import StateUpdateWriter
+from helpers.context.archive_root import hoist_single_root, repo_name_of, upload_stem
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 
 console = Console()
@@ -32,10 +33,23 @@ class AIBOMAgent(BaseAgent):
         try:
             directory = None
             file = None
+            # the repository's name, for the engine (a model card with no ``name:`` is named after its folder, and
+            # the root folder here is a random temp directory)
+            self.repo_name: str | None = None
             if context:
                 directory = clone_repo_from_context(context)
+                self.repo_name = repo_name_of(getattr(context, "repo_url", None))
             elif zip_context:
                 directory = get_directory_from_zip_context(zip_context)
+                # a GitHub "Download ZIP" wraps the repository in one folder: scan from the repository's root
+                # (QA staging round 4, q3 N1), so the flat and the wrapped upload of one repository scan the same;
+                # a flat upload is named after its file, never the random extraction directory (review m1)
+                try:
+                    self.repo_name = hoist_single_root(directory) or upload_stem(
+                        getattr(zip_context, "upload_name", None))
+                except Exception:
+                    shutil.rmtree(directory, ignore_errors=True)  # never leave the extracted upload behind
+                    raise
             elif aibom_file_context:
                 file = get_file_from_file_context(aibom_file_context)
 
@@ -466,6 +480,11 @@ class AIBOMAgent(BaseAgent):
                 if self.scan_binaries:
                     total_credits *= 1.4
             else:
+                # the import's caps are checked here, before any credit is charged: an oversized or unreadable file
+                # is refused at the estimate, never after Start (QA staging round 4, q3 N6)
+                from helpers.tools.ai_bom_agent.file_import import check_upload
+
+                check_upload(str(self.ai_bom_json_file))
                 # AI-BOM file analysis only — flat cost for LLM enrichment
                 credits_from_llm_enrichment = 0.01 / 0.836
                 total_credits = credits_from_llm_enrichment

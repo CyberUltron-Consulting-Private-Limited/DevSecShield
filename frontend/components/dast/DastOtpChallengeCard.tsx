@@ -2,8 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { AxiosError } from "axios";
-import { KeyRound, Loader2, ShieldCheck, Timer } from "lucide-react";
+import axios, { AxiosError } from "axios";
+import { AlertCircle, KeyRound, Loader2, ShieldCheck, Timer } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,6 +30,7 @@ export function DastOtpChallengeCard({ teamId, scanId, challenge }: DastOtpChall
   const queryClient = useQueryClient();
   const [otpValue, setOtpValue] = useState("");
   const [submittedChallengeId, setSubmittedChallengeId] = useState<string | null>(null);
+  const [expiredByServerForId, setExpiredByServerForId] = useState<string | null>(null);
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number | null>(() => secondsUntil(challenge.expires_at));
 
@@ -46,7 +47,11 @@ export function DastOtpChallengeCard({ teamId, scanId, challenge }: DastOtpChall
     return challenge.status === "waiting";
   }, [challenge.challenge_id, challenge.status, submittedChallengeId]);
 
-  const isExpired = challenge.status === "expired" || (isWaiting && secondsLeft === 0);
+  const expiredByServer = expiredByServerForId === challenge.challenge_id;
+  const isFailed = challenge.status === "failed";
+  const isExpired =
+    !isFailed &&
+    (challenge.status === "expired" || expiredByServer || (isWaiting && secondsLeft === 0));
 
   const submitMutation = useMutation({
     mutationFn: async () => {
@@ -64,13 +69,21 @@ export function DastOtpChallengeCard({ teamId, scanId, challenge }: DastOtpChall
       queryClient.invalidateQueries({ queryKey: ["dast-scan", teamId, scanId] });
     },
     onError: (err) => {
-      if (err instanceof AxiosError && err.response?.status === 409) {
+      if ((err instanceof AxiosError || axios.isAxiosError(err)) && err.response?.status === 409) {
         const body = (err.response.data ?? {}) as { code?: string; detail?: string };
         if (body.code === "otp_already_submitted") {
           setSubmittedChallengeId(challenge.challenge_id);
           setOtpValue("");
           setInlineError(null);
           toast.info("OTP was already submitted for this scan.");
+          queryClient.invalidateQueries({ queryKey: ["dast-scan", teamId, scanId] });
+          return;
+        }
+        if (body.code === "otp_expired") {
+          setExpiredByServerForId(challenge.challenge_id);
+          setOtpValue("");
+          setInlineError(null);
+          toast.error(body.detail || "This OTP challenge has expired. Please re-run the scan.");
           queryClient.invalidateQueries({ queryKey: ["dast-scan", teamId, scanId] });
           return;
         }
@@ -164,12 +177,24 @@ export function DastOtpChallengeCard({ teamId, scanId, challenge }: DastOtpChall
               </Button>
             </div>
           </form>
+        ) : isFailed ? (
+          <div
+            role="alert"
+            data-testid="dast-live-otp-failed"
+            className="flex items-start gap-2 text-sm text-red-700 dark:text-red-300"
+          >
+            <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
+            <span>OTP verification failed. Check scan details.</span>
+          </div>
         ) : isExpired ? (
-          <p className="text-sm text-red-700 dark:text-red-300">
+          <p data-testid="dast-live-otp-expired" className="text-sm text-red-700 dark:text-red-300">
             This OTP challenge has expired. Wait for the scan to finish refunding credits, then click Run again.
           </p>
         ) : (
-          <div className="flex items-center gap-2 text-sm text-blue-900 dark:text-blue-200">
+          <div
+            data-testid="dast-live-otp-verifying"
+            className="flex items-center gap-2 text-sm text-blue-900 dark:text-blue-200"
+          >
             <Loader2 className="h-4 w-4 animate-spin" />
             Verifying OTP with target application...
           </div>

@@ -34,6 +34,7 @@ import {
   createCbomHostKeyReset,
   createCbomSource,
   deleteCbomSource,
+  getCbomDiscoveredInventory,
   getCbomSourcesOverview,
   getCbomSourcesSettings,
   getCbomTemplate,
@@ -109,7 +110,7 @@ import { VaultNodeSettings } from "./VaultNodeSettings";
 import { InfoTip } from "@/components/ui/info-tip";
 
 // ---------------------------------------------------------------------------- constants (mirror backend kinds.py / templates.py)
-type ServerKind = "linux_servers" | "windows_servers" | "active_directory";
+type ServerKind = "linux_servers" | "windows_servers" | "active_directory" | "vcenter";
 type CredType = "node_key" | "ssh_cert" | "vault" | "password" | "ssh_ca";
 type HostKeyPolicy = "tofu" | "pinned" | "host_ca";
 // policies that prove the server before a password goes to it (#59: a host certificate from a listed CA, like a pin)
@@ -132,6 +133,7 @@ const KINDS: KindInfo[] = [
   { value: "linux_servers", short: "linux", label: "Linux", port: 22, login: "zs-cbom", portLabel: "SSH port", defaultCred: "node_key", creds: ["node_key", "ssh_ca", "ssh_cert", "vault", "password"] },
   { value: "windows_servers", short: "windows", label: "Windows", port: 5986, login: "svc-zscbom", portLabel: "WinRM port (HTTPS)", defaultCred: "password", creds: ["vault", "password"] },
   { value: "active_directory", short: "ad", label: "Active Directory", port: 636, login: "svc-zscbom", portLabel: "LDAPS port", defaultCred: "password", creds: ["vault", "password"] },
+  { value: "vcenter", short: "vcenter", label: "VMware vCenter", port: 443, login: "zs-cbom@vsphere.local", portLabel: "vCenter HTTPS port", defaultCred: "password", creds: ["vault", "password"] },
 ];
 const KIND_INFO = Object.fromEntries(KINDS.map((k) => [k.value, k])) as Record<ServerKind, KindInfo>;
 
@@ -139,7 +141,7 @@ const CRED_TEXT: Record<CredType, { title: string; description: string }> = {
   node_key: { title: "Node-generated SSH key", description: "Recommended. The private key never leaves the node." },
   ssh_cert: { title: "SSH certificate", description: "Short-lived, signed by your SSH CA" },
   ssh_ca: { title: "SSH CA certificate", description: "ZeroShield's SSH CA signs the node's own key for each job (minutes)" },
-  vault: { title: "Vault reference", description: "HashiCorp Vault or AWS Secrets Manager, read by the scan node (CyberArk, Azure Key Vault: not available yet)" },
+  vault: { title: "Vault / PAM reference", description: "HashiCorp Vault, AWS Secrets Manager, or ARCON PAM, read by the scan node (CyberArk, Azure Key Vault: not available yet)" },
   password: { title: "Password", description: "Encrypted at rest by ZeroShield; sent only to the scan node that runs the job" },
 };
 
@@ -384,6 +386,7 @@ export const SERVER_TABLE_KINDS = [
   { value: "linux_servers", label: "Linux servers" },
   { value: "windows_servers", label: "Windows servers" },
   { value: "active_directory", label: "Active Directory" },
+  { value: "vcenter", label: "VMware vCenter" },
   { value: "awx_hosts", label: "Hosts through AWX/AAP" },
   { value: "salt_hosts", label: "Hosts through Salt" },
   { value: "ssm_hosts", label: "Hosts through AWS SSM" },
@@ -416,6 +419,13 @@ export default function ServersTab({ teamId, onNavigate }: { teamId: number; onN
     queryFn: () => getCbomSourcesSettings(teamId),
     enabled: Number.isFinite(teamId),
     retry: 1,
+  });
+  const discoveredQuery = useQuery({
+    queryKey: ["cbom-discovered-inventory", teamId],
+    queryFn: () => getCbomDiscoveredInventory(teamId),
+    enabled: Number.isFinite(teamId) && teamId > 0,
+    retry: 1,
+    staleTime: 30_000,
   });
   const nodes = useMemo(() => nodesQuery.data?.nodes ?? [], [nodesQuery.data]);
   const sources = paged.sources;
@@ -504,8 +514,29 @@ export default function ServersTab({ teamId, onNavigate }: { teamId: number; onN
     );
   }
 
+  const discSummary = discoveredQuery.data?.summary;
+
   return (
     <div className="space-y-6">
+      {discSummary && (discSummary.linux_servers > 0 || discSummary.windows_servers > 0) && (
+        <div
+          className="rounded-lg border border-blue-500/30 bg-blue-500/5 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm"
+          data-testid="servers-discovered-banner"
+        >
+          <div className="space-y-0.5">
+            <p className="font-medium text-zinc-900 dark:text-white">
+              Discovered on network: {discSummary.linux_servers} Linux (SSH 22) · {discSummary.windows_servers} Windows ({discSummary.winrm_ready} WinRM · {discSummary.rdp_only} RDP only)
+            </p>
+            <p className="text-xs text-zinc-500">
+              Discovered servers appear below once saved as a server connection with a read-only SSH or WinRM login.
+              Currently {discSummary.scannable_hosts ?? 0} host(s) are full-CBOM scannable.
+            </p>
+          </div>
+          <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => onNavigate("inventory")}>
+            Inspect in Discovered Inventory
+          </Button>
+        </div>
+      )}
       {nodes.length === 0 ? (
         <SectionCard infoId="cbsrc.servers.form" title="Add servers" description="Servers are read over SSH or WinRM by your scan node, with a read-only account.">
           <EmptyState
@@ -1302,7 +1333,9 @@ function ServerForm({
                 error={errors.caPem ?? errors.caFile}
                 hint={form.kind === "active_directory"
                   ? "The domain controller's certificate (LDAPS or StartTLS) is checked before the login is sent. Add the CA that issued it when it is an internal CA."
-                  : "WinRM runs over HTTPS and the server's certificate is checked before the login is sent. Add the CA that issued it when it is an internal CA."}
+                  : form.kind === "vcenter"
+                    ? "vCenter's HTTPS certificate is checked before the read-only login is sent. Add the CA that issued it when it is an internal CA."
+                    : "WinRM runs over HTTPS and the server's certificate is checked before the login is sent. Add the CA that issued it when it is an internal CA."}
               >
                 <Textarea
                   id="servers-ca"
@@ -1797,7 +1830,14 @@ function WhatRuns({ kind, login, tier }: { kind: ServerKind; login: string; tier
             "Only the targets in this source are touched, and the never-scan lists always win.",
             "Credentials are encrypted at rest by ZeroShield and sent only to the scan node that runs the job.",
           ]
-        : [
+        : kind === "vcenter"
+          ? [
+              `Read-only vSphere REST API discovery as ${login} over verified HTTPS.`,
+              "Lists virtual machines, guest OS families, VMware Tools FQDNs, and NIC IP addresses.",
+              "No VM power, console, or configuration endpoint is ever called.",
+              "Discovered hosts can be promoted straight into Linux/Windows sources or Fleet inventory.",
+            ]
+          : [
             `Read over LDAPS with the read-only directory account ${login}.`,
             "Nothing is changed in the directory.",
             "Only the domain controllers in this source are contacted, and the never-scan lists always win.",

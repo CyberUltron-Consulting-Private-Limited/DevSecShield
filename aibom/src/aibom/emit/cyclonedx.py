@@ -43,6 +43,9 @@ from aibom.model.result import ScanResult
 # Tool identity stamped into metadata.tools (aibom.emit.identity: the AI BOM name;
 # a CBOM result stamps "DevSecShield CBOM"; the version is the product release).
 TOOL_NAME = TOOL_NAMES["aibom"]
+#: a model property naming the parts of its CycloneDX entry the platform generated
+#: (comma-separated JSON paths, ``modelCard.considerations``), not an author's card
+GENERATED_PROPERTY = "aibom:generated"
 # the package version; emitted BOMs carry identity.product_version()
 TOOL_VERSION = "0.1.0"
 
@@ -248,6 +251,11 @@ def _emit_model(comp: ModelComponent) -> dict[str, Any]:
     merged.update(_model_card_clinical_props(comp.model_card))
     if comp.properties:
         merged.update(comp.properties)
+    cons = comp.model_card.considerations
+    if cons is not None and cons.derived and "considerations" in card_dict:
+        # the platform wrote this block from scan facts, no author did: a re-import
+        # must never read it as documented intended use (QA stg4 q3 N2)
+        merged[GENERATED_PROPERTY] = "modelCard.considerations"
     if merged:
         out["properties"] = _properties_list(merged)
     evidence = _unidentified_evidence(comp.properties or {})
@@ -1249,6 +1257,7 @@ __all__ = [
     "CyclonedxReporter",
     "emit_cyclonedx",
     "emit_and_validate",
+    "GENERATED_PROPERTY",
     "TOOL_NAME",
     "TOOL_VERSION",
     "ADVISORY_DISCLAIMER",

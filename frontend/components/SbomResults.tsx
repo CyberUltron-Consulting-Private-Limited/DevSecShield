@@ -96,6 +96,7 @@ import { InfoTip } from "@/components/ui/info-tip";
 import { riskCellHint, riskCellText, riskTone, toneScore } from "@/utils/riskPosture";
 import { type CertInRollupData } from "@/components/certin/certinShared";
 import { RESULTS_HEADER } from "@/components/resultsHeaderLayout";
+import { percentHalfUp } from "@/utils/percent";
 
 // SBOM agent output format (from worker_sbom_agent_results_testing.json): array of flat vulnerability objects
 type OwaspOrCompliance = Record<string, string> | null | undefined;
@@ -177,10 +178,10 @@ function getReachabilityBoxClass(reachability: string | null | undefined): strin
 }
 
 function getRiskScoreBoxClass(score: number | null | undefined): string {
-  const s = score ?? 0; // the Risk score filter tiers, 0-10 (#35)
+  const s = score ?? 0; // the CVSS filter tiers, 0-10 (#35)
   if (s >= 9) return "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200";
   if (s >= 7) return "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200";
-  if (s >= 5) return "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200";
+  if (s >= 4) return "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200";
   return "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200";
 }
 
@@ -275,10 +276,10 @@ function SbomDashboardCharts({ dashboard }: { dashboard: SbomScanDashboardData }
   const licensesTotal = LICENSE_CATEGORIES.reduce((a, k) => a + (Number(licenses[k]) || 0), 0) || 1;
 
   const totalFindings = remediation.total_findings ?? 0;
-  const fixedPct = totalFindings > 0 ? Math.round(((remediation.total_fixed ?? 0) / totalFindings) * 100) : 0;
-  const inProgressPct = totalFindings > 0 ? Math.round(((remediation.total_in_progress ?? 0) / totalFindings) * 100) : 0;
-  const notStartedPct = totalFindings > 0 ? Math.round(((remediation.total_not_started ?? 0) / totalFindings) * 100) : 0;
-  const ignoredPct = totalFindings > 0 ? Math.round(((remediation.total_ignored ?? 0) / totalFindings) * 100) : 0;
+  const fixedPct = totalFindings > 0 ? percentHalfUp((remediation.total_fixed ?? 0) / totalFindings) : 0;
+  const inProgressPct = totalFindings > 0 ? percentHalfUp((remediation.total_in_progress ?? 0) / totalFindings) : 0;
+  const notStartedPct = totalFindings > 0 ? percentHalfUp((remediation.total_not_started ?? 0) / totalFindings) : 0;
+  const ignoredPct = totalFindings > 0 ? percentHalfUp((remediation.total_ignored ?? 0) / totalFindings) : 0;
 
   return (
     <div className="space-y-6">
@@ -639,12 +640,12 @@ function SbomResultsView({
     if (score == null) return false;
     if (filter === "critical") return score >= 9;
     if (filter === "high") return score >= 7 && score < 9;
-    if (filter === "medium") return score >= 5 && score < 7;
-    if (filter === "low") return score < 5;
+    if (filter === "medium") return score >= 4 && score < 7;
+    if (filter === "low") return score < 4;
     return true;
   }
   const RISK_SCORE_LABELS: Record<RiskScoreFilter, string> = {
-    all: "Risk score",
+    all: "CVSS",
     critical: "Critical",
     high: "High",
     medium: "Medium",
@@ -1039,13 +1040,16 @@ function SbomResultsView({
               <Download className="h-4 w-4 mr-2" />
               Signature
             </Button>
+            {/* a download like its neighbours, outlined with its icon (staging QA round 4 q2 m4-6: a bare ghost link
+                read as text, not a button); still secondary to the ES256 signature */}
             <Button
-              variant="ghost"
+              variant="outline"
               className="cursor-pointer text-zinc-600 dark:text-zinc-400"
               onClick={() => void handleDownloadSignature()}
               title="Secondary: the HMAC-SHA256 record the server keeps for the BOM (JSON)"
               data-testid="sbom-download-hmac"
             >
+              <Download className="h-4 w-4 mr-2" />
               HMAC record
             </Button>
             <Button
@@ -1339,7 +1343,7 @@ function SbomResultsView({
                     <TableHead className="min-w-[180px]">Title</TableHead>
                     <TableHead className="min-w-[120px]"><span className="inline-flex items-center gap-1">Dependency <InfoTip id="sbom.res.table.dependency" /></span></TableHead>
                     <TableHead className="min-w-[90px]"><span className="inline-flex items-center gap-1">Impact <InfoTip id="results.table.impact" /></span></TableHead>
-                    <TableHead className="min-w-[90px] text-center"><span className="inline-flex items-center gap-1">Risk score <InfoTip id="sbom.res.table.risk" /></span></TableHead>
+                    <TableHead className="min-w-[90px] text-center"><span className="inline-flex items-center gap-1">CVSS <InfoTip id="sbom.res.table.risk" /></span></TableHead>
                     <TableHead className="min-w-[100px]"><span className="inline-flex items-center gap-1">Status <InfoTip id="results.table.status" /></span></TableHead>
                     <TableHead className="min-w-[100px]"><span className="inline-flex items-center gap-1">Reachability <InfoTip id="sbom.res.table.reachability" /></span></TableHead>
                     <TableHead className="min-w-[90px]"><span className="inline-flex items-center gap-1">License <InfoTip id="sbom.res.table.license" /></span></TableHead>
@@ -1407,7 +1411,7 @@ function SbomResultsView({
                         <TableCell className="text-center">
                           <span
                             className={`inline-flex items-center justify-center min-w-9 px-2 py-1 rounded-md text-xs font-semibold tabular-nums ${getRiskScoreBoxClass(f.risk_score)}`}
-                            title="Risk score"
+                            title="CVSS"
                           >
                             {f.risk_score ?? "—"}
                           </span>

@@ -86,8 +86,10 @@ import {
   componentNames,
   governanceSubtitle,
   headlineScoreText,
+  isShadowAi,
   licenceLabel,
   providerLabel,
+  riskCategoryLabel,
   type AiBomApplicability,
 } from "@/components/ai-bom/aibomDisplay";
 
@@ -303,9 +305,7 @@ export function RiskHeatmap({ scores, names }: { scores?: Scores; names?: Record
 function humanizeRisk(raw: unknown): string {
   const s = String(raw ?? "").trim();
   if (!s) return "Ungoverned / third-party AI surface";
-  if (s === "model_theft_exposure") return "Model access exposure (leaked credential)";
-  const words = s.replace(/_/g, " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
+  return riskCategoryLabel(s);
 }
 
 function transparencyLines(f: Json): string[] {
@@ -336,11 +336,7 @@ export function ShadowAI({
   findings?: Json[];
   onOpenFinding?: (finding: Json) => void;
 }) {
-  const shadow = (findings ?? []).filter(
-    (f) =>
-      String(f.risk_category ?? "").includes("missing_model_card_lineage") ||
-      String(f.asset_type ?? "") === "external_provider"
-  );
+  const shadow = (findings ?? []).filter(isShadowAi);
   const [openKey, setOpenKey] = useState<string | null>(null);
   return (
     <Card data-testid="shadow-ai-card">

@@ -145,16 +145,29 @@ def _bom_hash(comp: dict[str, Any]) -> str:
     return ""
 
 
-# Package registries distribute components; they are not a component's supplier
-# (NTIA "supplier name"; staging QA round 3, m-Q2-15). An SBOM stored before that fix
-# named the registry ("PyPI", "npm", "GitHub" for any Action): not a supplier.
+# Language registries host packages others create: never a component's supplier (NTIA
+# "supplier name"; staging QA round 3, m-Q2-15). A distribution builds and versions its
+# deb / apk / rpm packages: it is their supplier (review 6235148256 of #559, ruling
+# (a)). The same sets as backend/utilities/compliance/sbom_supplier.py (a test checks).
 REGISTRY_NAMES = frozenset(
     {
         "pypi", "pypi.org", "npm", "npmjs", "maven", "maven central", "nuget",
-        "crates.io", "go", "rubygems", "hex", "packagist", "debian", "alpine",
-        "rpm", "github",
+        "crates.io", "cargo", "go", "golang", "rubygems", "gem", "hex", "packagist",
+        "composer", "github",
     }
 )
+DISTRO_TYPES = frozenset({"deb", "apk", "rpm", "alpm", "ebuild"})
+
+
+def _distro_supplier(purl: str) -> str:
+    text = purl.strip()
+    if not text.startswith("pkg:"):
+        return ""
+    body = text[4:].split("#", 1)[0].split("?", 1)[0].split("@", 1)[0]
+    ptype, _, rest = body.partition("/")
+    if ptype.lower() not in DISTRO_TYPES or "/" not in rest:
+        return ""
+    return rest.split("/", 1)[0].lower()
 
 
 def _bom_supplier(comp: dict[str, Any]) -> str:
@@ -163,11 +176,14 @@ def _bom_supplier(comp: dict[str, Any]) -> str:
     if isinstance(sup, dict) and str(sup.get("name") or "").strip():
         name = str(sup["name"]).strip()
     name = name or str(comp.get("publisher") or "").strip()
+    purl = str(comp.get("purl") or "")
     if name.lower() == "github":
         # GitHub supplies its own Actions (actions/*, github/*), nothing else
-        org = str(comp.get("purl") or "").partition("pkg:github/")[2].split("/", 1)[0]
+        org = purl.partition("pkg:github/")[2].split("/", 1)[0]
         return name if org.lower() in {"actions", "github"} else ""
-    return "" if name.lower() in REGISTRY_NAMES else name
+    if name and name.lower() not in REGISTRY_NAMES:
+        return name
+    return _distro_supplier(purl)
 
 
 def _bom_identifiers(comp: dict[str, Any]) -> tuple[str, str]:
@@ -668,8 +684,10 @@ register_manual(
 # verdict for the same SBOM changes: a scan stored under an older model is recomputed
 # on read (backend/utilities/compliance/sbom_compliance_model.py, Rule P; review
 # 6185634361 M3). stg3-q2: partial coverage counted with its numbers, registries are
-# no suppliers, NTIA recommended fields outside the score.
-SBOM_COMPLIANCE_MODEL = "2026-12-stg3-q2"
+# no suppliers, NTIA recommended fields outside the score. stg4-q2: NTIA-10
+# (vulnerability linkage, not a minimum element) outside the score too. stg4-q2b: a
+# distribution is the supplier of its deb / apk / rpm packages (#559, ruling (a)).
+SBOM_COMPLIANCE_MODEL = "2026-12-stg4-q2b"
 
 
 def run_sbom_compliance(

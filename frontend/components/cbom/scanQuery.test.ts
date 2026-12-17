@@ -31,4 +31,23 @@ for (const page of ["app/[team_id]/cbom/[scan_id]/results/page.tsx", "app/[team_
   assert.ok(src.includes("retry: (failureCount, error) => !isScanGone(error) && queryRetry(failureCount, error),"), `${page}: the scan query still retries a 404`);
   assert.ok(src.includes("scanErrorText(query.error)"), `${page}: the error text ignores the status`);
 }
+// staging QA round 4 q2 m4-4: the SBOM results page answers a missing or foreign scan the same way (no retry, so one
+// toast; an inline "SBOM scan not found" instead of an endless spinner)
+assert.equal(scanErrorText(err(404), "SBOM"), "SBOM scan not found. It may have been deleted, or the link is wrong.");
+assert.equal(scanErrorText(err(403), "SBOM"), "You do not have access to this SBOM scan.");
+{
+  const src = readFileSync(join(root, "app/[team_id]/sbom_sca/[scan_id]/results/page.tsx"), "utf8");
+  assert.ok(src.includes("retry: (failureCount, error) => !isScanGone(error) && queryRetry(failureCount, error),"),
+    "SBOM results: the scan query still retries a 404");
+  assert.ok(src.includes('scanErrorText(query.error, "SBOM")'), "SBOM results: the error text ignores the status");
+  assert.ok(!src.includes("toast.error("), "SBOM results: a toast in render fires on every render");
+}
+// m4-6: the HMAC record is a download button like its neighbours (outlined, with the download icon)
+for (const [file, id] of [["components/SbomResults.tsx", "sbom-download-hmac"], ["components/CbomResults.tsx", "cbom-download-hmac"]]) {
+  const src = readFileSync(join(root, file), "utf8");
+  const at = src.indexOf(`data-testid="${id}"`);
+  const button = src.slice(src.lastIndexOf("<Button", at), src.indexOf("</Button>", at));
+  assert.match(button, /variant="outline"/, `${file}: the HMAC record is not styled as a button`);
+  assert.match(button, /<Download /, `${file}: the HMAC record has no download icon`);
+}
 console.log("scanQuery.test.ts: ok");

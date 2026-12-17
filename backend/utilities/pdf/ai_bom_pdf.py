@@ -5,6 +5,7 @@ Human-readable enterprise report from AI-BOM scan results.
 
 from __future__ import annotations
 
+from backend.utilities.pdf.percent import pct_text
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Union
 
@@ -24,7 +25,7 @@ from backend.utilities.dashboard.aibom_provider import (
     provider_label,
     resolve_aibom_provider,
 )
-from backend.utilities.dashboard.aibom_secret import remask
+from backend.utilities.dashboard.aibom_secret import remask, restore_secret_row
 from backend.utilities.dashboard.rbi_posture import build_rbi_csf_rollup
 from backend.utilities.pdf.report_context import ReportContext, details_note, join_parts
 from backend.utilities.pdf import aibom_posture as AIBOM_POSTURE
@@ -42,6 +43,7 @@ from backend.utilities.pdf.report_branding import (
     count_label,
     escape_html,
     finding_location,
+    path_cell_markup,
     format_scan_duration,
     get_report_styles,
     make_cover_callback,
@@ -122,11 +124,13 @@ def _license_type(v: dict) -> str:
 def _normalize_results(scan_results: Union[list, dict]) -> List[dict]:
     """Accept either a list of findings or a dict that contains them."""
     inner, _duration, _raw = split_scan_payload(scan_results)
+    rows: list = []
     if isinstance(inner, list):
-        return inner
-    if isinstance(inner, dict) and "results" in inner:
-        return inner["results"] or []
-    return []
+        rows = inner
+    elif isinstance(inner, dict) and "results" in inner:
+        rows = inner["results"] or []
+    # a key stored before readable names: its label and the rotate / revoke fix (review 6235087631, m2)
+    return [restore_secret_row(r) for r in rows]
 
 
 def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = None, *, ctx: Optional[ReportContext] = None) -> str:
@@ -279,7 +283,8 @@ def generate_pdf(scan_results: Union[dict, list], output_path: Optional[str] = N
                 str(idx),
                 impact,
                 Paragraph(escape_html(str(title)), styles["table_cell"]),
-                Paragraph(escape_html(location), styles["mono_cell"]),
+                # wraps at "/" only, never inside a file name (QA stg4 q3 Q3-14)
+                Paragraph(path_cell_markup(location), styles["mono_cell"]),
             ]
         )
     if ctx.has("catalog"):
@@ -619,7 +624,7 @@ def append_aibom_regulatory_checks(story: List[Any], payload: Any, styles: Dict[
             str(int(fw.get("pass") or 0) + int(fw.get("pass_with_evidence") or 0)),
             str(fw.get("fail") or 0),
             str(fw.get("not_bom_evidenceable") or 0),
-            "n/a" if cov is None else f"{round(float(cov) * 100)}%",
+            pct_text(cov),
         ])
     story.append(styled_data_table(["Framework", "Pass", "Fail", "Needs evidence", "Coverage"], summary,
                                    styles=styles, col_widths=[3.2 * inch, 0.8 * inch, 0.8 * inch, 1.1 * inch,
@@ -669,7 +674,7 @@ def append_rbi_pillar_rollup(story: List[Any], payload: Any, styles: Dict[str, A
             continue
         cov = data.get("coverage")
         rows.append([str(name).replace("_", " ").capitalize(), str(data.get("pass", 0)), str(data.get("fail", 0)),
-                     "n/a" if cov is None else f"{round(float(cov) * 100)}%"])
+                     pct_text(cov)])
     if not rows:
         return
     story.append(Spacer(1, 0.15 * inch))

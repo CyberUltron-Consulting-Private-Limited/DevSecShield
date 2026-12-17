@@ -202,7 +202,7 @@ const cvesAreaChartConfig = {
 
 const riskScoreAreaChartConfig = {
   finding: { label: "Finding" },
-  score: { label: "Risk score", color: "hsl(217 91% 60%)" },
+  score: { label: "CVSS", color: "hsl(217 91% 60%)" },
 } satisfies ChartConfig;
 
 function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
@@ -459,7 +459,7 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
         </CardContent>
       </Card>
 
-      {/* Row: Policy Violations | Risk scores per finding (area chart) */}
+      {/* Row: Policy Violations | CVSS scores per finding (area chart) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader>
@@ -502,10 +502,10 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
               <TrendingUp className="w-4 h-4" />
-              Risk scores per finding
+              CVSS scores per finding
               <InfoTip id="sast.res.risk_scores" />
             </CardTitle>
-            <CardDescription>Risk score by finding (top 24, descending)</CardDescription>
+            <CardDescription>CVSS by finding (top 24, descending)</CardDescription>
           </CardHeader>
           <CardContent>
             {!hasRiskScoresData ? (
@@ -536,7 +536,7 @@ function SASTDashboardCharts({ dashboard }: { dashboard: SastDashboardData }) {
                       <ChartTooltipContent
                         className="gap-2 py-2.5 px-3 min-w-48"
                         hideIndicator
-                        formatter={(value) => ["Risk score  :  ",value]}
+                        formatter={(value) => ["CVSS  :  ",value]}
                         labelFormatter={(_, payload) => {
                           const fullName = (payload?.[0]?.payload as { fullName?: string } | undefined)?.fullName;
                           return fullName ? <span className="block font-medium text-zinc-900 dark:text-zinc-100">{fullName}</span> : "—";
@@ -713,12 +713,12 @@ function SASTResultsAgentView({
     if (score == null) return false;
     if (filter === "critical") return score >= 9;
     if (filter === "high") return score >= 7 && score < 9;
-    if (filter === "medium") return score >= 5 && score < 7;
-    if (filter === "low") return score < 5;
+    if (filter === "medium") return score >= 4 && score < 7;
+    if (filter === "low") return score < 4;
     return true;
   }
   const RISK_SCORE_LABELS: Record<RiskScoreFilter, string> = {
-    all: "Risk score",
+    all: "CVSS",
     critical: "Critical",
     high: "High",
     medium: "Medium",
@@ -1186,7 +1186,7 @@ function SASTResultsAgentView({
                         <TableHead className="min-w-[180px]">Title</TableHead>
                         <TableHead className="min-w-[200px]"><span className="inline-flex items-center gap-1">Description <InfoTip id="sast.res.description" /></span></TableHead>
                         <TableHead className="min-w-[90px]"><span className="inline-flex items-center gap-1">Impact <InfoTip id="results.table.impact" /></span></TableHead>
-                        <TableHead className="min-w-[90px] text-center"><span className="inline-flex items-center gap-1">Risk score <InfoTip id="sast.res.table.risk" /></span></TableHead>
+                        <TableHead className="min-w-[90px] text-center"><span className="inline-flex items-center gap-1">CVSS <InfoTip id="sast.res.table.risk" /></span></TableHead>
                         <TableHead className="min-w-[100px]"><span className="inline-flex items-center gap-1">Status <InfoTip id="results.table.status" /></span></TableHead>
                         <TableHead className="min-w-[90px] text-center"><span className="inline-flex items-center gap-1">OWASP count <InfoTip id="results.table.owasp" /></span></TableHead>
                         <TableHead className="min-w-[100px] text-center"><span className="inline-flex items-center gap-1">Compliance count <InfoTip id="results.table.compliance" /></span></TableHead>
@@ -1243,7 +1243,7 @@ function SASTResultsAgentView({
                                 riskScore >= 2 ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200" :
                                 "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200"
                               }`}
-                              title="Risk score"
+                              title="CVSS"
                             >
                               {riskScore}
                             </span>
@@ -1390,7 +1390,7 @@ function SASTResultsAgentView({
                   </Badge>
                 </div>
                 <div>
-                  <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">Risk score</div>
+                  <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">CVSS</div>
                   <span className="text-sm font-medium tabular-nums">{selectedFinding.risk_score}</span>
                 </div>
                 <div>

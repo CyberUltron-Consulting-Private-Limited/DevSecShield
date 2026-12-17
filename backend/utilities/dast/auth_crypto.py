@@ -92,11 +92,15 @@ def _selected_keys(auth: dict[str, Any]) -> tuple[str, ...]:
     """Strict per-mode allowlist — never persist another auth_type's secrets as extras."""
     auth_type = auth.get("auth_type") or "password"
     if auth_type == "password":
-        # Legacy password rows always store the core field set; never OTP/session secrets.
+        # Legacy password rows always store the core field set; optionally keep verification hints,
+        # never OTP/session secrets.
         keys: list[str] = []
         if auth.get("auth_type") is not None:
             keys.append("auth_type")
         keys.extend(_LEGACY_KEYS)
+        for opt_key in ("session_check_url", "logged_in_indicator"):
+            if auth.get(opt_key) is not None:
+                keys.append(opt_key)
         return tuple(keys)
     if auth_type == "session":
         return tuple(k for k in _SESSION_KEYS if k == "auth_type" or auth.get(k) is not None)

@@ -24,7 +24,7 @@ from sqlmodel import Session
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_cbom_sources_api as SOURCES_API  # noqa: E402
-from test_cbom_sources_api import enroll_node, linux_body  # noqa: E402
+from test_cbom_sources_api import enroll_node, linux_body, team_source_ids  # noqa: E402
 from test_cbom_wp10_outputs import make_two_runs  # noqa: E402
 from test_cbom_run_deliverables import _finish, _pdf_text  # noqa: E402
 
@@ -333,7 +333,8 @@ def test_a_scheduled_run_records_its_schedule_and_shows_its_name(api, world):
     assert api("POST", "/1/cbom/sources/items",
                json=linux_body(node_id=node_id, targets=["10.20.0.1"], window="any")).status_code == 201
     sched = api("POST", "/1/cbom/sources/schedules", json={
-        "name": "nightly re-scan", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True}}
+        "name": "nightly re-scan", "frequency": "daily", "time_of_day": "02:00", "include": {"servers": True},
+        "source_ids": team_source_ids(api)}
                 ).json()["schedule"]
     with Session(engine) as s:
         row = s.get(CbomCollectionSchedule, sched["id"])

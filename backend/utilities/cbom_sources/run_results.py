@@ -530,7 +530,10 @@ def _assemble(acc: _Acc, posture: dict[str, Any], top_risks: list[dict[str, Any]
             "total_crypto_vulnerabilities": findings,
             "total_informational": assets - findings,
             "total_weak_algorithms": acc.weak,
-            "total_quantum_vulnerable": vulnerable,
+            # staging QA round 4 N4-01: the rows, as "Crypto assets", the list row, the chip and ?quantum=true count
+            # them (``run_quantum.with_quantum``); the distinct count (the readiness basis) beside it
+            "total_quantum_vulnerable": int(posture.get("quantum_vulnerable_rows", vulnerable)),
+            "distinct_quantum_vulnerable": vulnerable,
             "total_certificates": acc.certificates,
             "total_keys": acc.keys,
             # null when posture withholds it (nothing judged, or more unidentified than judged): never 0 % (Rule P)
@@ -892,7 +895,10 @@ def _inputs(session: Session, team_id: int, run: CbomCollectionRun, judged_on: s
     from backend.utilities.cbom_sources import resource_identity as RI
 
     history = RI.history_jobs(session, team_id, [int(run.id or 0)])[int(run.id or 0)]
-    key = (int(run.id or 0), iso_z(run.last_updated), judged_on, kb_version, history)
+    from backend.utilities.cbom_sources import network_estate as NE
+
+    # the pinned public roots the TLS grades read (a sent root, PR #557 review m3): a new bundle is a new key (#528)
+    key = (int(run.id or 0), iso_z(run.last_updated), judged_on, kb_version, history, NE.trust_bundle())
     # the team risk model feeds posture's quantum risk grades (CB-19 q_grade in top_risks), so it is an input
     material = {"key": list(key), "assets": int(count or 0), "newest": int(newest or 0), "status": run.status,
                 "risk_model": {k: (risk_model or {}).get(k) for k in sorted(risk_model or {})}}

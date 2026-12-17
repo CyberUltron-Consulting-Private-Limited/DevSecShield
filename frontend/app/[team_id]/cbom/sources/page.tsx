@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cbomSourcesKeys } from "@/components/cbom/sources/keys";
 import ScanNodesTab from "@/components/cbom/sources/ScanNodesTab";
+import DiscoveredInventoryTab from "@/components/cbom/sources/DiscoveredInventoryTab";
 import ServersTab from "@/components/cbom/sources/ServersTab";
 import ClustersDatabasesTab from "@/components/cbom/sources/ClustersDatabasesTab";
 import CloudIdentityTab from "@/components/cbom/sources/CloudIdentityTab";
@@ -27,6 +28,7 @@ import { FLEET_SECTIONS } from "@/components/cbom/sources/fleet/sections";
 
 const TABS = [
   { value: "scan-nodes", label: "Scan nodes" },
+  { value: "inventory", label: "Discovered Inventory" },
   { value: "servers", label: "Servers" },
   { value: "k8s-db", label: "Kubernetes & Databases" },
   { value: "cloud", label: "Cloud & Identity" },
@@ -128,6 +130,9 @@ function SourcesPage() {
               <ReadOnlyGate permission="cbom.write" className="contents">
                 <ScanNodesTab teamId={teamId} onNavigate={goTo} />
               </ReadOnlyGate>
+            </TabsContent>
+            <TabsContent value="inventory">
+              <DiscoveredInventoryTab teamId={teamId} onNavigate={goTo} />
             </TabsContent>
             <TabsContent value="servers">
               <ReadOnlyGate permission="cbom.write" className="contents">

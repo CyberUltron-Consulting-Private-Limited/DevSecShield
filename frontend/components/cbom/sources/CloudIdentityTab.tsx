@@ -529,8 +529,14 @@ export default function CloudIdentityTab({ teamId, onNavigate }: { teamId: numbe
   const awsSources = cloudSources.filter((s) => s.kind === "aws_account");
   const caSources = identitySources.filter((s) => s.kind === "ca_connector");
   const idpSources = identitySources.filter((s) => s.kind === "idp");
-  // every IdP source is listed somewhere: on its provider's row, or with the metadata URLs (any provider without a row)
-  const metadataSources = idpSources.filter((s) => !IDP_ROW_PROVIDERS.has(String(s.config?.provider ?? "")));
+  const isEntraMetadata = (s: CbomSource) =>
+    s.config?.provider === "oidc_discovery" &&
+    typeof s.config?.metadata_url === "string" &&
+    s.config.metadata_url.toLowerCase().includes("login.microsoftonline.com");
+  // every IdP source is listed somewhere: on its provider's row (including Entra OIDC discovery URLs), or with metadata URLs
+  const metadataSources = idpSources.filter(
+    (s) => !IDP_ROW_PROVIDERS.has(String(s.config?.provider ?? "")) && !isEntraMetadata(s)
+  );
   const identityNames = idpSources.map((s) => s.name);
 
   // The result this browser just received stays shown while the server still holds it (or while the account, just
@@ -850,7 +856,11 @@ export default function CloudIdentityTab({ teamId, onNavigate }: { teamId: numbe
                   testId={`cloud-idp-${row.provider}`}
                   label={row.label}
                   detail={row.detail}
-                  sources={idpSources.filter((s) => s.config?.provider === row.provider)}
+                  sources={idpSources.filter(
+                    (s) =>
+                      s.config?.provider === row.provider ||
+                      (row.provider === "entra_id" && isEntraMetadata(s))
+                  )}
                   canTest
                   testing={testMutation.isPending ? testMutation.variables?.id ?? null : null}
                   onConnect={() => setIdpDialog({ row, source: null, nonce: Date.now() })}

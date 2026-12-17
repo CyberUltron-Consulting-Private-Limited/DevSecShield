@@ -65,6 +65,7 @@ TYPE_LABEL = {
     "storage_encryption": "Storage encryption", "load_balancer_tls": "Load balancer TLS", "cdn_tls": "CDN TLS",
     "api_tls": "API TLS", "cloud_ca": "Certificate authority", "iam_certificate": "IAM certificate",
     "identity_provider": "Identity provider", "signing_key": "Signing key", "open_port": "Open port",
+    "discovered_host": "Discovered host",
     "glue_catalog": "Glue Data Catalog", "glue_connection": "Glue connection", "key_vault": "Key vault",
     # scan-node key, database, CA and network packages (classify_ext/node_keys.py, node_net.py)
     "managed_key": "Managed key", "key_store": "Key store", "db_encryption": "Database encryption",
@@ -91,7 +92,7 @@ TYPE_LABEL_PLURAL = {
     "storage_encryption": "Storage encryption settings", "load_balancer_tls": "Load balancer TLS settings",
     "cdn_tls": "CDN TLS settings", "api_tls": "API TLS settings", "cloud_ca": "Certificate authorities",
     "iam_certificate": "IAM certificates", "identity_provider": "Identity providers", "signing_key": "Signing keys",
-    "open_port": "Open ports", "glue_catalog": "Glue Data Catalogs", "glue_connection": "Glue connections",
+    "open_port": "Open ports", "discovered_host": "Discovered hosts", "glue_catalog": "Glue Data Catalogs", "glue_connection": "Glue connections",
     "key_vault": "Key vaults", "managed_key": "Managed keys", "key_store": "Key stores",
     "db_encryption": "Database encryption settings", "db_login_policy": "Database login policies",
     "db_crypto_policy": "Database transport policies", "ca_authority": "CAs", "ca_template": "CA templates",
@@ -370,7 +371,7 @@ def _collections(session: Session, team_id: int, run: CbomCollectionRun, job_ids
 
 def enrich_items(session: Session, team_id: int, run: CbomCollectionRun, items: list[dict[str, Any]]) -> None:
     """Add the unified-table fields to a page of ``inventory.public_asset`` items, in place."""
-    from backend.utilities.dashboard.bom_risk_score import cbom_finding_risk_score
+    from backend.utilities.cvss.assess import attach_cvss
 
     ids = [int(i["id"]) for i in items if i.get("id") is not None]
     if not ids:
@@ -400,7 +401,17 @@ def enrich_items(session: Session, team_id: int, run: CbomCollectionRun, items: 
         # judged today, exactly as the item shows it (impact, finding sentence, codes)
         code_row = node_row(row, collection, {"impact": item.get("impact"), "finding": item.get("finding"),
                                               "finding_codes": item.get("finding_codes") or []})
-        item["risk_score"] = 0.0 if coverage else cbom_finding_risk_score(code_row)
+        scored = dict(code_row)
+        if item.get("quantum_vulnerable") is True:
+            scored["quantum_vulnerable"] = True
+        if coverage:
+            item["risk_score"] = 0.0
+            item["cvss"] = {"applicable": False, "score": 0.0, "rating": "None", "kind": "assessment",
+                            "reason": "This row is a part the run could not read. CVSS scores a vulnerability, so there is no score.",
+                            "vector": None, "version": "3.1", "publisher": None, "cve": None,
+                            "note": None, "exploit_maturity": None, "collector_impact": item.get("impact")}
+        else:
+            attach_cvss("cbom", scored, item)
         for key in ("algorithm_name", "algorithm_type", "crypto_strength", "quantum_safe", "description"):
             item[key] = code_row.get(key)
     for item in items:

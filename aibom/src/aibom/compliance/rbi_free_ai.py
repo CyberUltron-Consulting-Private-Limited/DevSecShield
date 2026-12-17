@@ -304,13 +304,19 @@ def _drift(r: ScanResult, req: Requirement) -> CheckResult:
 
 @register_check(R_24_1)
 def _audit_hash(r: ScanResult, req: Requirement) -> CheckResult:
-    ms = models(r)
+    ms = model_components(r)  # weight files included, as FREEAI-16-5 (q3 N9)
     if not ms:
         return NA("no model component")
-    bad = [m.bom_ref for m in ms if not m.hashes]
+    bad = [m.bom_ref for m in ms if not model_hashed(m)]
     if bad:
-        return FAIL(f"{len(bad)} model(s) lack integrity hash for audit trail", bad)
-    return PASS("every model carries an audit-ready integrity hash", [m.bom_ref for m in ms])
+        return FAIL(
+            f"{len(bad)} of {len(ms)} model(s) lack integrity hash for audit trail",
+            bad,
+        )
+    return PASS(
+        f"every one of {len(ms)} model(s) carries an audit-ready integrity hash",
+        [m.bom_ref for m in ms],
+    )
 
 
 @register_check(R_25_1)

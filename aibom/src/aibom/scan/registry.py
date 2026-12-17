@@ -23,8 +23,11 @@ from aibom.model.result import Edge, Flag
 class ScanContext:
     """Mutable accumulator threaded through every scanner in a run."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, name: str | None = None) -> None:
         self.root = root
+        # the repository's name: the root folder's, unless the host scanned a temp
+        # directory (a clone, an extracted upload) and said what the repository is
+        self.root_name: str = name or root.name
         self.components: list[AIComponent] = []
         self.edges: list[Edge] = []
         self.flags: list[Flag] = []

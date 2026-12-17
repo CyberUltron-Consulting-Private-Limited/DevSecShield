@@ -49,17 +49,26 @@ _MAX_RECORDED_REFUSALS = 50
 # intent — Chromium just stops refusing these CONNECT targets.
 # Round 3 (cholaone): api-gateway.consent.in after Allow All; Firebase + GTM for
 # the Flutter shell; session verify also needs gstatic/consent during reload.
-AUTH_LOGIN_CDN_HOSTS: frozenset[str] = frozenset({
-    "sdk.consent.in",
-    "collector.consent.in",
-    "api-gateway.consent.in",
+# Split into Flutter CanvasKit/Font runtime CDNs vs auth-phase consent/tracking
+# hosts so scanning can keep CanvasKit pinned when Nuclei does not emit global
+# non-origin-scoped setheader credentials, while still unpinning everything when
+# Cookie/Authorization setheader actions are active.
+FLUTTER_CANVASKIT_CDN_HOSTS: frozenset[str] = frozenset({
     "www.gstatic.com",
     "fonts.gstatic.com",
     "fonts.googleapis.com",
+})
+
+AUTH_TRACKING_CDN_HOSTS: frozenset[str] = frozenset({
+    "sdk.consent.in",
+    "collector.consent.in",
+    "api-gateway.consent.in",
     "www.googletagmanager.com",
     "firebase.googleapis.com",
     "firebaseinstallations.googleapis.com",
 })
+
+AUTH_LOGIN_CDN_HOSTS: frozenset[str] = AUTH_TRACKING_CDN_HOSTS | FLUTTER_CANVASKIT_CDN_HOSTS
 
 
 class EgressRefused(ConnectionRefusedError):

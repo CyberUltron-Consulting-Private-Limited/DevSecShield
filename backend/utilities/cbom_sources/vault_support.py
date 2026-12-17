@@ -13,9 +13,9 @@ from __future__ import annotations
 
 from typing import Any
 
-AVAILABLE = ("hashicorp", "aws_secrets_manager")
-LABELS = {"hashicorp": "HashiCorp Vault", "aws_secrets_manager": "AWS Secrets Manager", "cyberark": "CyberArk",
-          "azure_key_vault": "Azure Key Vault"}
+AVAILABLE = ("hashicorp", "aws_secrets_manager", "arcon_pam")
+LABELS = {"hashicorp": "HashiCorp Vault", "aws_secrets_manager": "AWS Secrets Manager", "arcon_pam": "ARCON PAM",
+          "cyberark": "CyberArk", "azure_key_vault": "Azure Key Vault"}
 PREFIX_ENV = "ZS_VAULT_PATH_PREFIX"
 # what the node's operator sets, per provider (env on the scan node: scan_node/README.md "Vault credentials")
 NODE_SETTINGS: dict[str, list[dict[str, str]]] = {
@@ -29,6 +29,12 @@ NODE_SETTINGS: dict[str, list[dict[str, str]]] = {
         {"name": PREFIX_ENV, "what": "the secret-name prefix this node may read, e.g. cbom"},
         {"name": "AWS role", "what": "the node's IAM role (or AWS_* credentials) allows secretsmanager:GetSecretValue "
                                      "on those secrets; AWS_REGION names the region"},
+    ],
+    "arcon_pam": [
+        {"name": PREFIX_ENV, "what": "the path prefix this node may read, e.g. cbom (paths like cbom/<host>/<user>)"},
+        {"name": "ARCON_PAM_URL", "what": "the internal ARCON PAM base URL, e.g. https://pam.corp.local"},
+        {"name": "ARCON_PAM_TOKEN", "what": "API bearer token (or set ARCON_PAM_USERNAME + ARCON_PAM_PASSWORD for token login)"},
+        {"name": "ARCON_PAM_CA_FILE", "what": "the CA certificate that issued ARCON PAM's TLS certificate (or ZS_VAULT_CA_FILE)"},
     ],
 }
 
@@ -46,8 +52,8 @@ def provider_list() -> list[dict[str, Any]]:
 def unavailable_problem(provider: str | None) -> str | None:
     if not provider or provider in AVAILABLE:
         return None
-    return (f"{label(provider)} is not available yet: no scan node version reads it; use HashiCorp Vault or AWS "
-            "Secrets Manager")
+    return (f"{label(provider)} is not available yet: no scan node version reads it; use HashiCorp Vault, AWS "
+            "Secrets Manager, or ARCON PAM")
 
 
 def _vault_of(cfg: Any) -> dict[str, Any] | None:

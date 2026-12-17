@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import Literal
+from typing import Any, Literal
 from fastapi import HTTPException, status
 from pydantic import field_validator, model_validator
 
@@ -61,6 +61,21 @@ class UpdateScanData(BaseModel):
         if not stripped:
             raise ValueError("title must not be empty")
         return stripped
+
+    @model_validator(mode="before")
+    @classmethod
+    def _title_null_is_not_a_rename(cls, raw: Any) -> Any:
+        """``{"title": null}`` renames nothing and is refused (422), as a blank title (QA stg4 q3 N7: it returned 200)."""
+        if isinstance(raw, dict) and "title" in raw and raw["title"] is None:
+            raise ValueError("title must be a non-empty string")
+        return raw
+
+    @model_validator(mode="after")
+    def _something_to_update(self) -> "UpdateScanData":
+        """A body with nothing to change (``{}``) is refused (422), never a silent 200 (QA stg4 q3 N7)."""
+        if self.title is None and self.integration_settings is None:
+            raise ValueError("nothing to update: give a title or integration_settings")
+        return self
 
 class RemoveOrAddMembersToTeamData(BaseModel):
     intent : Literal["remove" , "add"]

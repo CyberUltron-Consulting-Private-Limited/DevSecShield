@@ -155,15 +155,12 @@ export function validateDastAuthForm(
   if (form.authType === "password") {
     if (
       !t(form.loginUrl) ||
-      !t(form.xpathUsername) ||
-      !t(form.xpathPassword) ||
       !t(form.username) ||
-      !t(form.xpathSubmit) ||
       (requireSecrets && !t(form.password))
     ) {
       return {
         valid: false,
-        message: "Authentication is required: fill login URL and all auth fields (XPaths, username, password, submit button).",
+        message: "Authentication is required: fill login URL, username, and password (XPaths are optional and auto-detected if left blank).",
       };
     }
     return { valid: true };
@@ -253,14 +250,16 @@ export function buildDastAuthPayload(
     const out: AuthRequirements = {
       auth_type: "password",
       login_url: t(form.loginUrl),
-      xpath_of_username_field: t(form.xpathUsername),
-      xpath_of_password_field: t(form.xpathPassword),
       username: t(form.username),
-      xpath_of_submit_button: t(form.xpathSubmit),
     };
+    if (t(form.xpathUsername)) out.xpath_of_username_field = t(form.xpathUsername);
+    if (t(form.xpathPassword)) out.xpath_of_password_field = t(form.xpathPassword);
+    if (t(form.xpathSubmit)) out.xpath_of_submit_button = t(form.xpathSubmit);
     if (!omitBlank || t(form.password)) {
       out.password = t(form.password);
     }
+    if (t(form.sessionCheckUrl)) out.session_check_url = t(form.sessionCheckUrl);
+    if (t(form.loggedInIndicator)) out.logged_in_indicator = t(form.loggedInIndicator);
     return out;
   }
 

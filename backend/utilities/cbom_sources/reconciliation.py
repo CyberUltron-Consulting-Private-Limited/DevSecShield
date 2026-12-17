@@ -218,9 +218,11 @@ def steps(pop: Population) -> list[dict[str, Any]]:
             text += (f" minus {_n(pop.estate_repeats, 'CBOM Sources occurrence')} of an estate asset already counted "
                      "(one asset, such as an endpoint, read by several sources)")
         if pop.estate_splits:
-            # pre-staging QA 3 A-09: the other direction, counted from the estate's own keys (``dedup_counts``)
+            # pre-staging QA 3 A-09: the other direction, counted from the estate's own keys (``dedup_counts``); staging
+            # QA round 4 R3-01: every cross-source fold the register keeps apart, of any asset type
             text += (f" plus {_n(pop.estate_splits, 'register asset')} the register keeps apart where the view counts "
-                     "one observation (a certificate it cannot correlate across sources: one row per source)")
+                     "one observation (an asset two sources read that the register holds once per source: a "
+                     "certificate it cannot correlate, or a host key, key or setting read at the same target)")
         # staging QA round 3 R3-01 / review 6184809978 m3: the register's not-present assets in their two parts, each
         # clause true on its own: the ones the occurrences above already count (their source's latest attempt
         # failed, counted from its last completed collection) add nothing; the others are added

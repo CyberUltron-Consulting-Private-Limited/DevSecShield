@@ -75,6 +75,8 @@ _AIBOM_TYPE_DELTA: dict[str, float] = {
     "self_hosted_model_server": 0.6,
     "self_hosted_model": 0.6,
     "local_model_file": 0.6,
+    # a model its author documented with a card (QA stg4 q3 N4): as a local model file
+    "local_model": 0.6,
     "huggingface_model": 0.7,
     "embedding_model": 0.5,
     "ml_framework": 0.3,

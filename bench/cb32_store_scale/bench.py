@@ -122,9 +122,16 @@ def seed(engine, n: int) -> None:
                     WHEN a.i % 100 < 45 THEN 'Q3' WHEN a.i % 100 < 80 THEN 'Q4' WHEN a.i % 100 < 95 THEN 'Q0' END grade,
                     CASE WHEN a.i % 100 < 3 THEN 1 WHEN a.i % 100 < 15 THEN 2 WHEN a.i % 100 < 45 THEN 3
                     WHEN a.i % 100 < 80 THEN 4 WHEN a.i % 100 < 95 THEN 5 ELSE 6 END rank) g"""), p)
+    from backend.new_models import CbomCollectionSource
     from backend.utilities.cbom_sources import qgrade as QG
     from backend.utilities.cbom_sources import risk_register as RR
 
+    with Session(engine) as s:  # PR #558 review M1: src7 is a deleted source (no live source row), so the assets only
+        for team in TEAMS:      # it read are "removed from scope" and the register's default list leaves them out
+            for i in range(SOURCES - 1):
+                s.add(CbomCollectionSource(team_id=team, owner_user_id=1, kind="network", name=f"Source {i}",
+                                           name_lower=f"source {i}", source_uid=f"src{i}"))
+        s.commit()
     with Session(engine) as s:  # graded with the current model and the team's current inputs: the steady state
         for team in TEAMS:
             s.execute(sa.text("UPDATE cbomriskregister SET model_version = :m, inputs_digest = :d WHERE team_id = :t"),
@@ -190,6 +197,16 @@ def queries(engine, team: int) -> dict:
                                                                           after=None, limit=200)),
         "register.list presence=removed": s(lambda ses: RR.list_register(ses, team, {"presence": "removed"},
                                                                          after=None, limit=200)),
+        # PR #558 review M1: the default scope leaves out the rows only deleted sources read; their tallies come from
+        # one cached grouped read (``removed_tally``). "cold" clears that cache first (the first load after a run)
+        "register.list (default, tally cold)": s(lambda ses: (RR.clear_tally_cache(),
+                                                               RR.list_register(ses, team, {}, after=None, limit=200))),
+        "register.list type=certificate": s(lambda ses: RR.list_register(ses, team, {"type": "certificate"},
+                                                                         after=None, limit=200)),
+        "register.list scope=removed": s(lambda ses: RR.list_register(ses, team, {"scope": "removed"}, after=None,
+                                                                      limit=200)),
+        "register.list scope=all": s(lambda ses: RR.list_register(ses, team, {"scope": "all"}, after=None,
+                                                                  limit=200)),
         "register.summary": s(lambda ses: RR.summary(ses, team, NOW)),
         "register.item (drill-down)": s(lambda ses: RR.get_item(ses, team, pick())),
         "agility.heal (steady state)": s(lambda ses: (AS.heal(ses, team, NOW), ses.rollback())),

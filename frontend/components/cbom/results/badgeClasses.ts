@@ -28,11 +28,28 @@ export function getStrengthBadgeClass(strength: string | undefined | null): stri
   return "border-zinc-400/50 text-zinc-600 dark:text-zinc-400";
 }
 
-/** Risk score color tiers on the 0–10 scale (Critical ≥9, High 7–9, Medium 5–7, Low <5), matching SBOM/SAST/list page. */
+/** CVSS v3.1 qualitative bands (FIRST Table 14): Critical 9.0–10.0, High 7.0–8.9, Medium 4.0–6.9, Low 0.1–3.9. */
 export function getRiskScoreBoxClass(score: number | null | undefined): string {
   const s = score ?? 0;
   if (s >= 9) return "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200";
   if (s >= 7) return "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200";
-  if (s >= 5) return "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200";
-  return "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200";
+  if (s >= 4) return "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200";
+  if (s > 0) return "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200";
+  return "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300";
+}
+
+/** Tooltip for a CVSS v3.1 number: publisher and vector, or the reason it is an assessment. */
+export function cvssTitle(cvss: {
+  kind?: string | null
+  vector?: string | null
+  reason?: string | null
+  note?: string | null
+  publisher?: string | null
+  cve?: string | null
+} | null | undefined): string {
+  if (!cvss) return "CVSS v3.1 base score";
+  const head = cvss.kind === "published"
+    ? `Published CVSS v3.1${cvss.publisher ? ` from ${cvss.publisher}` : ""}${cvss.cve ? ` ${cvss.cve}` : ""}`
+    : "ZeroShield assessment using the CVSS v3.1 base metrics. Not an NVD score.";
+  return [head, cvss.vector, cvss.reason, cvss.note].filter(Boolean).join("\n");
 }

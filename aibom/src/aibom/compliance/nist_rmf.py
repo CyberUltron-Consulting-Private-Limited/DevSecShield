@@ -12,8 +12,10 @@ from aibom.compliance.base import (
     PASS,
     CheckResult,
     Requirement,
-    has_license,
     healthcare_profile,
+    model_components,
+    model_hashed,
+    model_licensed,
     models,
     register_check,
     register_manual,
@@ -142,13 +144,20 @@ def _me2(r: ScanResult, req: Requirement) -> CheckResult:
 
 @register_check(R_ME3)
 def _me3(r: ScanResult, req: Requirement) -> CheckResult:
-    ms = models(r)
+    # every model component of the BOM, weight files included: the denominator of
+    # FREEAI-16-5 / EUAIACT-8 / T10 (QA stg4 q3 N9, the Q3-05 leftover)
+    ms = model_components(r)
     if not ms:
         return NA("no model component")
-    bad = [m.bom_ref for m in ms if not (m.hashes and has_license(m))]
+    bad = [m.bom_ref for m in ms if not (model_hashed(m) and model_licensed(r, m))]
     if bad:
-        return FAIL(f"{len(bad)} model(s) lack integrity hash or license", bad)
-    return PASS("model integrity verified (hash + license)", [m.bom_ref for m in ms])
+        return FAIL(
+            f"{len(bad)} of {len(ms)} model(s) lack integrity hash or license", bad
+        )
+    return PASS(
+        f"model integrity verified (hash + license) for all {len(ms)} model(s)",
+        [m.bom_ref for m in ms],
+    )
 
 
 # Organizational / process subcategories the AI-BOM cannot evidence -> NA.

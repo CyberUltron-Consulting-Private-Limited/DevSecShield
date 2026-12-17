@@ -1065,6 +1065,76 @@ def _addresses(ctx: JobContext, ranges: list[tuple[str, str, frozenset[str] | No
             yield ip, mode
 
 
+_DB_PORTS = frozenset({1433, 1521, 3306, 5432, 6379, 27017})
+_K8S_PORTS = frozenset({6443})
+_LDAP_PORTS = frozenset({389, 636, 3268, 3269})
+
+
+def _reverse_dns(ip: str, timeout: float = 0.5) -> str | None:
+    """Bounded PTR lookup for a live discovered IP (critical for Windows WinRM FQDN matching). Never raises."""
+    try:
+        addr = ipaddress.ip_address(ip)
+        if addr.is_loopback or addr.is_multicast or addr.is_unspecified:
+            return None
+    except ValueError:
+        return None
+    result: list[str | None] = [None]
+
+    def _lookup() -> None:
+        try:
+            host, _aliases, _addrs = socket.gethostbyaddr(ip)
+            host = (host or "").strip().rstrip(".")
+            if host and host != ip:
+                result[0] = host
+        except OSError:
+            pass
+
+    t = threading.Thread(target=_lookup, daemon=True)
+    t.start()
+    t.join(timeout=timeout)
+    return result[0]
+
+
+def _classify_open_ports(open_eps: list[Endpoint]) -> dict[str, Any]:
+    """Classify a live host from its open TCP ports during a discovery sweep."""
+    ports = {ep.port for ep in open_eps}
+    protos = {ep.protocol for ep in open_eps}
+    has_ssh = 22 in ports or "ssh" in protos
+    has_winrm = 5986 in ports
+    has_rdp = 3389 in ports or "rdp" in protos
+    has_win = has_winrm or has_rdp
+    if has_ssh and has_win:
+        os_guess = "mixed"
+    elif has_win:
+        os_guess = "windows"
+    elif has_ssh:
+        os_guess = "linux"
+    else:
+        os_guess = "network"
+    services: set[str] = set()
+    if has_ssh:
+        services.add("ssh")
+    if has_winrm:
+        services.add("winrm_https")
+    if has_rdp:
+        services.add("rdp")
+    if ports & _DB_PORTS or protos & {"starttls-postgres", "starttls-mysql", "tds"}:
+        services.add("database")
+    if ports & _K8S_PORTS:
+        services.add("kubernetes")
+    if ports & _LDAP_PORTS or "starttls-ldap" in protos:
+        services.add("ldap")
+    if "tls" in protos or (ports & {443, 8443}):
+        services.add("tls")
+    return {
+        "os_guess": os_guess,
+        "services": sorted(services),
+        "ssh": has_ssh,
+        "winrm_https": has_winrm,
+        "rdp": has_rdp,
+    }
+
+
 def run_network(ctx: JobContext, scope: dict, discovery_only: bool = False) -> str | None:
     """Returns a summary line.  Outcomes are recorded per address (and per endpoint for failures)."""
     scan = NetworkScan(ctx, scope)
@@ -1143,9 +1213,16 @@ def run_network(ctx: JobContext, scope: dict, discovery_only: bool = False) -> s
         tcp_answered = any(s in ("open", "closed") for _p, s in states)
         silent_ports = [p for p, s in states if s == "silent"]
         if discovery_only:
+            host_meta: dict[str, Any] = {}
+            if open_eps:
+                host_meta = _classify_open_ports(open_eps)
+                ptr = _reverse_dns(ip)
+                if ptr:
+                    host_meta["hostname"] = ptr
             for ep in open_eps:
+                facts = {"port": ep.port, "protocol": ep.protocol, "label": ep.label, **host_meta}
                 ctx.emit("open_port", ip, ep.where, name=f"{ep.label or ep.protocol} {ep.where}", protocol=ep.protocol,
-                         facts={"port": ep.port, "protocol": ep.protocol, "label": ep.label})
+                         facts=facts)
             # no coverage rows here: a discovery job's assets are its open ports (the UI counts them as "open
             # endpoints"), and discovery is never compared for drift
             ctx.outcome(ip, "ok", started=started, assets=len(open_eps))

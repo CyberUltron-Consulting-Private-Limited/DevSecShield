@@ -43,13 +43,9 @@ def validate_auth_for_worker(auth) -> None:
             not getattr(auth, "login_url", None)
             or not getattr(auth, "username", None)
             or not getattr(auth, "password", None)
-            or not getattr(auth, "xpath_of_username_field", None)
-            or not getattr(auth, "xpath_of_password_field", None)
-            or not getattr(auth, "xpath_of_submit_button", None)
         ):
             raise Exception(
-                "login_url, username, password, xpath of username field, xpath of password field, "
-                "and xpath of submit button are required for authentication"
+                "login_url, username, and password are required for password authentication"
             )
         return
     if auth_type == "session":

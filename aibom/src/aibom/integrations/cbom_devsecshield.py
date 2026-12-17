@@ -143,6 +143,19 @@ def _suggested_fix(row: dict[str, Any]) -> str:
     if row.get("asset_type") == "algorithm" and row.get("primitive") in (None, "", "unknown") and not codes:
         return ("The rule base does not recognise this algorithm, so its strength was not judged; check it "
                 "against NIST SP 800-131A and record it in the crypto inventory.")
+    if "VULNERABLE_CRYPTO_LIBRARY" in codes and row.get("advisory_ids"):
+        # the same advice as the finding's text (crypto_advisory_scan._message), never a
+        # generic "upgrade" for an advisory with no fixed release (m4-9)
+        name = str(row.get("title") or "the library").split("@", 1)[0]
+        if row.get("fixed_version"):
+            return (
+                f"Upgrade {name} to {row['fixed_version']} or later "
+                "(fixes every listed advisory)."
+            )
+        return (
+            f"At least one advisory for {name} has no fixed release: replace the "
+            "library, or apply the advisory's workaround and record the exception."
+        )
     kb_fix = crypto_kb.summary_fix("code", codes, str(row.get("title") or ""))
     target = row.get("pqc_migration_target")
     if kb_fix:
@@ -214,10 +227,19 @@ def _kb_refs(row: dict[str, Any]) -> dict[str, Any]:
         return {"cwe": [], "cves": []}
     cwe: list[str] = []
     cves: list[str] = []
+    # a library pin's CVEs are its advisories' own ids, not CVE ids their summaries
+    # mention (m4-9)
+    advisory_ids = row.get("advisory_ids")
+    advisory_ids = advisory_ids if isinstance(advisory_ids, list) else None
+    evidence = " ".join(advisory_ids) if advisory_ids else _evidence(row)
     for code in codes:
         entry = crypto_kb.entry("code", code) or {}
-        cwe += [c for c in entry.get("cwe") or [] if c not in cwe]
-        cves += [c["id"] for c in crypto_kb.cves_for("code", code, _evidence(row)) if c["id"] not in cves]
+        # the title picks a rule's own CWE (JWT-none: CWE-347, m4-7), as it picks the
+        # fix
+        title = str(row.get("title") or "")
+        cwe += [c for c in crypto_kb.cwe_for(entry, title) if c not in cwe]
+        found = crypto_kb.cves_for("code", code, evidence)
+        cves += [c["id"] for c in found if c["id"] not in cves]
     return {"cwe": cwe, "cves": cves}
 
 

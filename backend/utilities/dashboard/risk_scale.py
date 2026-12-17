@@ -3,8 +3,8 @@
 A finding scores by its impact: Critical 10, High 7.5, Medium 5, Low 2.5 (an unknown impact counts as Low), the values
 every dashboard already used (``scan.risk_score_for_impact``, ``scan_list.DAST_RISK_SCORE_FOR_IMPACT``,
 ``cicd.RISK_SCORE_FOR_IMPACT``). A scan's score is the mean of its findings' scores rounded to one decimal, like the
-dashboards' cards. The bands are the Risk score filter tiers of the list and results pages: Critical 9 or more,
-High 7 to 9, Medium 5 to 7, Low under 5.
+dashboards' cards. The bands are the CVSS v3.1 qualitative scale (FIRST Table 14): Critical 9.0 or more,
+High 7.0 to 8.9, Medium 4.0 to 6.9, Low 0.1 to 3.9.
 
 The SCA + SBOM, IaC, MCP and DAST scan lists, the IaC, MCP and DAST results APIs and the SBOM PDF read this module, so
 a table, its filter, its dashboard and its export agree. Scores are computed when read: stored scans need no migration.
@@ -22,7 +22,7 @@ from __future__ import annotations
 from typing import Any, Iterable, Mapping
 
 IMPACT_RISK: dict[str, float] = {"critical": 10.0, "high": 7.5, "medium": 5.0, "low": 2.5}
-RISK_BANDS: tuple[tuple[str, float], ...] = (("critical", 9.0), ("high", 7.0), ("medium", 5.0), ("low", 0.0))
+RISK_BANDS: tuple[tuple[str, float], ...] = (("critical", 9.0), ("high", 7.0), ("medium", 4.0), ("low", 0.0))
 
 
 def impact_risk(impact: Any) -> float:

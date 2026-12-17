@@ -1,0 +1,90 @@
+{
+ "bomFormat": "CycloneDX",
+ "specVersion": "1.6",
+ "serialNumber": "urn:uuid:4bc83b7e-b380-463d-8b40-748ffbc7b595",
+ "version": 1,
+ "metadata": {
+  "timestamp": "2026-12-04T00:00:00Z",
+  "component": {
+   "type": "container",
+   "name": "qa4-q2-alpine-image",
+   "version": "1.0"
+  }
+ },
+ "components": [
+  {
+   "type": "operating-system",
+   "bom-ref": "os",
+   "name": "alpine",
+   "version": "3.19.0"
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:apk/alpine/openssh@9.6_p1-r0?arch=x86_64&distro=alpine-3.19.0",
+   "name": "openssh",
+   "version": "9.6_p1-r0",
+   "purl": "pkg:apk/alpine/openssh@9.6_p1-r0?arch=x86_64&distro=alpine-3.19.0",
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ],
+   "supplier": {
+    "name": "alpine"
+   }
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:apk/alpine/busybox@1.36.1-r15?arch=x86_64&distro=alpine-3.19.0",
+   "name": "busybox",
+   "version": "1.36.1-r15",
+   "purl": "pkg:apk/alpine/busybox@1.36.1-r15?arch=x86_64&distro=alpine-3.19.0",
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ],
+   "supplier": {
+    "name": "alpine"
+   }
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:apk/alpine/libcrypto3@3.1.4-r2?arch=x86_64&upstream=openssl&distro=alpine-3.19.0",
+   "name": "libcrypto3",
+   "version": "3.1.4-r2",
+   "purl": "pkg:apk/alpine/libcrypto3@3.1.4-r2?arch=x86_64&upstream=openssl&distro=alpine-3.19.0",
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ],
+   "supplier": {
+    "name": "alpine"
+   }
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:apk/alpine/musl@1.2.4_git20230717-r4?arch=x86_64&distro=alpine-3.19.0",
+   "name": "musl",
+   "version": "1.2.4_git20230717-r4",
+   "purl": "pkg:apk/alpine/musl@1.2.4_git20230717-r4?arch=x86_64&distro=alpine-3.19.0",
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ],
+   "supplier": {
+    "name": "alpine"
+   }
+  }
+ ]
+}

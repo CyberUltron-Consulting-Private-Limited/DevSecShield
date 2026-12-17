@@ -53,7 +53,7 @@ def test_364_a_source_cannot_be_saved_with_a_vault_no_node_reads(api, world, pro
     r = api("POST", "/1/cbom/sources/items", json=_db(n, provider))
     assert r.status_code == 400, r.text  # dev: 201, then "cyberark vaults are not supported by this scan node version"
     assert r.json()["detail"] == (f"vault: {label} is not available yet: no scan node version reads it; use HashiCorp "
-                                  "Vault or AWS Secrets Manager")
+                                  "Vault, AWS Secrets Manager, or ARCON PAM")
     ok = api("POST", "/1/cbom/sources/items", json=_db(n, "hashicorp"))
     assert ok.status_code == 201, ok.text
     sid = ok.json()["source"]["id"]
@@ -84,7 +84,8 @@ def test_364_a_fleet_credential_cannot_use_one_either():
 
 def test_364_the_providers_are_listed_with_their_availability():
     assert [(p["value"], p["available"]) for p in VS.provider_list()] == [
-        ("hashicorp", True), ("aws_secrets_manager", True), ("cyberark", False), ("azure_key_vault", False)]
+        ("hashicorp", True), ("aws_secrets_manager", True), ("arcon_pam", True),
+        ("cyberark", False), ("azure_key_vault", False)]
 
 
 # ----------------------------------------------------------------------------- the import checks the node

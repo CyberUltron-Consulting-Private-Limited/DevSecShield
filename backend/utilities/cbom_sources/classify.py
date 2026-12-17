@@ -23,7 +23,7 @@ ASSET_TYPES: set[str] = {
     "tls_endpoint", "crypto_library", "process_library", "disk_encryption", "os_crypto_policy", "database_tls",
     "database_config", "database_user_auth", "k8s_cluster", "k8s_tls_secret", "k8s_certificate", "k8s_ingress_tls",
     "k8s_mesh_policy", "kms_key", "cloud_secret", "storage_encryption", "load_balancer_tls", "cdn_tls", "api_tls",
-    "cloud_ca", "iam_certificate", "identity_provider", "signing_key", "open_port", "coverage",
+    "cloud_ca", "iam_certificate", "identity_provider", "signing_key", "open_port", "discovered_host", "coverage",
     "host_secret", "crypto_config",
 }
 
@@ -1078,7 +1078,7 @@ def classify(asset_type: str, algorithm: Any, key_size: Any, protocol: Any, fact
         detail = str(facts.get("detail") or facts.get("check") or "")
         # a coverage row may name its fix (a GRANT, a function to install): keep it whole (the finding column holds 512)
         out.add(f"COVERAGE_{status.upper()}"[:32], None, f"Not collected: {detail}"[:500])
-    elif asset_type in ("k8s_cluster", "open_port"):
+    elif asset_type in ("k8s_cluster", "open_port", "discovered_host"):
         qv = None
 
     if qv and not any("NO_PQ" in code for code in out.codes) and asset_type != "coverage":  # NO_PQ_KEX, SSH_/IKE_NO_PQ

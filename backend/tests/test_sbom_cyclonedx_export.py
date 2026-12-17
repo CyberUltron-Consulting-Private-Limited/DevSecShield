@@ -123,6 +123,11 @@ def test_scan_metadata_surfaces_single_compliance_property() -> None:
         # stored under today's compliance rules: surfaced as stored (a stale one is recomputed, Rule P)
         "sbom_compliance_model": engine_model(),
     }
+    # ... and on the SBOM the scan serves (staging QA round 4 q2 B1: else recomputed on it)
+    from backend.utilities.compliance import sbom_compliance_model
+    from backend.utilities.compliance.certin_attest import served_sbom_unjudged
+
+    data[sbom_compliance_model.DIGEST_KEY] = sbom_compliance_model.served_digest(served_sbom_unjudged(data))
     meta = get_scan_metadata("sbom_sca", _scan(data))
     bom = meta.get("sbom_json")
     assert isinstance(bom, dict)

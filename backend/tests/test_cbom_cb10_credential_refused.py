@@ -89,7 +89,8 @@ def test_the_next_scheduled_run_is_not_queued(api, world, monkeypatch):  # noqa:
     _finish(api, claim, hdr)
     ratelimit.reset_all()
     made = api("POST", "/1/cbom/sources/schedules", json={
-        "name": "nightly", "frequency": "daily", "time_of_day": "09:00", "include": {"servers": True}})
+        "name": "nightly", "frequency": "daily", "time_of_day": "09:00", "include": {"servers": True},
+        "source_ids": [src["id"]]})
     assert made.status_code == 201, made.text
     sched = made.json()["schedule"]
     clock.now = dt.datetime.strptime(sched["next_run_at"], "%Y-%m-%dT%H:%M:%SZ") + dt.timedelta(seconds=30)

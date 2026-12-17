@@ -4,7 +4,7 @@
   "trees": {
     "synthetic-crypto-app": {
       "cyclonedx": "d0e43e8c903e7805aadd7708cb1e6399212fe34a6a0bc5af37239c0bf67eac46",
-      "normalize": "59a56b9d7b9f720d72f43d62cc7d878450bc1a3908476c25490f1140041f3481",
+      "normalize": "5f72105ae7005776a3d319f79869347ab53fd9f6a5e84a79c99060dcd5fbf7bf",
       "scan": "96f0ae1d9039e09cfbdd7f2a0da4ee2607bbdeb80b05a1e543d5a7ee12b22d06"
     },
     "synthetic-crypto-ast": {
@@ -39,7 +39,7 @@
     },
     "synthetic-crypto-manifests": {
       "cyclonedx": "e8768ef19712cb5123fbfe306ff7f6914f828250a8201569da87797bc88860d4",
-      "normalize": "e0d0f3a61daac228545e223f3523fda5755856a73909d122b43dde2c273db0b8",
+      "normalize": "ce52189a3d3f4fdec2b8acfb534a72a55c38015dcca39d10952a3b8cbfa1960e",
       "scan": "d177892f516f34c92afb857fd75262706972716d868852cdec11457b90b86076"
     },
     "synthetic-crypto-misuse": {
