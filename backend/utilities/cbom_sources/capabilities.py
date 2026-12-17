@@ -12,6 +12,7 @@ _BY_KIND = {
     "awx_hosts": "transport_awx",    # F1.3
     "salt_hosts": "transport_salt",  # F1.3
     "active_directory": "ad_ldaps",  # FIX-B3 (#488 review m3): 1.0.x nodes up to 1.0.6 have no AD collector
+    "vcenter": "vcenter_api",        # VMware vCenter / vSphere read-only REST discovery
 }
 # Capabilities whose absence the run plan names (the source is skipped with this advice instead of queueing a job no
 # node of that version will ever claim): what the node needs, and from which release it has it.  Staging ran nodes
@@ -19,6 +20,7 @@ _BY_KIND = {
 # 1.0.6 (scan_node/release.json numbers releases).  The claim still decides by capability, never by version.
 UPGRADE_HINTS = {
     "ad_ldaps": ("Active Directory support", "1.0.6"),
+    "vcenter_api": ("VMware vCenter auto-discovery", "1.0.9"),
 }
 _BY_CREDENTIAL = {
     "ssh_ca": "ssh_ca",              # F1.4

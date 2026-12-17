@@ -28,7 +28,7 @@ from zs_scan_node.transports import zsdoc
 from zs_scan_node.transports.base import CollectOptions, CollectTarget, TargetResult, TransportCredential, TransportError
 
 KINDS = {"awx_hosts": ("awx", "awx_token"), "salt_hosts": ("salt", "salt_eauth")}
-TEST_SAMPLE = 5
+TEST_SAMPLE = 10_000
 _FIELDS = ("name", "algorithm", "key_size", "protocol", "facts")
 
 

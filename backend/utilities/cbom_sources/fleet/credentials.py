@@ -13,7 +13,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from backend.utilities.cbom_sources.kinds import MAX_SECRET_BYTES, VaultRef, check_known_hosts, check_login
+from backend.utilities.cbom_sources.kinds import (
+    MAX_PEM_BYTES, MAX_SECRET_BYTES, VaultRef, check_known_hosts, check_login, check_pem_certificates,
+)
 from backend.utilities.cbom_sources import vault_support as VAULT_SUPPORT
 from backend.utilities.cbom_sources.fleet.models import CbomCredential
 from backend.utilities.cbom_sources.common import iso_z
@@ -28,6 +30,7 @@ class CredentialConfig(BaseModel):
     port: int = Field(default=22, ge=1, le=65535)
     host_key_policy: Literal["tofu", "pinned"] = "tofu"
     known_hosts: str | None = Field(default=None, max_length=MAX_SECRET_BYTES)
+    ca_pem: str | None = Field(default=None, max_length=MAX_PEM_BYTES)
     vault: VaultRef | None = None
     ssh_ca_id: int | None = Field(default=None, ge=1)
     ssh_principals: list[str] = Field(default_factory=list, max_length=32)
@@ -36,6 +39,11 @@ class CredentialConfig(BaseModel):
     @classmethod
     def _login(cls, v: str) -> str:
         return check_login(v) or "zs-cbom"
+
+    @field_validator("ca_pem")
+    @classmethod
+    def _ca(cls, v: str | None) -> str | None:
+        return check_pem_certificates(v)
 
     @field_validator("ssh_principals")
     @classmethod
@@ -59,13 +67,17 @@ def check_config(credential_type: str, config: dict[str, Any]) -> dict[str, Any]
             raise ValueError("ssh_ca_id: choose the SSH CA and at least one principal")
     else:
         cfg.ssh_ca_id, cfg.ssh_principals = None, []
+    is_winrm = cfg.port == 5986
     if cfg.host_key_policy == "pinned" and not (cfg.known_hosts or "").strip():
         raise ValueError("known_hosts: paste the known_hosts lines to pin, or choose trust on first use")
     cfg.known_hosts = check_known_hosts(cfg.known_hosts)  # #149: parsed, and a private key refused
-    if credential_type == "password" and cfg.host_key_policy != "pinned":
+    if credential_type == "password" and not is_winrm and cfg.host_key_policy != "pinned":
         raise ValueError("host_key_policy: password logins need pinned host keys, so the password only goes to the "
                          "real servers; paste their known_hosts lines, or use the node key")
-    return cfg.model_dump()
+    data = cfg.model_dump()
+    if data.get("ca_pem") is None:
+        data.pop("ca_pem", None)
+    return data
 
 
 def required_secrets(credential_type: str) -> set[str]:

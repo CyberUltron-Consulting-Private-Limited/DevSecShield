@@ -183,27 +183,29 @@ def test_364_cyberark_and_azure_say_not_available_yet():
     for provider, label in (("cyberark", "CyberArk"), ("azure_key_vault", "Azure Key Vault")):
         with pytest.raises(ConfigError) as err:
             V.fetch(provider, "secret/cbom/x", "secret/cbom")
-        assert str(err.value) == (f"{label} is not available yet on scan nodes: use HashiCorp Vault or AWS Secrets "
-                                  "Manager for this credential")
+        assert str(err.value) == (f"{label} is not available yet on scan nodes: use HashiCorp Vault, AWS Secrets "
+                                  "Manager, or ARCON PAM for this credential")
 
 
 def test_364_the_heartbeat_reports_vault_support_and_setup_never_the_token(monkeypatch):
     from zs_scan_node import agent as A
 
-    for name in ENV:
+    for name in ENV + ("ARCON_PAM_URL", "ARCON_PAM_TOKEN", "ARCON_PAM_USERNAME", "ARCON_PAM_PASSWORD", "ARCON_PAM_CA_FILE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.bank.local:8200")
     monkeypatch.setenv("VAULT_TOKEN", TOKEN)
     me = SimpleNamespace(agent_mode=False, max_jobs=2, vault_prefix="secret/data/cbom")
     caps = A.Agent.capabilities(me)
     assert caps["vault"] is True  # unchanged for older servers
-    assert caps["vault_providers"] == ["hashicorp", "aws_secrets_manager"]  # dev: not reported
+    assert caps["vault_providers"] == ["hashicorp", "aws_secrets_manager", "arcon_pam"]  # dev: not reported
     assert caps["vault_prefix"] == "secret/cbom"  # the prefix as the node compares it
-    assert caps["vault_setup"] == {"hashicorp": "ready", "aws_secrets_manager": "ready"}
+    assert caps["vault_setup"]["hashicorp"] == "ready"
+    assert caps["vault_setup"]["aws_secrets_manager"] == "ready"
+    assert "ARCON_PAM_URL" in caps["vault_setup"]["arcon_pam"]
     assert TOKEN not in json.dumps(caps)
     monkeypatch.delenv("VAULT_TOKEN")
     caps = A.Agent.capabilities(me)
     assert caps["vault_setup"]["hashicorp"] == "VAULT_ADDR and VAULT_TOKEN are not set on this scan node"
     off = A.Agent.capabilities(SimpleNamespace(agent_mode=False, max_jobs=2, vault_prefix=None))
     assert off["vault"] is False and off["vault_prefix"] is None and off["vault_providers"] == [
-        "hashicorp", "aws_secrets_manager"]
+        "hashicorp", "aws_secrets_manager", "arcon_pam"]

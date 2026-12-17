@@ -624,7 +624,7 @@ function MCPDashboardCharts({ dashboard }: { dashboard: MCPDashboardData }) {
             <CardDescription>Risk level per asset (tool / prompt / resource) — Critical=4, High=3, Medium=2, Low=1</CardDescription>
           </CardHeader>
           <CardContent>
-            <ChartContainer config={{ name: { label: "Asset" }, score: { label: "Risk score", color: "hsl(0 84% 60%)" } }} className="aspect-auto h-[260px] w-full pb-8">
+            <ChartContainer config={{ name: { label: "Asset" }, score: { label: "CVSS", color: "hsl(0 84% 60%)" } }} className="aspect-auto h-[260px] w-full pb-8">
               <AreaChart data={assetAttackAreaData} margin={{ top: 8, right: 8, bottom: 32, left: 0 }}>
                 <CartesianGrid vertical={false} className="stroke-zinc-200 dark:stroke-zinc-800" />
                 <XAxis dataKey="xLabel" tickLine={false} axisLine={false} tickMargin={8} />
@@ -634,7 +634,7 @@ function MCPDashboardCharts({ dashboard }: { dashboard: MCPDashboardData }) {
                   content={
                     <ChartTooltipContent
                       labelFormatter={(_, payload) => (payload?.[0]?.payload as { fullName?: string })?.fullName ?? "—"}
-                      formatter={(value) => [value, "Risk score"]}
+                      formatter={(value) => [value, "CVSS"]}
                     />
                   }
                 />
@@ -735,12 +735,12 @@ function AgentResultsView({
     if (score == null) return false;
     if (filter === "critical") return score >= 9;
     if (filter === "high") return score >= 7 && score < 9;
-    if (filter === "medium") return score >= 5 && score < 7;
-    if (filter === "low") return score < 5;
+    if (filter === "medium") return score >= 4 && score < 7;
+    if (filter === "low") return score < 4;
     return true;
   }
   const RISK_SCORE_LABELS: Record<RiskScoreFilter, string> = {
-    all: "Risk score",
+    all: "CVSS",
     critical: "Critical",
     high: "High",
     medium: "Medium",
@@ -1172,7 +1172,7 @@ function AgentResultsView({
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="w-[200px]">
-                    <DropdownMenuLabel>Risk score</DropdownMenuLabel>
+                    <DropdownMenuLabel>CVSS</DropdownMenuLabel>
                     <DropdownMenuSeparator />
                     {(["all", "critical", "high", "medium", "low"] as const).map((level) => (
                       <DropdownMenuItem
@@ -1215,7 +1215,7 @@ function AgentResultsView({
                       <TableHead className="min-w-[180px]">Title</TableHead>
                       <TableHead className="min-w-[200px]">Description</TableHead>
                       <TableHead className="min-w-[90px]">Impact</TableHead>
-                      <TableHead className="min-w-[90px] text-center">Risk score</TableHead>
+                      <TableHead className="min-w-[90px] text-center">CVSS</TableHead>
                       <TableHead className="min-w-[100px]">Status</TableHead>
                       <TableHead className="min-w-[90px]">Type</TableHead>
                       <TableHead className="min-w-[90px] text-center">OWASP</TableHead>
@@ -1462,7 +1462,7 @@ function AgentResultsView({
                   )}
                   {selectedApiFinding.risk_score != null && (
                     <div>
-                      <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">Risk score</div>
+                      <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">CVSS</div>
                       <span className="text-sm text-zinc-700 dark:text-zinc-300">{selectedApiFinding.risk_score}</span>
                     </div>
                   )}

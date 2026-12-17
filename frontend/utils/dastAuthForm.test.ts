@@ -229,4 +229,22 @@ const resetHdrPayload = buildDastAuthPayload(
 );
 assert.equal(resetHdrPayload.auth_header_name, "Authorization");
 
+// 8. Password mode accepts optional XPaths (auto-detect) and carries optional session check / indicator
+const pwAutoForm = {
+  ...EMPTY_DAST_AUTH_FORM,
+  authType: "password" as const,
+  loginUrl: "https://portal.example/csr/mpts/auth/tokenlogin?0",
+  username: "Infosec",
+  password: "R@nd0m:Pass#1",
+  sessionCheckUrl: "https://portal.example/csr/mpts/home",
+  loggedInIndicator: "CSR Dashboard",
+};
+assert.equal(validateDastAuthForm(pwAutoForm).valid, true);
+assert.equal(validateDastAuthForm({ ...pwAutoForm, password: "" }).valid, false);
+const pwAutoPayload = buildDastAuthPayload(pwAutoForm);
+assert.equal(pwAutoPayload.auth_type, "password");
+assert.equal(pwAutoPayload.xpath_of_username_field, undefined);
+assert.equal(pwAutoPayload.session_check_url, "https://portal.example/csr/mpts/home");
+assert.equal(pwAutoPayload.logged_in_indicator, "CSR Dashboard");
+
 console.log("dast auth form: tests passed");

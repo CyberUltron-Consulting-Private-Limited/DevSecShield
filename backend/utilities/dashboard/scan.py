@@ -32,16 +32,20 @@ from backend.utilities.dashboard.sbom_rows import (
     unverified_version_rows,
     vulnerability_findings,
 )
-from backend.utilities.dashboard.bom_risk_score import (
-    aibom_finding_risk_score,
-    cbom_finding_risk_score,
-)
 risk_score_for_impact = {
     "critical" : 10.0,
     "high" : 7.5,
     "medium" : 5,
     "low" : 2.5,
 }
+
+
+def finding_cvss_score(scan_type: str, row: dict) -> float:
+    """The CVSS v3.1 number for one finding row. 0 when the row is not a finding."""
+    from backend.utilities.cvss.assess import score_finding
+
+    view = score_finding(scan_type, row if isinstance(row, dict) else {})
+    return float(view["score"]) if view.get("applicable") else 0.0
 
 
 def _to_date_key(d) -> str | None:
@@ -129,6 +133,17 @@ DAST_CATEGORIES_FIVE = (
     "authentication",
     "authorization",
     "session_and_state",
+)
+# Results charts also count the groups a real scan emits (headers, disclosure).
+# Limiting the chart to the five names above hid every finding on the Chola One scan.
+DAST_CHART_CATEGORIES = DAST_CATEGORIES_FIVE + (
+    "file_and_resource",
+    "server_side_execution",
+    "information_disclosure",
+    "crypto_and_transport",
+    "security_headers_and_hardening",
+    "api_security",
+    "denial_of_service",
 )
 DAST_COMPLIANCE_STANDARDS = ("PCI DSS", "ISO 27001", "ISO 27002", "ISO 27003", "ISO 27004")
 DAST_CONFIDENCE_KEYS = ("high", "medium", "low")
@@ -225,7 +240,7 @@ def generate_scan_dashboard(
                             cves_per_vulnerability[str(item_val)] += 1
                     
                     # calculating risk score per finding 
-                    risk_score = risk_score_for_impact.get(str(impact_raw).lower(), 2.0)
+                    risk_score = finding_cvss_score("sast", vulnerability)
                     risk_scores_per_finding[vulnerability.get("title") or "Untitled"] = risk_score
 
                     # calculating policy violations 
@@ -382,7 +397,7 @@ def generate_scan_dashboard(
 
                 # 5. Issues by risk score (area/line chart): finding_title -> risk score
                 impact_lower = str(vuln_impact_raw).lower()
-                risk_score = risk_score_for_impact.get(impact_lower, risk_score_for_impact["low"])
+                risk_score = finding_cvss_score("iac", vulnerability)
                 risk_scores_per_finding[vuln_title] = risk_score
                 sum_of_risk_scores_per_category[vuln_category] += risk_score
 
@@ -542,7 +557,7 @@ def generate_scan_dashboard(
                     imp = (v.get("impact") or "low").lower().strip()
                     if imp in severity_distribution:
                         severity_distribution[imp] += 1
-                    rs = risk_score_for_impact.get(imp, risk_score_for_impact["low"])
+                    rs = finding_cvss_score("mcp", v)
                     nonlocal risk_sum, total_findings_count
                     risk_sum += rs
                     total_findings_count += 1
@@ -695,7 +710,7 @@ def generate_scan_dashboard(
             n_vulns = len(vulns)
             for v in vulns:
                 imp = (v.get("impact") or "low").lower().strip()
-                risk_sum += risk_score_for_impact.get(imp, risk_score_for_impact["low"])
+                risk_sum += finding_cvss_score("llm", v)
             risk_score = round(risk_sum / n_vulns, 1) if n_vulns else 0.0
 
             policy_violations = 0
@@ -871,7 +886,7 @@ def generate_scan_dashboard(
                     total_policy_violations += len(cc)
                 elif isinstance(cc, list):
                     total_policy_violations += len(cc)
-                w = risk_score_for_impact.get(imp, risk_score_for_impact["low"])
+                w = finding_cvss_score("sbom_sca", item)
                 risk_score_weighted_sum += w
                 reachability_risk_sum[reach] += w
                 reachability_risk_count[reach] += 1
@@ -1090,7 +1105,7 @@ def generate_scan_dashboard(
             compliance_status_counts = defaultdict(int)
             owasp_counts = defaultdict(int)
             category_counts = defaultdict(int)
-            risk_scores_per_category: dict[str, dict[str, int]] = {c: {"critical": 0, "high": 0, "medium": 0, "low": 0} for c in DAST_CATEGORIES_FIVE}
+            risk_scores_per_category: dict[str, dict[str, int]] = {c: {"critical": 0, "high": 0, "medium": 0, "low": 0} for c in DAST_CHART_CATEGORIES}
             confidence_counts = defaultdict(int)
             risk_sum_per_category: dict[str, float] = defaultdict(float)
             risk_count_per_category: dict[str, int] = defaultdict(int)
@@ -1139,7 +1154,7 @@ def generate_scan_dashboard(
                 if imp not in severity_counts:
                     imp = "low"
                 severity_counts[imp] = severity_counts.get(imp, 0) + 1
-                score = risk_score_for_impact.get(imp, 2.5)
+                score = finding_cvss_score("dast", fd)
                 risk_score_total += score
                 risk_score_n += 1
 
@@ -1158,11 +1173,12 @@ def generate_scan_dashboard(
                 cat = (fd.get("category") or "").strip().lower().replace(" ", "_")
                 if not cat:
                     cat = "injection"
-                if cat in DAST_CATEGORIES_FIVE:
-                    category_counts[cat] += 1
-                    risk_scores_per_category[cat][imp] = risk_scores_per_category[cat].get(imp, 0) + 1
-                    risk_sum_per_category[cat] += score
-                    risk_count_per_category[cat] += 1
+                category_counts[cat] += 1
+                if cat not in risk_scores_per_category:
+                    risk_scores_per_category[cat] = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+                risk_scores_per_category[cat][imp] = risk_scores_per_category[cat].get(imp, 0) + 1
+                risk_sum_per_category[cat] += score
+                risk_count_per_category[cat] += 1
 
                 conf = (fd.get("confidence") or "low").lower().strip()
                 if conf not in DAST_CONFIDENCE_KEYS:
@@ -1179,12 +1195,18 @@ def generate_scan_dashboard(
             all_standards = list(DAST_COMPLIANCE_STANDARDS) + [s for s in compliance_status_counts if s not in DAST_COMPLIANCE_STANDARDS]
             compliance_status = {std: compliance_status_counts.get(std, 0) for std in all_standards}
             owasp_top_10_issues = {k: owasp_counts.get(k, 0) for k in OWASP_DAST_KEYS}
-            vulnerability_category_issues_distribution = {c: category_counts.get(c, 0) for c in DAST_CATEGORIES_FIVE}
-            risk_scores_per_category_out = {c: {s: risk_scores_per_category[c].get(s, 0) for s in ("critical", "high", "medium", "low")} for c in DAST_CATEGORIES_FIVE}
+            all_categories = list(DAST_CHART_CATEGORIES) + [
+                c for c in category_counts if c not in DAST_CHART_CATEGORIES
+            ]
+            vulnerability_category_issues_distribution = {c: category_counts.get(c, 0) for c in all_categories}
+            risk_scores_per_category_out = {
+                c: {s: risk_scores_per_category[c].get(s, 0) for s in ("critical", "high", "medium", "low")}
+                for c in all_categories
+            }
             confidence_distribution = {k: confidence_counts.get(k, 0) for k in DAST_CONFIDENCE_KEYS}
             security_category_assessment = {
                 c: round(risk_sum_per_category[c] / risk_count_per_category[c], 1) if risk_count_per_category[c] > 0 else 0.0
-                for c in DAST_CATEGORIES_FIVE
+                for c in all_categories
             }
             compliance_risk_assessment = {
                 std: round(compliance_risk_sum[std] / compliance_risk_count[std], 1) if compliance_risk_count[std] > 0 else 0.0
@@ -1415,7 +1437,7 @@ def generate_scan_dashboard(
                     "provider": provider,
                     "license_type": license_type,
                     "impact": impact,
-                    "risk_score": aibom_finding_risk_score(asset),
+                    "risk_score": finding_cvss_score("ai_bom", asset),
                 })
 
             # Compliance Controls panel: AI-BOM findings carry no per-control

@@ -278,7 +278,7 @@ def generate_dast_dashboard_data(scans: list[Scan]) -> dict:
         cat = (fd.get("category") or "").strip().lower().replace(" ", "_")
         if cat and cat in DAST_CATEGORIES_ALL:
             category_counts[cat] += 1
-        if cat in DAST_CATEGORIES_FIVE:
+        if cat in DAST_CATEGORIES_ALL:
             risk_sum_per_category[cat] += score
             risk_count_per_category[cat] += 1
 
@@ -311,7 +311,7 @@ def generate_dast_dashboard_data(scans: list[Scan]) -> dict:
     owasp_top_10_issues = {k: owasp_counts.get(k, 0) for k in OWASP_DAST_KEYS}
     average_risk_score_per_category = {
         c: round(risk_sum_per_category[c] / risk_count_per_category[c], 1) if risk_count_per_category[c] > 0 else 0.0
-        for c in DAST_CATEGORIES_FIVE
+        for c in DAST_CATEGORIES_ALL
     }
     average_risk_score_per_confidence = {
         k: round(risk_sum_per_confidence[k] / risk_count_per_confidence[k], 1) if risk_count_per_confidence[k] > 0 else 0.0

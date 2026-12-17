@@ -315,15 +315,15 @@ const TEXT = {
   },
   // src: frontend/components/cbom/results/RunFindingDialog.tsx:90-92 — impact as collected
   "cbom.run.f.impact": {
-    what: "The impact the asset was judged with when it was collected: Critical, High, Medium, Low, or Info for clean inventory.",
-    why: "Fix Critical and High first.",
-    example: "High.",
+    what: "The CVSS v3.1 qualitative rating for this finding: None, Low, Medium, High, or Critical. An assessment is marked as such and is not an NVD score.",
+    why: "The rating is the band FIRST defines for the score beside it.",
+    example: "High · assessment.",
   },
   // src: frontend/components/cbom/results/RunFindingDialog.tsx:93-97 — 0-10
   "cbom.run.f.risk": {
-    what: "The asset's risk score, 0 to 10, from its impact, findings, strength and quantum verdict.",
-    why: "Orders findings of the same impact.",
-    example: "8.6 out of 10.",
+    what: "A CVSS v3.1 score from 0.0 to 10.0. Published means a CVE record stored offline supplied the vector. Assessment means ZeroShield filled the eight base metrics, and the number is not an NVD, CNA, or CISA score.",
+    why: "The vector and the reason are on the finding, so the number can be checked.",
+    example: "7.4, assessment.",
   },
   // src: frontend/components/cbom/results/RunFindingDialog.tsx:355-362 — TLS grade (network_estate.grade_tls, as D7 prints it)
   "cbom.run.f.tls_grade": {

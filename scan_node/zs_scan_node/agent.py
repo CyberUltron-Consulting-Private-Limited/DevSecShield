@@ -48,7 +48,7 @@ from zs_scan_node.api import Api, ApiError, Unauthorized, WrongServer
 from zs_scan_node.collectors import AGENT_CAPABILITIES, CAPABILITIES, run_job
 from zs_scan_node.jobctx import JobContext, LeaseLost
 from zs_scan_node.log import global_scrubber, log
-from zs_scan_node.netutil import NeverScan, has_ipv6, local_ips
+from zs_scan_node.netutil import NeverScan, has_ipv6, local_ips, local_subnets
 from zs_scan_node.scrub import Scrubber
 from zs_scan_node.state import NodeState
 from zs_scan_node.tlsprobe import have_openssl
@@ -224,10 +224,13 @@ class Agent:
                 self.state.save()
 
     def capabilities(self) -> dict:
-        return {"collectors": AGENT_CAPABILITIES if self.agent_mode else CAPABILITIES, "openssl": have_openssl(),
+        caps = {"collectors": AGENT_CAPABILITIES if self.agent_mode else CAPABILITIES, "openssl": have_openssl(),
                 "ipv6": has_ipv6(), "max_jobs": self.max_jobs,
                 **vault_capabilities(self.vault_prefix),  # #364: vault (bool), providers, prefix, per-provider setup
                 "mode": "agent" if self.agent_mode else "agentless", "protocol": PROTOCOL}
+        if not self.agent_mode:
+            caps["local_subnets"] = local_subnets()
+        return caps
 
     # ------------------------------------------------------------------ heartbeat
     def heartbeat_once(self) -> None:

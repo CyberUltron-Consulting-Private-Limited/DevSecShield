@@ -1177,3 +1177,94 @@ def has_ipv6() -> bool:
         return True
     except OSError:
         return False
+
+
+import re as _re
+
+_PRIVATE_V4 = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+)
+_DOCKER_BRIDGE = ipaddress.ip_network("172.17.0.0/16")
+_IPV4_RE = _re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
+
+
+def _private_v4_24(ip_str: str) -> str | None:
+    try:
+        addr = ipaddress.ip_address(ip_str.strip())
+    except ValueError:
+        return None
+    if not isinstance(addr, ipaddress.IPv4Address):
+        return None
+    if addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified:
+        return None
+    if addr in _DOCKER_BRIDGE:
+        return None
+    if not any(addr in net for net in _PRIVATE_V4):
+        return None
+    return str(ipaddress.ip_network(f"{addr}/24", strict=False))
+
+
+def _subnets_from_text(text: str, out: set[str]) -> None:
+    for m in _IPV4_RE.finditer(text):
+        ip_str = m.group(1)
+        # Skip broadcast (.255) and subnet-mask/network (.0) entries from `route print` / `arp -a`
+        if ip_str.endswith(".255") or ip_str.endswith(".0"):
+            continue
+        cidr = _private_v4_24(ip_str)
+        if cidr:
+            out.add(cidr)
+
+
+def local_subnets(max_subnets: int = 32) -> list[str]:
+    """Read-only auto-detection of reachable private RFC1918 /24 subnets from this host's interfaces, ARP/neighbor
+    cache, routing table, and internal DNS resolvers (Windows + Linux). Never raises; excludes public, loopback,
+    link-local, multicast, and default Docker bridge subnets."""
+    import os
+    import subprocess
+
+    found: set[str] = set()
+    for ip in local_ips():
+        cidr = _private_v4_24(ip)
+        if cidr:
+            found.add(cidr)
+
+    if os.name == "nt":
+        for cmd in (["arp", "-a"], ["ipconfig", "/all"], ["route", "print", "-4"]):
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3, check=False)
+                if proc.stdout:
+                    _subnets_from_text(proc.stdout, found)
+            except Exception:
+                pass
+    else:
+        for path in ("/proc/net/arp", "/etc/resolv.conf"):
+            try:
+                with open(path, encoding="utf-8", errors="ignore") as fh:
+                    _subnets_from_text(fh.read(65536), found)
+            except OSError:
+                pass
+        try:
+            with open("/proc/net/route", encoding="utf-8", errors="ignore") as fh:
+                for line in fh.read(65536).splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) < 8:
+                        continue
+                    dest_hex, mask_hex = parts[1], parts[7]
+                    if dest_hex == "00000000":
+                        continue
+                    try:
+                        dest_ip = ipaddress.IPv4Address(int(dest_hex, 16).to_bytes(4, "little"))
+                        mask_int = int.from_bytes(int(mask_hex, 16).to_bytes(4, "little"), "big")
+                        prefix = bin(mask_int).count("1")
+                    except ValueError:
+                        continue
+                    if prefix >= 20:
+                        cidr = _private_v4_24(str(dest_ip))
+                        if cidr:
+                            found.add(cidr)
+        except OSError:
+            pass
+
+    return sorted(found)[:max_subnets]

@@ -87,7 +87,7 @@ class SaltTransport:
         self._login(credential).close()
         if self.check_options is None:
             return []
-        return list(self.run_collect(list(sample)[:5], credential, self.check_options))
+        return list(self.run_collect(list(sample), credential, self.check_options))
 
     def run_collect(self, targets: Sequence[CollectTarget], credential: TransportCredential,
                     options: CollectOptions) -> Iterator[TargetResult]:

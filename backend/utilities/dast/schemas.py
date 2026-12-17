@@ -116,14 +116,8 @@ def validate_auth_fields(
     if auth_type == "password":
         if not _has_text(login_url):
             raise ValueError("login_url is required for password authentication")
-        if not _has_text(xpath_of_username_field):
-            raise ValueError("xpath_of_username_field is required for password authentication")
-        if not _has_text(xpath_of_password_field):
-            raise ValueError("xpath_of_password_field is required for password authentication")
         if not _has_text(username):
             raise ValueError("username is required for password authentication")
-        if not _has_text(xpath_of_submit_button):
-            raise ValueError("xpath_of_submit_button is required for password authentication")
         if require_secrets and not _has_text(password):
             raise ValueError("password is required for password authentication")
         return

@@ -15,6 +15,7 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   createCbomSource,
   deleteCbomSource,
+  getCbomDiscoveredInventory,
   getCbomSourcesOverview,
   getCbomTemplate,
   listCbomScanNodes,
@@ -266,6 +267,13 @@ export default function ClustersDatabasesTab({ teamId, onNavigate }: { teamId: n
     enabled: Number.isFinite(teamId),
     retry: 1,
   });
+  const discoveredQuery = useQuery({
+    queryKey: ["cbom-discovered-inventory", teamId],
+    queryFn: () => getCbomDiscoveredInventory(teamId),
+    enabled: Number.isFinite(teamId) && teamId > 0,
+    retry: 1,
+    staleTime: 30_000,
+  });
 
   const nodes = useMemo(() => nodesQuery.data?.nodes ?? [], [nodesQuery.data]);
   // the kubernetes group also holds registry image sources (kind container_images, own section below)
@@ -368,8 +376,28 @@ export default function ClustersDatabasesTab({ teamId, onNavigate }: { teamId: n
   const liveDb = editingDb ? databases.find((s) => s.id === editingDb.id) ?? null : null;
   const liveKm = editingKm ? databases.find((s) => s.id === editingKm.id) ?? null : null;
 
+  const discSummary = discoveredQuery.data?.summary;
+
   return (
     <div className="space-y-6">
+      {discSummary && (discSummary.databases > 0 || discSummary.kubernetes_clusters > 0) && (
+        <div
+          className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm"
+          data-testid="k8sdb-discovered-banner"
+        >
+          <div className="space-y-0.5">
+            <p className="font-medium text-zinc-900 dark:text-white">
+              Discovered on network: {discSummary.databases} database host(s) · {discSummary.kubernetes_clusters} Kubernetes API endpoint(s) (port 6443)
+            </p>
+            <p className="text-xs text-zinc-500">
+              These ports answered on the network sweep, but cannot be deeply scanned until a read-only database login or kubeconfig is added below.
+            </p>
+          </div>
+          <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => onNavigate("inventory")}>
+            Inspect in Discovered Inventory
+          </Button>
+        </div>
+      )}
       {nodes.length === 0 ? (
         <SectionCard infoId="cbsrc.k8sdb.intro" title="Add Kubernetes clusters and databases" description="Both are read through a scan node inside your network.">
           <EmptyState

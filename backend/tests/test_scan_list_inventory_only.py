@@ -164,7 +164,7 @@ def test_results_dashboard_counts_vulnerabilities_not_inventory(stored):
     assert card["total_reachable_issues"] == 1
     assert card["total_license_risks"] == 3  # over the SBOM's packages (review 6028132826 M4)
     assert card["total_high_risk_licenses"] == 2
-    assert card["average_risk_score"] == 7.5
+    assert card["average_risk_score"] == 7.4  # CVSS v3.1 assessment of a High finding with no CVE vector
     assert dash["severity_distribution"] == {"critical": 0, "high": 1, "medium": 0, "low": 0}
     assert dash["reachability_distribution"] == {"not_reachable": 0, "potentially_reachable": 0, "reachable": 1,
                                                  "not_assessed": 0}

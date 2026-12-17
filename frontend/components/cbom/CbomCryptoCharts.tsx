@@ -1219,9 +1219,11 @@ function ProtocolTls({ data }: { data: Record<string, number> }) {
               <XAxis type="number" hide />
               <YAxis dataKey="name" type="category" width={90} tickLine={false} axisLine={false} className="text-[10px]" />
               <ChartTooltip content={<ChartTooltipContent />} />
-              {(["High", "Medium", "Low"] as const).map((impact) => (
-                <Bar key={impact} dataKey={impact} name={impact} stackId="impact" fill={IMPACT_TONE[impact]} />
-              ))}
+              <Bar dataKey="count" radius={3}>
+                {rows.map((d, i) => (
+                  <Cell key={i} fill={d.fill} />
+                ))}
+              </Bar>
             </BarChart>
           </ChartContainer>
         )}
@@ -1265,9 +1267,11 @@ function AssetTypeDistribution({ graph }: { graph: CbomGraph }) {
               <XAxis type="number" hide />
               <YAxis dataKey="name" type="category" width={110} tickLine={false} axisLine={false} className="text-[10px]" />
               <ChartTooltip content={<ChartTooltipContent />} />
-              {(["High", "Medium", "Low"] as const).map((impact) => (
-                <Bar key={impact} dataKey={impact} name={impact} stackId="impact" fill={IMPACT_TONE[impact]} />
-              ))}
+              <Bar dataKey="count" radius={3}>
+                {rows.map((d, i) => (
+                  <Cell key={i} fill={d.fill} />
+                ))}
+              </Bar>
             </BarChart>
           </ChartContainer>
         )}

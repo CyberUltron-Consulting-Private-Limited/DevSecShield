@@ -60,7 +60,7 @@ node_token_header = APIKeyHeader(name="X-ZS-Node-Token", auto_error=False)
 # (scan node 1.0/1.1) are served as before, except that their claims draw on the same dispatch rate (204 when none).
 PROTOCOL = 2
 SMALL_BODY = 16 * 1024
-RESULT_BODY = 256 * 1024
+RESULT_BODY = 4 * 1024 * 1024
 ASSETS_BODY = 1024 * 1024
 _UNAUTHORIZED = HTTPException(status_code=401, detail="Invalid node token",
                               headers={NA.REFUSED_HEADER: "node_token_revoked"})

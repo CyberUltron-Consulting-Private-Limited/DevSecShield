@@ -442,6 +442,7 @@ def test_h5_empty_fetch_page_skips_llm_agents_and_raises_dast_checks_did_not_run
     monkeypatch.setattr(agent_main, "SQLiAgent", _TrackingSQLi)
     monkeypatch.setattr(agent_main, "fetch_authenticated_page", lambda *a, **k: (empty_html, []))
     monkeypatch.setattr(agent_main, "get_auth_login_template", lambda *a, **k: "")
+    monkeypatch.setattr(agent_main, "establish_session", lambda *a, **k: None)
     monkeypatch.setattr(agent_main, "reap_orphan_browsers", lambda: None)
 
     agent = agent_main.DASTAgent(_make_context(target_url=urls[0], auth=auth))
@@ -562,6 +563,7 @@ def test_h5_partial_fetch_failure_skips_failed_url_only_and_finishes(monkeypatch
     monkeypatch.setattr(agent_main, "SQLiAgent", _SQLiStub)
     monkeypatch.setattr(agent_main, "fetch_authenticated_page", _fake_fetch)
     monkeypatch.setattr(agent_main, "get_auth_login_template", lambda *a, **k: "")
+    monkeypatch.setattr(agent_main, "establish_session", lambda *a, **k: None)
     monkeypatch.setattr(agent_main, "reap_orphan_browsers", lambda: None)
 
     agent = agent_main.DASTAgent(_make_context(target_url=urls[0], auth=auth))

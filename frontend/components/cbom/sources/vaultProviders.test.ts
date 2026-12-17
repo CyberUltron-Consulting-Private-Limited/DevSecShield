@@ -14,13 +14,15 @@ import { NODE_SETTINGS, VAULT_PROVIDERS, nodeVaultProblem, unavailableProblem } 
 assert.deepEqual(VAULT_PROVIDERS.map((p) => [p.value, p.available, p.optionLabel]), [
   ["hashicorp", true, "HashiCorp Vault"],
   ["aws_secrets_manager", true, "AWS Secrets Manager"],
+  ["arcon_pam", true, "ARCON PAM"],
   ["cyberark", false, "CyberArk (not available yet)"],
   ["azure_key_vault", false, "Azure Key Vault (not available yet)"],
 ]);
 // the backend's own refusal (vault_support.unavailable_problem)
 assert.equal(unavailableProblem("cyberark"),
-  "CyberArk is not available yet: no scan node version reads it; use HashiCorp Vault or AWS Secrets Manager");
+  "CyberArk is not available yet: no scan node version reads it; use HashiCorp Vault, AWS Secrets Manager, or ARCON PAM");
 assert.equal(unavailableProblem("hashicorp"), null);
+assert.equal(unavailableProblem("arcon_pam"), null);
 
 // what the customer sets on the node, per provider (scan_node/README.md "Vault credentials")
 assert.deepEqual(NODE_SETTINGS.hashicorp?.map((s) => s.name), ["ZS_VAULT_PATH_PREFIX", "VAULT_ADDR", "VAULT_TOKEN", "ZS_VAULT_CA_FILE"]);

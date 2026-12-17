@@ -34,7 +34,7 @@ import { BulkAssignBar, WaveBadge } from "@/components/cbom/sources/WavesControl
 import { RowOpenButton } from "./RowOpenButton";
 import { ErrorBlock, LoadingBlock, StatusBadge, Truncate } from "@/components/cbom/sources/shared";
 
-import { getFindingStatusBadgeClass, getImpactBadgeClass, getRiskScoreBoxClass, getStrengthBadgeClass } from "./badgeClasses";
+import { cvssTitle, getFindingStatusBadgeClass, getImpactBadgeClass, getRiskScoreBoxClass, getStrengthBadgeClass } from "./badgeClasses";
 import {
   assetRowAttrs,
   FINDING_STATUS_LABEL,
@@ -379,14 +379,14 @@ export function RunFindingsTable({
                                 onSelection(next);
                               }} />
                   </TableHead>
-                  {show("impact") && <TableHead data-col="impact" className="min-w-[90px]">Impact <InfoTip id="results.table.impact" /></TableHead>}
+                  {show("impact") && <TableHead data-col="impact" className="min-w-[110px]">CVSS rating <InfoTip id="results.table.impact" /></TableHead>}
                   {show("algorithm") && <TableHead data-col="algorithm" className={`min-w-[160px] ${STICKY_NAME}`}>Algorithm <InfoTip id="cbom.res.col.algorithm" /></TableHead>}
                   {show("type") && <TableHead data-col="type" className="min-w-[120px]">Type <InfoTip id="cbom.res.col.type" /></TableHead>}
                   {show("where") && <TableHead data-col="where" className="min-w-[200px]">Where <InfoTip id="cbom.run.col.where" /></TableHead>}
                   {show("finding") && <TableHead data-col="finding" className="min-w-[220px]">Finding <InfoTip id="cbom.run.col.finding" /></TableHead>}
                   {show("strength") && <TableHead data-col="strength" className="min-w-[100px]">Strength <InfoTip id="cbom.res.col.strength" /></TableHead>}
                   {show("quantum") && <TableHead data-col="quantum" className="min-w-[100px]">Quantum <InfoTip id="cbom.res.col.quantum" /></TableHead>}
-                  {show("risk") && <TableHead data-col="risk" className="min-w-[90px] text-center">Risk score <InfoTip id="cbom.run.f.risk" /></TableHead>}
+                  {show("risk") && <TableHead data-col="risk" className="min-w-[90px] text-center">CVSS <InfoTip id="cbom.run.f.risk" /></TableHead>}
                   {show("source") && <TableHead data-col="source" className="min-w-[120px]">Source <InfoTip id="cbom.run.col.source" /></TableHead>}
                   {show("wave") && <TableHead data-col="wave" className="min-w-[110px]">Wave <InfoTip id="cbom.run.col.wave" /></TableHead>}
                   {show("status") && <TableHead data-col="status" className="min-w-[100px]">Status <InfoTip id="cbom.run.col.status" /></TableHead>}
@@ -418,8 +418,8 @@ export function RunFindingsTable({
                         </TableCell>
                         {show("impact") && (
                         <TableCell data-col="impact">
-                          {item.impact
-                            ? <Badge variant="outline" className={getImpactBadgeClass(item.impact)}>{item.impact}</Badge>
+                          {(item.cvss?.applicable ? item.cvss.rating : item.impact)
+                            ? <Badge variant="outline" title={cvssTitle(item.cvss)} className={getImpactBadgeClass(item.cvss?.applicable ? item.cvss.rating : item.impact || "")}>{item.cvss?.applicable ? item.cvss.rating : item.impact}</Badge>
                             : <span className="text-xs text-zinc-500">Info</span>}
                         </TableCell>
                         )}
@@ -450,9 +450,13 @@ export function RunFindingsTable({
                         {show("quantum") && <TableCell data-col="quantum"><QuantumCell item={item} /></TableCell>}
                         {show("risk") && (
                         <TableCell data-col="risk" className="text-center">
-                          <span className={`inline-flex items-center justify-center min-w-9 px-2 py-1 rounded-md text-xs font-semibold tabular-nums ${typeof item.risk_score === "number" ? getRiskScoreBoxClass(item.risk_score) : "text-zinc-500"}`}
-                                title="Risk score (0-10, the same score as code findings)">
-                            {typeof item.risk_score === "number" ? item.risk_score.toFixed(1) : "—"}
+                          <span className="inline-flex flex-col items-center gap-0.5" title={cvssTitle(item.cvss)}>
+                            <span className={`inline-flex items-center justify-center min-w-9 px-2 py-1 rounded-md text-xs font-semibold tabular-nums ${typeof item.risk_score === "number" ? getRiskScoreBoxClass(item.risk_score) : "text-zinc-500"}`}>
+                              {typeof item.risk_score === "number" ? item.risk_score.toFixed(1) : "—"}
+                            </span>
+                            {item.cvss?.applicable && (
+                              <span className="text-[10px] leading-none text-zinc-500">{item.cvss.kind === "published" ? "Published" : "Assessment"}</span>
+                            )}
                           </span>
                         </TableCell>
                         )}

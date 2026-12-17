@@ -84,7 +84,7 @@ const complianceBarChartConfig = {
 
 const riskScoreAreaChartConfig = {
   finding: { label: "Finding" },
-  score: { label: "Risk score", color: "hsl(217 91% 60%)" },
+  score: { label: "CVSS", color: "hsl(217 91% 60%)" },
 } satisfies ChartConfig;
 
 type KpiCardData = CbomScanDashboardData["card_data"];
@@ -170,8 +170,8 @@ export type DashboardChartPart = (typeof DASHBOARD_CHART_PARTS)[number];
 export function CbomDashboardCharts({
   dashboard,
   findingsList,
-  riskScoresTitle = "Risk scores per finding",
-  riskScoresDescription = "Risk score by finding (top 24, descending)",
+  riskScoresTitle = "CVSS scores per finding",
+  riskScoresDescription = "CVSS by finding (top 24, descending)",
   riskScoresTip = "cbom.res.risk_scores",
   quantumTip = "cbom.res.quantum",
   parts,
@@ -272,7 +272,7 @@ export function CbomDashboardCharts({
   const complianceChartHeight = Math.max(280, complianceChartRows.length * 36);
   const hasComplianceData = complianceBarData.length > 0;
 
-  // Risk scores per finding
+  // CVSS scores per finding
   const riskScoresAreaData = useMemo(() => {
     if (!findingsList || findingsList.length === 0) return [];
     return findingsList
@@ -607,7 +607,7 @@ export function CbomDashboardCharts({
                   <ChartTooltipContent
                     className="gap-2 py-2.5 px-3 min-w-48"
                     hideIndicator
-                    formatter={(value) => ["Risk score  :  ", value]}
+                    formatter={(value) => ["CVSS  :  ", value]}
                     labelFormatter={(_, payload) => {
                       const fullName = (payload?.[0]?.payload as { fullName?: string } | undefined)?.fullName;
                       return fullName ? <span className="block font-medium text-zinc-900 dark:text-zinc-100">{fullName}</span> : "—";
