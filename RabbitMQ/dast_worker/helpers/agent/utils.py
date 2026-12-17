@@ -43,6 +43,10 @@ def fetch_authenticated_page(
     session: CapturedSession | None = None,
 ) -> tuple[str, list[Document]]:
     if session is not None:
+        snapshot = session.rendered_html_for(url)
+        if snapshot:
+            document = Document(page_content=snapshot, metadata={"source": url})
+            return snapshot, [document]
         new_template = build_session_nuclei_template(session, url, extract_html=True, placeholder=False)
     else:
         new_login_template = construct_login_template(auth)

@@ -148,12 +148,16 @@ class DASTAgent():
 
     def _run_headers(self, url: str) -> list[dict]:
         try:
+            known_headers = None
+            if self.captured_session is not None and self.captured_session.rendered_html_for(url):
+                known_headers = self.captured_session.rendered_headers_for(url) or {}
             security_headers_check = SecurityHeadersCheck(
                 url=url,
                 vulnerability_model=FinalVulnResponse,
                 timeout=self.runtime.http_timeout_seconds,
                 egress=self.egress,
                 extra_headers=self.captured_session.http_headers() if self.captured_session else None,
+                known_headers=known_headers,
             )
             security_headers_output : type[FinalVulnResponse] = security_headers_check.run()
             parsed = parse_vuln_list(security_headers_output.vulnerabilities)
@@ -469,6 +473,30 @@ class DASTAgent():
             kept.append(cand)
         return kept
 
+    def _rendered_scan_urls(self) -> list[str] | None:
+        """Pages already saved from the login window. Fetching them again logs the user out."""
+        session = self.captured_session
+        if session is None or not session.rendered_html:
+            return None
+        urls = list(session.rendered_html)
+        if self.max_urls is not None and int(self.max_urls) > 0:
+            urls = urls[: int(self.max_urls)]
+        return urls
+
+    def _authenticated_crawl_plan(self) -> tuple[str, list[str] | None]:
+        """Crawl the page the login landed on, and do not re-GET the login URL.
+
+        A stateful portal keeps that page in the server session. Requesting the
+        login URL again with the session cookie drops the page, and every later
+        request for it is HTTP 404, so the header checks never run.
+        """
+        landed = ""
+        if self.captured_session is not None:
+            landed = (getattr(self.captured_session, "post_login_url", None) or "").strip()
+        if not landed or landed == self.url:
+            return self.url, None
+        return landed, [self.url]
+
     def _merge_priority_auth_urls(self, crawled_urls: list[str], priority_urls: list[str]) -> list[str]:
         """Ensure authenticated SPA/hash routes survive native_crawler and stay prioritized within max_urls."""
         deduped_crawled = list(dict.fromkeys(crawled_urls))
@@ -517,7 +545,11 @@ class DASTAgent():
             self.state_update_writer.write_progress_percentage(10)
 
         seed_urls: list[str] = []
-        if self.captured_session is not None and self.egress_proxy:
+        if (
+            self.captured_session is not None
+            and self.egress_proxy
+            and not self.captured_session.rendered_html
+        ):
             if self.egress:
                 self.egress.set_phase("discover")
             seed_urls = discover_authenticated_urls(
@@ -545,20 +577,27 @@ class DASTAgent():
         if self.egress:
             self.egress.set_phase("scan")
 
-        crawler = Crawler(
-            url=self.url,
-            max_urls=self.max_urls,
-            additional_urls_to_scan=self.additional_urls_to_scan,
-            include_url_patterns=self.include_url_patterns,
-            exclude_url_patterns=self.exclude_url_patterns,
-            egress=self.egress,
-            extra_headers=self.captured_session.http_headers() if self.captured_session else None,
-            seed_urls=priority_auth_urls or None,
-        )
-        urls = self._merge_priority_auth_urls(crawler.crawl(), priority_auth_urls)
-        metadata = crawler.metadata
-        if priority_auth_urls and isinstance(metadata, dict):
-            metadata["urls_included"] = list(urls)
+        rendered_urls = self._rendered_scan_urls()
+        if rendered_urls:
+            urls = rendered_urls
+            metadata = {"urls_included": list(urls), "urls_excluded": []}
+        else:
+            crawl_url, skip_urls = self._authenticated_crawl_plan()
+            crawler = Crawler(
+                url=crawl_url,
+                max_urls=self.max_urls,
+                additional_urls_to_scan=self.additional_urls_to_scan,
+                include_url_patterns=self.include_url_patterns,
+                exclude_url_patterns=self.exclude_url_patterns,
+                egress=self.egress,
+                extra_headers=self.captured_session.http_headers() if self.captured_session else None,
+                seed_urls=priority_auth_urls or None,
+                skip_urls=skip_urls,
+            )
+            urls = self._merge_priority_auth_urls(crawler.crawl(), priority_auth_urls)
+            metadata = crawler.metadata
+            if priority_auth_urls and isinstance(metadata, dict):
+                metadata["urls_included"] = list(urls)
         if self.captured_session is not None:
             metadata["auth_type"] = self.auth_requirements.auth_type
             metadata["auth_verified"] = bool(self.captured_session.verified)
@@ -659,7 +698,7 @@ class DASTAgent():
                     )
                     if self.captured_session is not None:
                         extra_headers = self.captured_session.http_headers()
-                        if self.egress_proxy:
+                        if self.egress_proxy and not self.captured_session.rendered_html:
                             seed_urls = discover_authenticated_urls(
                                 self.url,
                                 self.captured_session,
@@ -667,18 +706,24 @@ class DASTAgent():
                                 max_urls=min(self.max_urls, 50),
                                 timeout_seconds=min(int(self.runtime.nuclei_timeout_seconds), 30),
                             )
-                priority_auth_urls = self._collect_priority_auth_urls(seed_urls)
-                crawler = Crawler(
-                        url=self.url,
-                        max_urls=self.max_urls,
-                        additional_urls_to_scan=self.additional_urls_to_scan,
-                        include_url_patterns=self.include_url_patterns,
-                        exclude_url_patterns=self.exclude_url_patterns,
-                        egress=self.egress,
-                        extra_headers=extra_headers,
-                        seed_urls=priority_auth_urls or None,
-                )
-                urls = self._merge_priority_auth_urls(crawler.crawl(), priority_auth_urls)
+                rendered_urls = self._rendered_scan_urls()
+                if rendered_urls:
+                    urls = rendered_urls
+                else:
+                    priority_auth_urls = self._collect_priority_auth_urls(seed_urls)
+                    crawl_url, skip_urls = self._authenticated_crawl_plan()
+                    crawler = Crawler(
+                            url=crawl_url,
+                            max_urls=self.max_urls,
+                            additional_urls_to_scan=self.additional_urls_to_scan,
+                            include_url_patterns=self.include_url_patterns,
+                            exclude_url_patterns=self.exclude_url_patterns,
+                            egress=self.egress,
+                            extra_headers=extra_headers,
+                            seed_urls=priority_auth_urls or None,
+                            skip_urls=skip_urls,
+                    )
+                    urls = self._merge_priority_auth_urls(crawler.crawl(), priority_auth_urls)
 
             if not len(urls)>0 : 
                 raise Exception("No Urls to crawl") 

@@ -14,6 +14,8 @@ from reportlab.lib.pagesizes import letter
 from reportlab.lib.units import inch
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer
 
+from backend.utilities.cvss.assess import score_finding
+from backend.utilities.dast.remediation import remediation_text
 from backend.utilities.pdf.report_context import ReportContext, details_note, join_parts
 from backend.utilities.pdf.report_branding import (
     report_generated,
@@ -56,6 +58,30 @@ def get_impact_color(impact: str):
     return severity_color(impact)
 
 
+def _cvss_score(row: Dict[str, Any]) -> Optional[float]:
+    view = score_finding("dast", row)
+    if not view.get("applicable"):
+        return None
+    return float(view["score"])
+
+
+def _markdown_plain(text: str) -> str:
+    """Finding text is Markdown. The PDF prints the words, not the fence markers."""
+    import re
+    cleaned = re.sub(r"^```[a-zA-Z0-9]*\s*$", "", text or "", flags=re.MULTILINE)
+    cleaned = re.sub(r"\*\*(.+?)\*\*", r"\1", cleaned)
+    cleaned = cleaned.replace("`", "")
+    return cleaned.strip()
+
+
+def _cvss_label(row: Dict[str, Any]) -> str:
+    """The only severity the report prints: the CVSS v3.1 score."""
+    score = _cvss_score(row)
+    if score is None:
+        return "—"
+    return f"{score:.1f}"
+
+
 def generate_pdf(scan_data: Any, output_path: Optional[str] = None, *, ctx: Optional[ReportContext] = None) -> str:
     if output_path is None:
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -68,14 +94,30 @@ def generate_pdf(scan_data: Any, output_path: Optional[str] = None, *, ctx: Opti
     inner_rows = split_scan_payload(scan_data)[0]
     raw_positions = ([i for i, row in enumerate(inner_rows) if isinstance(row, dict)]
                      if isinstance(inner_rows, list) else list(range(total)))
-    shown = ctx.select(results, lambda r: count_label(r.get("impact") or "Unknown"),
-                       lambda i, _r: raw_positions[i] if i < len(raw_positions) else None)
+    def _rating(row: Dict[str, Any]) -> str:
+        view = score_finding("dast", row)
+        if view.get("applicable"):
+            return count_label(str(view.get("rating") or "Unknown"))
+        return count_label(row.get("impact") or "Unknown")
+
+    pos_of_display = {id(row): pos for row, pos in zip(results, raw_positions)}
+    severity_rank = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3, "Unknown": 4}
+    sorted_results = sorted(
+        results,
+        key=lambda r: (
+            severity_rank.get(_rating(r), 4),
+            -(_cvss_score(r) if _cvss_score(r) is not None else -1.0),
+            (r.get("title") or "").strip().lower(),
+            (r.get("url") or "").strip().lower(),
+        ),
+    )
+    shown = ctx.select(sorted_results, _rating, lambda _i, r: pos_of_display.get(id(r)))
 
     by_impact: Dict[str, int] = {}
     by_confidence: Dict[str, int] = {}
     by_category: Dict[str, int] = {}
     for r in results:
-        impact = count_label(r.get("impact") or "Unknown")
+        impact = _rating(r)
         by_impact[impact] = by_impact.get(impact, 0) + 1
         conf = count_label(r.get("confidence") or "Unknown")
         by_confidence[conf] = by_confidence.get(conf, 0) + 1
@@ -172,12 +214,12 @@ def generate_pdf(scan_data: Any, output_path: Optional[str] = None, *, ctx: Opti
     catalog: List[List[Any]] = []
     for idx, r in shown if ctx.has("catalog") else ():
         title = (r.get("title") or "Finding").strip() or "Finding"
-        impact = (r.get("impact") or "Unknown").strip() or "Unknown"
+        cvss = _cvss_label(r)
         url = (r.get("url") or "—").strip() or "—"
         catalog.append(
             [
                 str(idx),
-                impact,
+                cvss,
                 Paragraph(escape_html(title), styles["table_cell"]),
                 Paragraph(escape_html(url), styles["mono_cell"]),
             ]
@@ -204,11 +246,11 @@ def generate_pdf(scan_data: Any, output_path: Optional[str] = None, *, ctx: Opti
         for idx, r in shown:
             title = (r.get("title") or "Finding").strip() or "Finding"
             url = (r.get("url") or "").strip() or "—"
-            impact = (r.get("impact") or "Unknown").strip() or "Unknown"
+            cvss = _cvss_label(r)
             confidence = (r.get("confidence") or "—").strip() or "—"
             category = (r.get("category") or "—").strip().replace("_", " ") or "—"
-            description = (r.get("description") or "No description available").strip()
-            suggested_fix = (r.get("suggested_fix") or "").strip()
+            description = _markdown_plain(r.get("description") or "No description available")
+            suggested_fix = _markdown_plain(remediation_text(title, r.get("description"), r.get("suggested_fix")))
 
             standards: List[List[str]] = []
             standards.extend(mapping_rows(r.get("owasp_top_10"), label="OWASP Top 10"))
@@ -218,9 +260,9 @@ def generate_pdf(scan_data: Any, output_path: Optional[str] = None, *, ctx: Opti
                 build_finding_section(
                     index=idx,
                     title=title,
-                    severity=impact,
+                    severity=cvss,
                     detail_rows=[
-                        ("Severity", impact),
+                        ("CVSS", cvss),
                         ("Confidence", confidence),
                         ("Category", category),
                         ("Affected URL", url[:300]),

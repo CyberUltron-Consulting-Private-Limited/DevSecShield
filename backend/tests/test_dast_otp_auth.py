@@ -386,3 +386,127 @@ def test_dast_dashboard_includes_all_twelve_categories_and_extra_categories() ->
     assert assess["security_headers_and_hardening"] > 0
     assert assess["information_disclosure"] > 0
     assert assess["file_and_resource"] > 0
+
+
+def test_dast_dashboard_severity_follows_the_cvss_rating_the_table_shows() -> None:
+    """A scanner label of Critical must not count as Critical when CVSS rates the row High."""
+    from backend.utilities.dashboard.scan import generate_scan_dashboard
+
+    fake_scan = types.SimpleNamespace(
+        id=1000,
+        scan_status="success",
+        scan_data={
+            "results": [
+                {
+                    "title": "CSRF token in the URL",
+                    "impact": "Critical",
+                    "category": "authorization",
+                    "confidence": "High",
+                    "cwe": ["CWE-352"],
+                }
+            ],
+            "metadata": {"urls_included": ["https://portal.example/home"], "urls_excluded": []},
+        },
+    )
+    dash = generate_scan_dashboard(scan_type="dast", scan_id=None, scan_object=fake_scan)
+    counts = dash["severity_distribution"]
+    assert counts["critical"] == 0
+    assert counts["high"] == 1
+    assert dash["card_data"]["total_critical_issues"] == 0
+    assert dash["card_data"]["total_high_issues"] == 1
+
+
+def test_dast_pdf_sorts_by_cvss_severity_and_replaces_duplicate_header_remediation(tmp_path) -> None:
+    """PDF findings are ordered highest severity/CVSS first, never repeat description as fix, and preserve status filtering."""
+    import base64
+    import re
+    import zlib
+    from backend.utilities.pdf.dast_pdf import generate_pdf
+    from backend.utilities.pdf.report_context import ReportContext
+    from backend.utilities.pdf.report_options import ReportOptions
+
+    def _pdf_text(path) -> str:
+        raw = path.read_bytes()
+        chunks: list[str] = []
+        for match in re.finditer(rb"stream\r?\n(.*?)endstream", raw, re.DOTALL):
+            body = match.group(1).strip()
+            a85_body = body[:-2] if body.endswith(b"~>") else body
+            decoded = None
+            for fn in (
+                lambda b: zlib.decompress(base64.a85decode(b, adobe=False)),
+                lambda b: zlib.decompress(body),
+            ):
+                try:
+                    decoded = fn(a85_body)
+                    break
+                except Exception:
+                    continue
+            if decoded:
+                chunks.append(decoded.decode("latin1", errors="ignore"))
+        return "\n".join(chunks)
+
+    coop_desc = "The response does not set Cross-Origin-Opener-Policy, so a popup can keep a reference to this window."
+    rows = [
+        {
+            "title": "Cross-Origin-Opener-Policy header is missing",
+            "url": "https://portal.example/a",
+            "impact": "Low",
+            "confidence": "High",
+            "category": "security_headers_and_hardening",
+            "description": coop_desc,
+            "suggested_fix": coop_desc,
+            "owasp_top_10": {"A05": "A05:2021 - Security Misconfiguration"},
+            "compliance_controls": {},
+        },
+        {
+            "title": "Referrer-Policy header is missing",
+            "url": "https://portal.example/b",
+            "impact": "Medium",
+            "confidence": "High",
+            "category": "security_headers_and_hardening",
+            "description": "The response does not set Referrer-Policy, so the browser may send the full URL to other sites.",
+            "suggested_fix": "The response does not set Referrer-Policy, so the browser may send the full URL to other sites.",
+            "owasp_top_10": {"A05": "A05:2021 - Security Misconfiguration"},
+            "compliance_controls": {},
+        },
+        {
+            "title": "Cross-Site Request Forgery (CSRF) via Token in URL Parameters",
+            "url": "https://portal.example/c",
+            "impact": "Critical",
+            "confidence": "High",
+            "category": "authorization",
+            "cwe": ["CWE-352"],
+            "description": "```html\n<a href='x'>go</a>\n```\n**Workflow:** token in URL.",
+            "suggested_fix": "Send the CSRF token in POST body or header.",
+            "owasp_top_10": {"A01": "A01:2021 - Broken Access Control"},
+            "compliance_controls": {},
+        },
+    ]
+
+    full_pdf = tmp_path / "dast_full.pdf"
+    generate_pdf({"results": rows, "duration_of_scan": 12.0, "metadata": {"urls_included": ["https://portal.example/a"], "urls_excluded": []}}, str(full_pdf))
+    text = _pdf_text(full_pdf)
+
+    # Sorted order: CSRF (8.1 High) before Referrer-Policy (4.8 Medium) before COOP (3.7 Low).
+    pos_csrf = text.find("Cross-Site Request Forgery")
+    pos_ref = text.find("Referrer-Policy header is missing")
+    pos_coop = text.find("Cross-Origin-Opener-Policy header is missing")
+    assert 0 <= pos_csrf < pos_ref < pos_coop
+
+    # Real remediation text is present, not just the repeated description.
+    assert "Send Cross-Origin-Opener-Policy: same-origin" in text
+    assert "Send Referrer-Policy: strict-origin-when-cross-origin" in text
+    assert "```html" not in text
+
+    # Status filtering still maps back to raw row indices after sorting (index 0 = COOP is 'fixed').
+    filtered_pdf = tmp_path / "dast_filtered.pdf"
+    ctx = ReportContext(
+        options=ReportOptions(statuses=("fixed",)),
+        row_statuses=["fixed", "not_started", "not_started"],
+    )
+    generate_pdf({"results": rows, "duration_of_scan": 12.0}, str(filtered_pdf), ctx=ctx)
+    assert ctx.shown == 1
+    filtered_text = _pdf_text(filtered_pdf)
+    assert "Cross-Origin-Opener-Policy header is missing" in filtered_text
+    assert "Cross-Site Request Forgery" not in filtered_text
+

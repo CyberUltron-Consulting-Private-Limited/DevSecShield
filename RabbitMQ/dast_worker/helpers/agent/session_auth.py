@@ -365,6 +365,17 @@ class CapturedSession:
     verify_url: str | None = field(default=None, repr=False)
     post_login_url: str | None = field(default=None, repr=False)
     challenge_id: str | None = field(default=None, repr=False)
+    # HTML and document headers captured in the login browser. A second request
+    # to some portals (Pine Labs agent portal) is the logout page, so later
+    # checks must reuse this snapshot instead of fetching the URL again.
+    rendered_html: dict[str, str] = field(default_factory=dict, repr=False)
+    rendered_headers: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
+
+    def rendered_html_for(self, url: str) -> str | None:
+        return self.rendered_html.get(_page_key(url))
+
+    def rendered_headers_for(self, url: str) -> dict[str, str] | None:
+        return self.rendered_headers.get(_page_key(url))
 
     def secret_values(self) -> list[str]:
         vals: list[str] = []
@@ -2089,6 +2100,125 @@ def _has_visible_password_input(page: Any) -> bool:
     return False
 
 
+def _adopt_application_popup(
+    context: Any,
+    page: Any,
+    *,
+    allowed_origin_keys: set[tuple[str, str, int]],
+    timeout_ms: int,
+) -> Any:
+    """Use the application window when login opens one.
+
+    The Pine Labs agent portal leaves the original tab on a "you are logged in,
+    the application is in the popup" notice and puts the authenticated UI in a
+    second window. Scanning the notice page never sees that UI.
+    """
+    deadline = time.monotonic() + min(max(int(timeout_ms), 1000) / 1000.0, 8.0)
+    while time.monotonic() < deadline:
+        chosen = None
+        for candidate in list(getattr(context, "pages", []) or []):
+            if candidate is page:
+                continue
+            try:
+                if candidate.is_closed():
+                    continue
+                url = candidate.url or ""
+            except Exception:
+                continue
+            if not url.startswith("http"):
+                continue
+            if _normalized_origin_tuple(url) not in allowed_origin_keys:
+                continue
+            if _route_looks_like_login(url) or _route_looks_like_logout(url):
+                continue
+            chosen = candidate
+        if chosen is not None:
+            try:
+                chosen.set_default_timeout(timeout_ms)
+            except Exception:
+                pass
+            try:
+                chosen.wait_for_load_state("domcontentloaded", timeout=min(int(timeout_ms), 5_000))
+            except Exception:
+                pass
+            return chosen
+        try:
+            page.wait_for_timeout(250)
+        except Exception:
+            break
+    return page
+
+
+def _collect_rendered_pages(
+    page: Any,
+    rendered_html: dict[str, str],
+    rendered_headers: dict[str, dict[str, str]],
+    document_headers: dict[str, dict[str, str]],
+    *,
+    max_pages: int,
+) -> None:
+    """Save the open authenticated pages. Do not fetch them again afterwards."""
+
+    def _store(current: Any) -> bool:
+        try:
+            url = current.url or ""
+        except Exception:
+            return False
+        if not url.startswith("http") or _route_looks_like_logout(url) or _route_looks_like_login(url):
+            return False
+        key = _page_key(url)
+        try:
+            html = current.content() or ""
+        except Exception:
+            return False
+        if not html.strip():
+            return False
+        rendered_html[key] = html
+        if key in document_headers:
+            rendered_headers[key] = document_headers[key]
+        return True
+
+    if not _store(page):
+        return
+    seen = set(rendered_html)
+    labels: list[str] = []
+    try:
+        raw_labels = page.eval_on_selector_all(
+            "a",
+            "els => els.map(e => (e.innerText || '').trim()).filter(Boolean)",
+        )
+    except Exception:
+        raw_labels = []
+    for label in raw_labels or []:
+        text = " ".join(str(label).split())
+        low = text.lower()
+        if not text or text in labels:
+            continue
+        if any(tok in low for tok in ("signout", "sign out", "logout", "log off", "logoff")):
+            continue
+        if len(text) > 40:
+            continue
+        labels.append(text)
+    for label in labels:
+        if len(rendered_html) >= max_pages:
+            break
+        try:
+            page.get_by_text(label, exact=True).first.click(timeout=3000)
+            page.wait_for_timeout(700)
+        except Exception:
+            continue
+        key = ""
+        try:
+            key = _page_key(page.url or "")
+        except Exception:
+            continue
+        if key in seen:
+            continue
+        if not _store(page):
+            break
+        seen.add(key)
+
+
 def login_with_password_form(
     target_url: str,
     auth: AuthRequirements,
@@ -2121,6 +2251,9 @@ def login_with_password_form(
     observed_auth_headers: dict[str, str] = {}
     indicator = (auth.logged_in_indicator or "").strip()
     raw_password = str(auth.password)
+    rendered_html: dict[str, str] = {}
+    rendered_headers: dict[str, dict[str, str]] = {}
+    document_headers: dict[str, dict[str, str]] = {}
 
     try:
         with sync_playwright() as p:
@@ -2143,6 +2276,33 @@ def login_with_password_form(
 
                 page.on("request", _capture_auth_hdr)
                 page.on("response", _capture_auth_hdr)
+
+                def _remember_document(resp: Any) -> None:
+                    try:
+                        request = resp.request
+                        if getattr(request, "resource_type", "") != "document":
+                            return
+                        key = _page_key(resp.url or "")
+                        if not key:
+                            return
+                        document_headers[key] = {
+                            str(name): str(value)
+                            for name, value in (resp.headers or {}).items()
+                            if name and value is not None
+                        }
+                    except Exception:
+                        pass
+
+                def _watch_popup(new_page: Any) -> None:
+                    try:
+                        new_page.on("request", _capture_auth_hdr)
+                        new_page.on("response", _capture_auth_hdr)
+                        new_page.on("response", _remember_document)
+                    except Exception:
+                        pass
+
+                page.on("response", _remember_document)
+                context.on("page", _watch_popup)
 
                 page.goto(auth.login_url, wait_until="domcontentloaded", timeout=timeout_ms)
                 try:
@@ -2221,6 +2381,12 @@ def login_with_password_form(
                     login_url=auth.login_url,
                     indicator=indicator,
                 )
+                page = _adopt_application_popup(
+                    context,
+                    page,
+                    allowed_origin_keys=allowed_origin_keys,
+                    timeout_ms=min(timeout_ms, 8_000),
+                )
 
                 # Allow SPA post-login hydration (JWT / storage / hash route) to settle.
                 hydration_deadline = time.monotonic() + min(timeout_ms / 1000.0, 8.0)
@@ -2297,6 +2463,13 @@ def login_with_password_form(
                         "Password login failed: the portal ended on a logout page "
                         "(authorization failed, or the account was signed out)."
                     )
+                _collect_rendered_pages(
+                    page,
+                    rendered_html,
+                    rendered_headers,
+                    document_headers,
+                    max_pages=8,
+                )
             finally:
                 browser.close()
     except DastAuthError:
@@ -2323,6 +2496,8 @@ def login_with_password_form(
         session_storage=post_ss,
         credential_secrets=[raw_password],
         post_login_url=post_login_url,
+        rendered_html=rendered_html,
+        rendered_headers=rendered_headers,
     )
     if not session.has_material():
         raise DastAuthError(
@@ -2337,6 +2512,12 @@ def login_with_password_form(
         style="bold green",
     )
     return session
+
+
+def _page_key(url: str) -> str:
+    """Scheme, host, and path. One-time query tokens must not change the page identity."""
+    parsed = urllib.parse.urlparse(url or "")
+    return urllib.parse.urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
 
 
 def _sanitize_url_for_log(url: str) -> str:
@@ -2927,9 +3108,17 @@ def verify_session(
         raise DastAuthError(
             "Session verification failed: no cookie, Authorization header, or browser storage is available to verify."
         )
+    indicator = (auth.logged_in_indicator or "").strip() or None
+    # The login browser already showed the indicator. A new navigation to that
+    # URL is the logout page on portals that bind the view to one window.
+    if indicator and session.rendered_html:
+        blob = "\n".join(session.rendered_html.values()).lower()
+        if indicator.lower() in blob:
+            session.verified = True
+            session.verify_url = session.post_login_url or target_url
+            return
     check_url = _select_session_check_url(target_url, auth, session)
     safe_check_url = _sanitize_url_for_log(check_url)
-    indicator = (auth.logged_in_indicator or "").strip() or None
     if require_indicator and not indicator:
         raise DastAuthError(
             "Session verification failed: logged_in_indicator is required "

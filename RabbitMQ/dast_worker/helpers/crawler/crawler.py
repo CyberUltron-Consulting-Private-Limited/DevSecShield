@@ -18,6 +18,7 @@ class Crawler():
         egress=None,
         extra_headers: dict[str, str] | None = None,
         seed_urls: list[str] | None = None,
+        skip_urls: list[str] | None = None,
         ):
 
         # STEP [ 1 ] ----------------> Validate the input data --------------------------
@@ -40,6 +41,7 @@ class Crawler():
         self.egress = egress  # helpers.net.egress.ScanEgress: every crawl request is pinned through it
         self.extra_headers = extra_headers
         self.seed_urls = seed_urls
+        self.skip_urls = skip_urls
 
         self.metadata = {
             "urls_included": [],
@@ -56,6 +58,8 @@ class Crawler():
                 crawl_kwargs["extra_headers"] = self.extra_headers
             if self.seed_urls:
                 crawl_kwargs["seed_urls"] = self.seed_urls
+            if self.skip_urls:
+                crawl_kwargs["skip_urls"] = self.skip_urls
             discovered_urls = get_child_urls(**crawl_kwargs)
             console.print(f"Discovered {len(discovered_urls)} URLs", style="bold yellow1")
 

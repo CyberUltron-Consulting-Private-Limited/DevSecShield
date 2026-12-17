@@ -1150,11 +1150,19 @@ def generate_scan_dashboard(
 
             for finding in findings:
                 fd = finding.get("finding_data") or {}
-                imp = (fd.get("impact") or "low").lower().strip()
+                # Same rating the findings table shows. attach_cvss replaces the
+                # scanner label with the CVSS v3.1 rating, so the cards must too.
+                from backend.utilities.cvss.assess import score_finding
+                view = score_finding("dast", fd)
+                if view.get("applicable"):
+                    score = float(view["score"])
+                    imp = str(view.get("rating") or "").lower()
+                else:
+                    score = 0.0
+                    imp = (fd.get("impact") or "low").lower().strip()
                 if imp not in severity_counts:
                     imp = "low"
                 severity_counts[imp] = severity_counts.get(imp, 0) + 1
-                score = finding_cvss_score("dast", fd)
                 risk_score_total += score
                 risk_score_n += 1
 

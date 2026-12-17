@@ -99,13 +99,13 @@ function DiffViewer({ diff }: { diff: string }) {
         <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Diff View</span>
         <CopyButton text={diff} />
       </div>
-      <ScrollArea className="max-h-[300px]">
-        <pre className="text-xs font-mono leading-relaxed py-2 overflow-x-auto">
+      <div className="max-h-[300px] overflow-auto">
+        <pre className="whitespace-pre-wrap break-all py-2 font-mono text-xs leading-relaxed">
           {lines.map((line, i) => (
             <DiffLine key={i} line={line} />
           ))}
         </pre>
-      </ScrollArea>
+      </div>
     </div>
   );
 }
@@ -282,10 +282,10 @@ function CbomKnowledgePanel({ teamId, scanId, findingId, existingRemediation, sn
               )}
             </TabsList>
           ) : (
-          <TabsList className={`w-full grid ${standardsTab ? "grid-cols-4" : "grid-cols-3"}`}>
-            <TabsTrigger value="fix" className="text-xs gap-1" data-testid="cbom-tab-fix"><Shield className="h-3 w-3" />Fix code</TabsTrigger>
-            <TabsTrigger value="diff" className="text-xs gap-1" data-testid="cbom-tab-diff" disabled={!data.diff && !aiDiff}>Diff</TabsTrigger>
-            <TabsTrigger value="exploit" className="text-xs gap-1" data-testid="cbom-tab-exploit" disabled={!demo}><Zap className="h-3 w-3" />Exploit demo</TabsTrigger>
+          <TabsList className={`!grid h-auto w-full ${standardsTab ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"}`}>
+            <TabsTrigger value="fix" className="min-w-0 whitespace-normal px-2 text-xs gap-1" data-testid="cbom-tab-fix"><Shield className="h-3 w-3 shrink-0" />Fix code</TabsTrigger>
+            <TabsTrigger value="diff" className="min-w-0 whitespace-normal px-2 text-xs gap-1" data-testid="cbom-tab-diff" disabled={!data.diff && !aiDiff}>Diff</TabsTrigger>
+            <TabsTrigger value="exploit" className="min-w-0 whitespace-normal px-2 text-xs gap-1" data-testid="cbom-tab-exploit" disabled={!demo}><Zap className="h-3 w-3 shrink-0" />Exploit demo</TabsTrigger>
             {standardsTab && (
               <TabsTrigger value="details" className="text-xs gap-1" data-testid="cbom-tab-details">Standards</TabsTrigger>
             )}
@@ -541,10 +541,10 @@ function AiRemediationPanel({
         </div>
 
         <Tabs defaultValue="fix" className="w-full">
-          <TabsList className="w-full grid grid-cols-3">
-            <TabsTrigger value="fix" className="text-xs">Fix Code</TabsTrigger>
-            <TabsTrigger value="diff" className="text-xs">Diff</TabsTrigger>
-            <TabsTrigger value="exploit" className="text-xs">Exploit Demo</TabsTrigger>
+          <TabsList className="!grid h-auto w-full grid-cols-3">
+            <TabsTrigger value="fix" className="min-w-0 whitespace-normal px-2 text-xs">Fix Code</TabsTrigger>
+            <TabsTrigger value="diff" className="min-w-0 whitespace-normal px-2 text-xs">Diff</TabsTrigger>
+            <TabsTrigger value="exploit" className="min-w-0 whitespace-normal px-2 text-xs">Exploit Demo</TabsTrigger>
           </TabsList>
 
           {/* Fix Code Tab */}

@@ -1,19 +1,15 @@
 "use client";
 
 import { useMemo, useState, useEffect } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { sanitizeMarkdown } from "@/utils/sanitize";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -128,13 +124,42 @@ export interface DASTResultsProps {
   isExporting?: boolean;
 }
 
-function getImpactBadgeClass(impact: string): string {
-  const i = (impact || "").toLowerCase();
-  if (i === "critical") return "bg-red-600 hover:bg-red-700 text-white";
-  if (i === "high") return "bg-orange-500 hover:bg-orange-600 text-white";
-  if (i === "medium") return "bg-amber-500 hover:bg-amber-600 text-white";
-  if (i === "low") return "bg-blue-500 hover:bg-blue-600 text-white";
-  return "bg-zinc-500 hover:bg-zinc-600 text-white";
+function scannedUrlLabel(raw: string): string {
+  try {
+    const url = new URL(raw);
+    const sensitive = /token|csrf|session|password|passwd|secret|auth/i;
+    const kept = [...url.searchParams.entries()].filter(([key]) => !sensitive.test(key));
+    url.search = "";
+    url.hash = "";
+    for (const [key, value] of kept) url.searchParams.append(key, value);
+    return url.toString();
+  } catch {
+    return raw.split(/[?#]/, 1)[0];
+  }
+}
+
+function findingPreview(text: string): string {
+  return text
+    .replace(/```[a-z]*\n?/gi, " ")
+    .replace(/\*\*/g, "")
+    .replace(/`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function FindingMarkdown({ text }: { text: string }) {
+  return (
+    <div className="text-sm leading-relaxed text-zinc-800 dark:text-zinc-200 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_li]:my-1 [&_p]:my-2 [&_strong]:font-semibold [&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-zinc-950 [&_pre]:p-3 [&_pre]:text-xs [&_pre]:text-zinc-100 [&_code]:font-mono">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          a: ({ children }) => <span>{children}</span>,
+        }}
+      >
+        {sanitizeMarkdown(text)}
+      </ReactMarkdown>
+    </div>
+  );
 }
 
 function getFindingStatusBadgeClass(status: string): string {
@@ -174,6 +199,31 @@ function countFindingField(val: unknown): number {
   if (typeof val === "object" && !Array.isArray(val)) return Object.keys(val).length;
   return 0;
 }
+
+function normalizeLabel(value: string): string {
+  return value.toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function findingMappedValues(val: unknown): string[] {
+  return getOwaspComplianceEntries(val).map(([, value]) => String(value).trim()).filter(Boolean);
+}
+
+function standardOf(mapped: string): { standard: string; reason: string } {
+  const dash = mapped.indexOf(" - ");
+  if (dash === -1) return { standard: mapped, reason: mapped };
+  return { standard: mapped.slice(0, dash).trim(), reason: mapped.slice(dash + 3).trim() || mapped };
+}
+
+function categoriesMatch(findingCategory: string, chartCategory: string): boolean {
+  return normalizeLabel(findingCategory) === normalizeLabel(chartCategory);
+}
+
+type FindingsChartFilter =
+  | { type: "compliance"; standard: string }
+  | { type: "owasp"; category: string }
+  | { type: "category"; category: string }
+  | { type: "confidence"; confidence: string }
+  | { type: "status"; status: string };
 
 function getOwaspComplianceEntries(val: unknown): [string, string][] {
   if (val == null) return [];
@@ -218,20 +268,45 @@ export default function DASTResults({
 
   const findingsList = Array.isArray(findings) ? (findings as DASTFinding[]) : [];
   const hasFindings = findingsList.length > 0;
+  const scannedUrls = useMemo(() => {
+    const raw = scanMetadata?.urls_included;
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((item): item is string => typeof item === "string" && item.trim() !== "")
+      .map(scannedUrlLabel);
+  }, [scanMetadata]);
 
   const [findingsSearchQuery, setFindingsSearchQuery] = useState("");
-  const [filterImpact, setFilterImpact] = useState<string>("all");
+  const [urlsOpen, setUrlsOpen] = useState(false);
   type RiskScoreFilter = "all" | "critical" | "high" | "medium" | "low";
   const [filterRiskScore, setFilterRiskScore] = useState<RiskScoreFilter>("all");
+  const [chartFilter, setChartFilter] = useState<FindingsChartFilter | null>(null);
 
   function matchesRiskScoreFilter(score: number | null, filter: RiskScoreFilter): boolean {
     if (filter === "all") return true;
     if (score == null) return false;
+    // Same bands as the CVSS cell colors.
     if (filter === "critical") return score >= 9;
     if (filter === "high") return score >= 7 && score < 9;
     if (filter === "medium") return score >= 4 && score < 7;
     if (filter === "low") return score < 4;
     return true;
+  }
+
+  function focusFindings() {
+    window.setTimeout(() => {
+      document.getElementById("dast-findings")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 0);
+  }
+
+  function toggleCvss(band: RiskScoreFilter) {
+    setFilterRiskScore((current) => (current === band ? "all" : band));
+    focusFindings();
+  }
+
+  function toggleChart(next: FindingsChartFilter) {
+    setChartFilter((current) => (current && JSON.stringify(current) === JSON.stringify(next) ? null : next));
+    focusFindings();
   }
 
   const RISK_SCORE_LABELS: Record<RiskScoreFilter, string> = {
@@ -269,23 +344,70 @@ export default function DASTResults({
       });
     }
 
-    if (filterImpact && filterImpact !== "all") {
-      list = list.filter((f) => (f.impact ?? "").trim().toLowerCase() === filterImpact.toLowerCase());
-    }
-
     list = list.filter((f) => matchesRiskScoreFilter(f.risk_score ?? null, filterRiskScore));
 
+    if (chartFilter?.type === "compliance") {
+      list = list.filter((f) =>
+        findingMappedValues(f.compliance_controls).some((mapped) => standardOf(mapped).standard === chartFilter.standard)
+      );
+    } else if (chartFilter?.type === "owasp") {
+      list = list.filter((f) =>
+        findingMappedValues(f.owasp_top_10).some((mapped) => mapped === chartFilter.category || mapped.endsWith(chartFilter.category))
+      );
+    } else if (chartFilter?.type === "category") {
+      list = list.filter((f) => categoriesMatch(f.category ?? "", chartFilter.category));
+    } else if (chartFilter?.type === "confidence") {
+      list = list.filter((f) => (f.confidence ?? "").trim().toLowerCase() === chartFilter.confidence.toLowerCase());
+    } else if (chartFilter?.type === "status") {
+      list = list.filter((f) => (f.status ?? "not_started").replace(/_/g, " ").toLowerCase() === chartFilter.status.toLowerCase());
+    }
+
+    list = [...list].sort((a, b) => (b.risk_score ?? 0) - (a.risk_score ?? 0));
+
     return list;
-  }, [findingsList, findingsSearchQuery, filterImpact, filterRiskScore]);
+  }, [findingsList, findingsSearchQuery, filterRiskScore, chartFilter]);
+
+  const chartFilterReasons = useMemo(() => {
+    if (!chartFilter || (chartFilter.type !== "compliance" && chartFilter.type !== "owasp")) return [];
+    const reasons = new Set<string>();
+    for (const finding of findingsList) {
+      if (chartFilter.type === "compliance") {
+        for (const mapped of findingMappedValues(finding.compliance_controls)) {
+          const hit = standardOf(mapped);
+          if (hit.standard === chartFilter.standard && hit.reason) reasons.add(hit.reason);
+        }
+      } else {
+        for (const mapped of findingMappedValues(finding.owasp_top_10)) {
+          if (mapped === chartFilter.category || mapped.endsWith(chartFilter.category)) {
+            const reason = standardOf(mapped).reason;
+            if (reason) reasons.add(reason);
+          }
+        }
+      }
+    }
+    return [...reasons].slice(0, 8);
+  }, [chartFilter, findingsList]);
 
   const hasActiveFindingsFilters =
-    findingsSearchQuery.trim() !== "" || filterImpact !== "all" || filterRiskScore !== "all";
+    findingsSearchQuery.trim() !== "" || filterRiskScore !== "all" || chartFilter != null;
 
   const clearFindingsFilters = () => {
     setFindingsSearchQuery("");
-    setFilterImpact("all");
     setFilterRiskScore("all");
+    setChartFilter(null);
   };
+
+  const chartFilterLabel = chartFilter
+    ? chartFilter.type === "compliance"
+      ? `${chartFilter.standard}: ${filteredFindingsList.length} of ${findingsList.length} findings`
+      : chartFilter.type === "owasp"
+        ? chartFilter.category
+        : chartFilter.type === "category"
+          ? chartFilter.category
+          : chartFilter.type === "confidence"
+            ? `${chartFilter.confidence} confidence`
+            : chartFilter.status
+    : "";
 
   const jiraFromSettings =
     integrationSettings && typeof integrationSettings === "object" && "jira" in integrationSettings
@@ -435,18 +557,6 @@ export default function DASTResults({
                 aria-label="Search findings table"
               />
             </div>
-            <Select value={filterImpact} onValueChange={setFilterImpact}>
-              <SelectTrigger className="h-9 min-w-[150px] cursor-pointer">
-                <SelectValue placeholder="Impact" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All impacts</SelectItem>
-                <SelectItem value="Critical">Critical</SelectItem>
-                <SelectItem value="High">High</SelectItem>
-                <SelectItem value="Medium">Medium</SelectItem>
-                <SelectItem value="Low">Low</SelectItem>
-              </SelectContent>
-            </Select>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -482,15 +592,15 @@ export default function DASTResults({
                 </DropdownMenuItem>
                 <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setFilterRiskScore("high")}>
                   {filterRiskScore === "high" ? <Check className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4 text-orange-500" />}
-                  High (7–9)
+                  High (7–8.9)
                 </DropdownMenuItem>
                 <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setFilterRiskScore("medium")}>
                   {filterRiskScore === "medium" ? <Check className="h-4 w-4" /> : <Shield className="h-4 w-4 text-amber-500" />}
-                  Medium (5–7)
+                  Medium (4–6.9)
                 </DropdownMenuItem>
                 <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setFilterRiskScore("low")}>
                   {filterRiskScore === "low" ? <Check className="h-4 w-4" /> : <Shield className="h-4 w-4 text-blue-500" />}
-                  Low (&lt;5)
+                  Low (&lt;4)
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -502,9 +612,17 @@ export default function DASTResults({
             )}
           </div>
           {hasActiveFindingsFilters && (
-            <span className="text-sm text-zinc-500 dark:text-zinc-400 block mb-4">
-              Showing {filteredFindingsList.length} of {findingsList.length} findings
-            </span>
+            <div className="mb-4 space-y-2">
+              <span className="text-sm text-zinc-500 dark:text-zinc-400 block">
+                Showing {filteredFindingsList.length} of {findingsList.length} findings
+                {chartFilterLabel ? ` · ${chartFilterLabel}` : ""}
+              </span>
+              {chartFilterReasons.length > 0 && (
+                <p className="text-sm text-zinc-700 dark:text-zinc-300">
+                  Mapped because: {chartFilterReasons.join(" · ")}
+                </p>
+              )}
+            </div>
           )}
           <FindingsTable
             findingsList={filteredFindingsList}
@@ -514,7 +632,6 @@ export default function DASTResults({
             toggleRowSelection={() => {}}
             toggleSelectAll={() => {}}
             toggleFindingMutation={toggleFindingMutation}
-            getImpactBadgeClass={getImpactBadgeClass}
             getFindingStatusBadgeClass={getFindingStatusBadgeClass}
             countFindingField={countFindingField}
             getOwaspComplianceEntries={getOwaspComplianceEntries}
@@ -523,7 +640,6 @@ export default function DASTResults({
         <FindingDetailDialog
           finding={selectedFinding}
           onClose={() => setSelectedFinding(null)}
-          getImpactBadgeClass={getImpactBadgeClass}
           getFindingStatusBadgeClass={getFindingStatusBadgeClass}
           getOwaspComplianceEntries={getOwaspComplianceEntries}
           teamId={teamId}
@@ -720,7 +836,10 @@ export default function DASTResults({
       <div className="space-y-6">
         {/* Card data */}
         <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-4">
-          <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
+          <Card
+            className={`border-zinc-200 dark:border-zinc-800 py-3 px-3 cursor-pointer ${filterRiskScore === "critical" ? "ring-2 ring-red-500" : ""}`}
+            onClick={() => toggleCvss("critical")}
+          >
             <CardContent className="p-0">
               <div className="flex flex-col items-start gap-2">
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-red-500/15 dark:bg-red-500/10">
@@ -731,7 +850,10 @@ export default function DASTResults({
               </div>
             </CardContent>
           </Card>
-          <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
+          <Card
+            className={`border-zinc-200 dark:border-zinc-800 py-3 px-3 cursor-pointer ${filterRiskScore === "high" ? "ring-2 ring-orange-500" : ""}`}
+            onClick={() => toggleCvss("high")}
+          >
             <CardContent className="p-0">
               <div className="flex flex-col items-start gap-2">
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-orange-500/15 dark:bg-orange-500/10">
@@ -742,7 +864,10 @@ export default function DASTResults({
               </div>
             </CardContent>
           </Card>
-          <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
+          <Card
+            className={`border-zinc-200 dark:border-zinc-800 py-3 px-3 cursor-pointer ${filterRiskScore === "medium" ? "ring-2 ring-amber-500" : ""}`}
+            onClick={() => toggleCvss("medium")}
+          >
             <CardContent className="p-0">
               <div className="flex flex-col items-start gap-2">
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 dark:bg-amber-500/10">
@@ -753,7 +878,10 @@ export default function DASTResults({
               </div>
             </CardContent>
           </Card>
-          <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
+          <Card
+            className={`border-zinc-200 dark:border-zinc-800 py-3 px-3 cursor-pointer ${filterRiskScore === "low" ? "ring-2 ring-blue-500" : ""}`}
+            onClick={() => toggleCvss("low")}
+          >
             <CardContent className="p-0">
               <div className="flex flex-col items-start gap-2">
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-500/15 dark:bg-blue-500/10">
@@ -777,7 +905,10 @@ export default function DASTResults({
               </div>
             </CardContent>
           </Card>
-          <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
+          <Card
+            className="border-zinc-200 dark:border-zinc-800 py-3 px-3 cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800/40"
+            onClick={() => setUrlsOpen(true)}
+          >
             <CardContent className="p-0">
               <div className="flex flex-col items-start gap-2">
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-zinc-500/15 dark:bg-zinc-400/10">
@@ -788,6 +919,34 @@ export default function DASTResults({
               </div>
             </CardContent>
           </Card>
+          <Dialog open={urlsOpen} onOpenChange={setUrlsOpen}>
+            <DialogContent className="flex max-h-[80vh] w-[calc(100%-2rem)] max-w-2xl flex-col gap-0 overflow-hidden bg-zinc-900 p-0">
+              <DialogHeader className="shrink-0 border-b border-zinc-800 px-6 pb-3 pt-6">
+                <DialogTitle className="text-zinc-100">URLs scanned</DialogTitle>
+              </DialogHeader>
+              <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+                {scannedUrls.length === 0 ? (
+                  <p className="text-sm text-zinc-400">This scan did not record the individual URLs.</p>
+                ) : (
+                  <ol className="space-y-2">
+                    {scannedUrls.map((url, index) => (
+                      <li key={`${url}-${index}`} className="flex gap-3 text-sm">
+                        <span className="w-6 shrink-0 tabular-nums text-zinc-500">{index + 1}</span>
+                        <a
+                          href={url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="min-w-0 break-all text-blue-400 hover:underline"
+                        >
+                          {url}
+                        </a>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+            </DialogContent>
+          </Dialog>
           <Card className="border-zinc-200 dark:border-zinc-800 py-3 px-3">
             <CardContent className="p-0">
               <div className="flex flex-col items-start gap-2">
@@ -824,7 +983,12 @@ export default function DASTResults({
                       innerRadius={50}
                       outerRadius={90}
                       paddingAngle={2}
+                      className="cursor-pointer"
                       label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
+                      onClick={(_, index) => {
+                        const name = severityPieData[index]?.name;
+                        if (name) toggleCvss(name.toLowerCase() as RiskScoreFilter);
+                      }}
                     >
                       {severityPieData.map((entry, i) => (
                         <Cell key={entry.name} fill={entry.fill} />
@@ -840,7 +1004,7 @@ export default function DASTResults({
           <Card className="border-zinc-200 dark:border-zinc-800">
             <CardHeader className="pb-2">
               <CardTitle className="text-base">Compliance Status</CardTitle>
-              <CardDescription>Issues per standard (PCI DSS, ISO 27001–27004)</CardDescription>
+              <CardDescription>Control mappings in this scan. Click a standard to list the findings, out of {findingsList.length}, and the control each one matched.</CardDescription>
             </CardHeader>
             <CardContent>
               {complianceStatusEntries.length === 0 ? (
@@ -850,13 +1014,19 @@ export default function DASTResults({
                   {complianceStatusEntries.map(([name, count]) => {
                     const max = Math.max(1, ...Object.values(dashboard.compliance_status));
                     const pct = (count / max) * 100;
+                    const selected = chartFilter?.type === "compliance" && chartFilter.standard === name;
                     return (
-                      <div key={name} className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        key={name}
+                        onClick={() => toggleChart({ type: "compliance", standard: name })}
+                        className={`flex w-full items-center gap-3 rounded-md px-1 py-1 text-left cursor-pointer ${selected ? "bg-blue-50 dark:bg-blue-950/40" : "hover:bg-zinc-50 dark:hover:bg-zinc-800/60"}`}
+                      >
                         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-500/15 dark:bg-blue-500/10">
                           <Shield className="h-4 w-4 text-blue-500" />
                         </div>
                         <span className="text-sm font-medium text-zinc-900 dark:text-white w-28 shrink-0">{name}</span>
-                        <span className="text-sm font-bold tabular-nums w-10">{count}</span>
+                        <span className="text-sm font-bold tabular-nums w-24 shrink-0">{count} mappings</span>
                         <div className="flex-1 min-w-0">
                           <div className="h-3 rounded-full bg-zinc-200 dark:bg-zinc-700 overflow-hidden">
                             <div
@@ -865,7 +1035,7 @@ export default function DASTResults({
                             />
                           </div>
                         </div>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -878,7 +1048,7 @@ export default function DASTResults({
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">OWASP Top 10 Issues</CardTitle>
-            <CardDescription>Issue count by OWASP category</CardDescription>
+            <CardDescription>Click a category to show the findings mapped to it and why.</CardDescription>
           </CardHeader>
           <CardContent>
             {owaspBarData.every((d) => d.count === 0) ? (
@@ -890,7 +1060,16 @@ export default function DASTResults({
                   <XAxis type="number" tickLine={false} axisLine={false} allowDecimals={false} />
                   <YAxis type="category" dataKey="name" tickLine={false} axisLine={false} width={140} tick={{ fontSize: 11 }} />
                   <ChartTooltip content={<ChartTooltipContent />} formatter={(value) => [value, "Count"]} />
-                  <Bar dataKey="count" radius={[0, 4, 4, 0]} fill="var(--color-count)" />
+                  <Bar
+                    dataKey="count"
+                    radius={[0, 4, 4, 0]}
+                    fill="var(--color-count)"
+                    className="cursor-pointer"
+                    onClick={(bar) => {
+                      const fullName = (bar as { fullName?: string }).fullName;
+                      if (fullName) toggleChart({ type: "owasp", category: fullName });
+                    }}
+                  />
                 </BarChart>
               </ChartContainer>
             )}
@@ -901,19 +1080,25 @@ export default function DASTResults({
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Vulnerability Category Issues Distribution</CardTitle>
-            <CardDescription>Issue count by category</CardDescription>
+            <CardDescription>Click a bar to show findings in that category.</CardDescription>
           </CardHeader>
           <CardContent>
             {vulnCategoryBarData.every((d) => d.count === 0) ? (
               <p className="text-center text-sm text-zinc-500 py-8">No data yet</p>
             ) : (
               <ChartContainer config={{ count: { label: "Count", color: "hsl(25 95% 53%)" } }} className="h-[260px] w-full">
-                <BarChart data={vulnCategoryBarData}>
+                <BarChart
+                  data={vulnCategoryBarData}
+                  onClick={(state) => {
+                    const category = state?.activePayload?.[0]?.payload?.category;
+                    if (typeof category === "string") toggleChart({ type: "category", category });
+                  }}
+                >
                   <CartesianGrid vertical={false} />
                   <XAxis dataKey="category" tickLine={false} axisLine={false} />
                   <YAxis tickLine={false} axisLine={false} allowDecimals={false} />
                   <ChartTooltip content={<ChartTooltipContent />} />
-                  <Bar dataKey="count" radius={[4, 4, 0, 0]} fill="var(--color-count)" />
+                  <Bar dataKey="count" radius={[4, 4, 0, 0]} fill="var(--color-count)" className="cursor-pointer" />
                 </BarChart>
               </ChartContainer>
             )}
@@ -924,14 +1109,20 @@ export default function DASTResults({
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Risk Scores per Category</CardTitle>
-            <CardDescription>Count by severity for each category</CardDescription>
+            <CardDescription>Click a category to filter findings.</CardDescription>
           </CardHeader>
           <CardContent>
             {riskScoresPerCategoryData.length === 0 ? (
               <p className="text-center text-sm text-zinc-500 py-8">No data yet</p>
             ) : (
               <ChartContainer config={areaConfig} className="h-[280px] w-full">
-                <AreaChart data={riskScoresPerCategoryData}>
+                <AreaChart
+                  data={riskScoresPerCategoryData}
+                  onClick={(state) => {
+                    const category = state?.activePayload?.[0]?.payload?.category;
+                    if (typeof category === "string") toggleChart({ type: "category", category });
+                  }}
+                >
                   <CartesianGrid vertical={false} />
                   <XAxis dataKey="category" tickLine={false} axisLine={false} />
                   <YAxis tickLine={false} axisLine={false} allowDecimals={false} />
@@ -970,7 +1161,12 @@ export default function DASTResults({
                       innerRadius={40}
                       outerRadius={80}
                       paddingAngle={2}
+                      className="cursor-pointer"
                       label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
+                      onClick={(_, index) => {
+                        const name = confidencePieData[index]?.name;
+                        if (name) toggleChart({ type: "confidence", confidence: name });
+                      }}
                     >
                       {confidencePieData.map((entry, i) => (
                         <Cell key={entry.name} fill={entry.fill} />
@@ -984,43 +1180,55 @@ export default function DASTResults({
           <Card className="border-zinc-200 dark:border-zinc-800">
             <CardHeader className="pb-2">
               <CardTitle className="text-base">Security Category Assessment</CardTitle>
-              <CardDescription>Average risk score per category</CardDescription>
+              <CardDescription>Click a bar to show findings in that category.</CardDescription>
             </CardHeader>
             <CardContent>
               {securityCategoryBarData.every((d) => d.score === 0) ? (
                 <p className="text-center text-sm text-zinc-500 py-8">No data yet</p>
               ) : (
                 <ChartContainer config={{ score: { label: "Score", color: "hsl(25 95% 53%)" } }} className="h-[240px] w-full">
-                  <BarChart data={securityCategoryBarData}>
+                  <BarChart
+                  data={securityCategoryBarData}
+                  onClick={(state) => {
+                    const category = state?.activePayload?.[0]?.payload?.category;
+                    if (typeof category === "string") toggleChart({ type: "category", category });
+                  }}
+                >
                     <CartesianGrid vertical={false} />
                     <XAxis dataKey="category" tickLine={false} axisLine={false} />
                     <YAxis tickLine={false} axisLine={false} allowDecimals={true} />
                     <ChartTooltip content={<ChartTooltipContent />} />
-                    <Bar dataKey="score" radius={[4, 4, 0, 0]} fill="var(--color-score)" />
-                  </BarChart>
-                </ChartContainer>
-              )}
-            </CardContent>
-          </Card>
+                  <Bar dataKey="score" radius={[4, 4, 0, 0]} fill="var(--color-score)" className="cursor-pointer" />
+                </BarChart>
+              </ChartContainer>
+            )}
+          </CardContent>
+        </Card>
         </div>
 
         {/* Compliance risk assessment (bar) */}
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Compliance Risk Assessment</CardTitle>
-            <CardDescription>Average risk score per compliance control</CardDescription>
+            <CardDescription>Click a standard to show the mapped findings.</CardDescription>
           </CardHeader>
           <CardContent>
             {complianceRiskBarData.every((d) => d.score === 0) ? (
               <p className="text-center text-sm text-zinc-500 py-8">No data yet</p>
             ) : (
               <ChartContainer config={{ score: { label: "Score", color: "hsl(0 72% 51%)" } }} className="h-[260px] w-full">
-                <BarChart data={complianceRiskBarData}>
+                <BarChart
+                  data={complianceRiskBarData}
+                  onClick={(state) => {
+                    const name = state?.activePayload?.[0]?.payload?.name;
+                    if (typeof name === "string") toggleChart({ type: "compliance", standard: name });
+                  }}
+                >
                   <CartesianGrid vertical={false} />
                   <XAxis dataKey="name" tickLine={false} axisLine={false} />
                   <YAxis tickLine={false} axisLine={false} allowDecimals={true} />
                   <ChartTooltip content={<ChartTooltipContent />} />
-                  <Bar dataKey="score" radius={[4, 4, 0, 0]} fill="var(--color-score)" />
+                  <Bar dataKey="score" radius={[4, 4, 0, 0]} fill="var(--color-score)" className="cursor-pointer" />
                 </BarChart>
               </ChartContainer>
             )}
@@ -1031,14 +1239,20 @@ export default function DASTResults({
         <Card className="border-zinc-200 dark:border-zinc-800">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Remediation Metrics</CardTitle>
-            <CardDescription>Finding status breakdown</CardDescription>
+            <CardDescription>Click a status to show those findings.</CardDescription>
           </CardHeader>
           <CardContent>
             <div className="space-y-4">
               {remediationBars.map(({ label, value, fill, icon: Icon }) => {
                 const pct = label === "Total findings" ? 100 : totalFindings > 0 ? (value / totalFindings) * 100 : 0;
+                const status = label === "Fixed" ? "fixed" : label === "In progress" ? "in progress" : label === "Not started" ? "not started" : label === "Ignored" ? "ignored" : null;
                 return (
-                  <div key={label} className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    key={label}
+                    onClick={() => (status ? toggleChart({ type: "status", status }) : setChartFilter(null))}
+                    className="flex w-full items-center gap-3 cursor-pointer text-left"
+                  >
                     <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg" style={{ backgroundColor: `${fill}20` }}>
                       <Icon className="h-4 w-4" style={{ color: fill }} />
                     </div>
@@ -1054,7 +1268,7 @@ export default function DASTResults({
                         </span>
                       )}
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -1062,7 +1276,7 @@ export default function DASTResults({
         </Card>
 
         {/* Findings table */}
-        <Card className="border-zinc-200 dark:border-zinc-800">
+        <Card id="dast-findings" className="border-zinc-200 dark:border-zinc-800">
           <CardHeader>
             <CardTitle>Findings</CardTitle>
             <CardDescription>
@@ -1086,18 +1300,6 @@ export default function DASTResults({
                       aria-label="Search findings table"
                     />
                   </div>
-                  <Select value={filterImpact} onValueChange={setFilterImpact}>
-                    <SelectTrigger className="h-9 min-w-[150px] cursor-pointer">
-                      <SelectValue placeholder="Impact" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All impacts</SelectItem>
-                      <SelectItem value="Critical">Critical</SelectItem>
-                      <SelectItem value="High">High</SelectItem>
-                      <SelectItem value="Medium">Medium</SelectItem>
-                      <SelectItem value="Low">Low</SelectItem>
-                    </SelectContent>
-                  </Select>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button
@@ -1133,15 +1335,15 @@ export default function DASTResults({
                       </DropdownMenuItem>
                       <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setFilterRiskScore("high")}>
                         {filterRiskScore === "high" ? <Check className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4 text-orange-500" />}
-                        High (7–9)
+                        High (7–8.9)
                       </DropdownMenuItem>
                       <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setFilterRiskScore("medium")}>
                         {filterRiskScore === "medium" ? <Check className="h-4 w-4" /> : <Shield className="h-4 w-4 text-amber-500" />}
-                        Medium (5–7)
+                        Medium (4–6.9)
                       </DropdownMenuItem>
                       <DropdownMenuItem className="cursor-pointer gap-2" onClick={() => setFilterRiskScore("low")}>
                         {filterRiskScore === "low" ? <Check className="h-4 w-4" /> : <Shield className="h-4 w-4 text-blue-500" />}
-                        Low (&lt;5)
+                        Low (&lt;4)
                       </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -1153,9 +1355,17 @@ export default function DASTResults({
                   )}
                 </div>
                 {hasActiveFindingsFilters && (
-                  <span className="text-sm text-zinc-500 dark:text-zinc-400 block mb-4">
-                    Showing {filteredFindingsList.length} of {findingsList.length} findings
-                  </span>
+                  <div className="mb-4 space-y-2">
+                    <span className="text-sm text-zinc-500 dark:text-zinc-400 block">
+                      Showing {filteredFindingsList.length} of {findingsList.length} findings
+                      {chartFilterLabel ? ` · ${chartFilterLabel}` : ""}
+                    </span>
+                    {chartFilterReasons.length > 0 && (
+                      <p className="text-sm text-zinc-700 dark:text-zinc-300">
+                        Mapped because: {chartFilterReasons.join(" · ")}
+                      </p>
+                    )}
+                  </div>
                 )}
                 <FindingSelectionMenu
                   selectedCount={selectedRowIds.size}
@@ -1172,7 +1382,6 @@ export default function DASTResults({
                   toggleRowSelection={toggleRowSelection}
                   toggleSelectAll={toggleSelectAll}
                   toggleFindingMutation={toggleFindingMutation}
-                  getImpactBadgeClass={getImpactBadgeClass}
                   getFindingStatusBadgeClass={getFindingStatusBadgeClass}
                   countFindingField={countFindingField}
                   getOwaspComplianceEntries={getOwaspComplianceEntries}
@@ -1189,7 +1398,6 @@ export default function DASTResults({
       <FindingDetailDialog
         finding={selectedFinding}
         onClose={() => setSelectedFinding(null)}
-        getImpactBadgeClass={getImpactBadgeClass}
         getFindingStatusBadgeClass={getFindingStatusBadgeClass}
         getOwaspComplianceEntries={getOwaspComplianceEntries}
         teamId={teamId}
@@ -1210,7 +1418,6 @@ function FindingsTable({
   toggleRowSelection,
   toggleSelectAll,
   toggleFindingMutation,
-  getImpactBadgeClass,
   getFindingStatusBadgeClass,
   countFindingField,
   getOwaspComplianceEntries,
@@ -1222,7 +1429,6 @@ function FindingsTable({
   toggleRowSelection: (id: string) => void;
   toggleSelectAll: () => void;
   toggleFindingMutation: { mutate: (args: { finding_id: string; state: "fixed" | "ignored" | "in_progress" | "not_started" }) => void; isPending: boolean };
-  getImpactBadgeClass: (impact: string) => string;
   getFindingStatusBadgeClass: (status: string) => string;
   countFindingField: (val: unknown) => number;
   getOwaspComplianceEntries: (val: unknown) => [string, string][];
@@ -1244,7 +1450,6 @@ function FindingsTable({
               <TableHead className="min-w-[180px]">Title</TableHead>
               <TableHead className="min-w-[200px]">URL</TableHead>
               <TableHead className="min-w-[200px]">Description</TableHead>
-              <TableHead className="min-w-[90px]">Impact</TableHead>
               <TableHead className="min-w-[90px] text-center">CVSS</TableHead>
               <TableHead className="min-w-[100px]">Status</TableHead>
               <TableHead className="min-w-[120px]">Category</TableHead>
@@ -1256,8 +1461,7 @@ function FindingsTable({
           </TableHeader>
           <TableBody>
             {findingsList.map((f) => {
-              const impact = (f.impact ?? "").trim() || "—";
-              const desc = (f.description ?? "").trim();
+              const desc = findingPreview((f.description ?? "").trim());
               const descTrunc = desc.length > 80 ? `${desc.slice(0, 80)}…` : desc || "—";
               const statusLabel = (f.status ?? "not_started").replace(/_/g, " ");
               const riskScore = f.risk_score ?? 0;
@@ -1290,11 +1494,6 @@ function FindingsTable({
                   </TableCell>
                   <TableCell className="text-sm text-zinc-600 dark:text-zinc-400 max-w-[200px]" title={desc || undefined}>
                     {descTrunc}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="outline" className={getImpactBadgeClass(impact)}>
-                      {impact}
-                    </Badge>
                   </TableCell>
                   <TableCell className="text-center">
                     <span
@@ -1375,7 +1574,6 @@ function FindingsTable({
 function FindingDetailDialog({
   finding,
   onClose,
-  getImpactBadgeClass,
   getFindingStatusBadgeClass,
   getOwaspComplianceEntries,
   teamId,
@@ -1383,7 +1581,6 @@ function FindingDetailDialog({
 }: {
   finding: DASTFinding | null;
   onClose: () => void;
-  getImpactBadgeClass: (impact: string) => string;
   getFindingStatusBadgeClass: (status: string) => string;
   getOwaspComplianceEntries: (val: unknown) => [string, string][];
   teamId?: string;
@@ -1392,14 +1589,14 @@ function FindingDetailDialog({
   if (!finding) return null;
   return (
     <Dialog open={!!finding} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-3xl max-h-[90vh] flex flex-col p-0 gap-0 overflow-hidden bg-zinc-900">
-        <DialogHeader className="px-6 pt-6 pb-2 shrink-0 border-b border-zinc-200 dark:border-zinc-800">
+      <DialogContent className="flex max-h-[90vh] w-[calc(100%-2rem)] max-w-3xl flex-col gap-0 overflow-hidden bg-zinc-900 p-0 sm:max-w-3xl">
+        <DialogHeader className="shrink-0 border-b border-zinc-200 px-6 pb-2 pt-6 dark:border-zinc-800">
           <DialogTitle className="pr-8 text-zinc-900 dark:text-white">
             {(finding.title ?? "").trim() || "Finding details"}
           </DialogTitle>
         </DialogHeader>
-        <ScrollArea className="h-[70vh] min-h-[200px] w-full px-6 pb-6">
-          <div className="space-y-4 pt-4 pr-4 pb-4">
+        <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-6 pb-6">
+          <div className="min-w-0 space-y-4 pt-4 pb-4">
             {(finding.url ?? "").trim() && (
               <div>
                 <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">URL</div>
@@ -1409,21 +1606,15 @@ function FindingDetailDialog({
             {(finding.description ?? "").trim() && (
               <div>
                 <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">Description</div>
-                <p className="text-sm text-zinc-800 dark:text-zinc-200 whitespace-pre-wrap">{finding.description!.trim()}</p>
+                <FindingMarkdown text={finding.description!.trim()} />
               </div>
             )}
             {(finding.suggested_fix ?? "").trim() && (
               <div>
                 <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">Suggested fix</div>
-                <p className="text-sm text-zinc-800 dark:text-zinc-200 whitespace-pre-wrap">{finding.suggested_fix!.trim()}</p>
+                <FindingMarkdown text={finding.suggested_fix!.trim()} />
               </div>
             )}
-            <div>
-              <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">Impact</div>
-              <Badge variant="outline" className={getImpactBadgeClass((finding.impact ?? "").trim() || "—")}>
-                {(finding.impact ?? "").trim() || "—"}
-              </Badge>
-            </div>
             <div>
               <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 mb-1">CVSS</div>
               <span className="text-sm font-medium tabular-nums">{finding.risk_score ?? "—"}</span>
@@ -1484,7 +1675,7 @@ function FindingDetailDialog({
               />
             )}
           </div>
-        </ScrollArea>
+        </div>
       </DialogContent>
     </Dialog>
   );

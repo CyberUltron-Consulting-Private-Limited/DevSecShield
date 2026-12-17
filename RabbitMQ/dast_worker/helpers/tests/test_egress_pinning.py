@@ -147,6 +147,17 @@ def test_python_http_is_pinned_and_never_re_resolves(internal):
         server.shutdown()
 
 
+def test_header_check_reads_an_http_error_response():
+    server, port, hits = _app({"/missing": (404, {"X-Frame-Options": "DENY"}, b"missing")})
+    try:
+        egress = ScanEgress([f"http://app.test:{port}/missing"], rules=OPERATOR, resolve=lambda _h: [ALLOWED])
+        headers = fetch_http_headers(f"http://app.test:{port}/missing", 5, egress)
+        assert headers.get("X-Frame-Options") == "DENY"
+        assert hits == ["/missing"]
+    finally:
+        server.shutdown()
+
+
 @pytest.mark.parametrize("location", [
     "http://169.254.169.254/latest/meta-data/",
     "http://127.0.0.1:{internal}/",

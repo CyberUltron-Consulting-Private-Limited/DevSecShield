@@ -482,9 +482,27 @@ def _draw_client_logo_chip(
     return w + 2 * pad
 
 
+def _cvss_band(severity: str) -> str | None:
+    """A numeric CVSS score uses the same colors as its qualitative band. The label stays the number."""
+    try:
+        score = float((severity or "").strip())
+    except ValueError:
+        return None
+    if score >= 9:
+        return "CRITICAL"
+    if score >= 7:
+        return "HIGH"
+    if score >= 4:
+        return "MEDIUM"
+    if score > 0:
+        return "LOW"
+    return None
+
+
 def severity_color(severity: str) -> colors.Color:
     """Accent / text color for a severity (legacy API)."""
-    val = (severity or "").strip().upper()
+    band = _cvss_band(severity)
+    val = band or (severity or "").strip().upper()
     if val in ("CRITICAL",):
         return PILL_CRITICAL_FG
     if val in ("HIGH", "ERROR"):
@@ -497,7 +515,8 @@ def severity_color(severity: str) -> colors.Color:
 
 
 def severity_pill_colors(severity: str) -> Tuple[colors.Color, colors.Color, colors.Color]:
-    val = (severity or "").strip().upper()
+    band = _cvss_band(severity)
+    val = band or (severity or "").strip().upper()
     if val in ("CRITICAL",):
         return PILL_CRITICAL_BG, PILL_CRITICAL_FG, PILL_CRITICAL_BD
     if val in ("HIGH", "ERROR"):
@@ -2788,7 +2807,7 @@ def build_finding_section(
     blocks.append(Spacer(1, 6))
 
     details = list(detail_rows)
-    if not any(k.lower() == "severity" for k, _ in details):
+    if not any(k.lower() in {"severity", "cvss"} for k, _ in details):
         details.insert(0, ("Severity", severity_label(severity)))
     mono_labels = {
         "where it was found",

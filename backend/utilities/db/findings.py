@@ -13,6 +13,7 @@ from backend.utilities.dashboard.bom_risk_score import (
     sbom_finding_risk_score,
 )
 from backend.utilities.cvss.assess import attach_cvss
+from backend.utilities.dast.remediation import remediation_text
 from backend.utilities.dashboard.risk_scale import impact_risk
 from backend.utilities.dashboard.sbom_rows import is_inventory_row
 
@@ -209,7 +210,11 @@ def get_findings_for_scan_type(scan_type: scan_types , scan_id: int) -> list[dic
                 "status": finding["finding_status"],
                 "compliance_controls": finding["finding_data"]["compliance_controls"],
                 "owasp_top_10": finding["finding_data"]["owasp_top_10"],
-                "suggested_fix": finding["finding_data"]["suggested_fix"],
+                "suggested_fix": remediation_text(
+                    finding["finding_data"].get("title"),
+                    finding["finding_data"].get("description"),
+                    finding["finding_data"].get("suggested_fix"),
+                ),
                 "category": finding["finding_data"]["category"],
                 "confidence": finding["finding_data"]["confidence"],
                 "remediation": finding.get("remediation", None),

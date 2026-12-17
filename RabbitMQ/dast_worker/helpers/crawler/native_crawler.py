@@ -109,12 +109,34 @@ def _is_static_asset_url(url: str) -> bool:
     return any(path.endswith(ext) for ext in _STATIC_ASSET_EXTENSIONS)
 
 
+_LOGIN_SEGMENTS = frozenset({"login", "signin", "sign-in", "logon", "tokenlogin"})
+
+
+def _authenticated_fetch_would_end_session(url: str) -> bool:
+    """True when a cookie-bearing GET of this URL signs the session out.
+
+    Apache Wicket (and the same pattern on other stateful portals) keeps the
+    page the login landed on in the server session. A later GET of the login
+    URL, or of a sign-out link, drops that page and every following request
+    for it is a 404. The crawl must not send the session cookie there.
+    """
+    parsed = urllib.parse.urlparse(url or "")
+    blob = f"{parsed.path}?{parsed.query}".lower()
+    if any(tok in blob for tok in ("logout", "signout", "sign-out", "logoff")):
+        return True
+    for seg in (parsed.path or "").lower().split("/"):
+        if seg in _LOGIN_SEGMENTS or seg.endswith(".login") or seg.endswith(".tokenlogin"):
+            return True
+    return False
+
+
 def crawl(
     start_url: str,
     max_urls: int,
     egress: ScanEgress | None = None,
     extra_headers: dict[str, str] | None = None,
     seed_urls: list[str] | None = None,
+    skip_urls: list[str] | None = None,
 ) -> list[str]:
     """BFS crawl starting from start_url, stay on same domain (and same scheme/port when auth headers are used)."""
     if egress is None:
@@ -129,10 +151,24 @@ def crawl(
         return urllib.parse.urlparse(candidate).netloc == base_domain
 
     visited: set[str] = set()
-    initial: list[str] = [start_url]
+    hold_session = bool(extra_headers)
+    skipped = {u for u in (skip_urls or []) if u}
+
+    def _keep(candidate: str) -> bool:
+        if not candidate or candidate in skipped or _is_static_asset_url(candidate):
+            return False
+        if hold_session and _authenticated_fetch_would_end_session(candidate):
+            return False
+        return _in_scope(candidate)
+
+    initial: list[str] = []
+    if _keep(start_url):
+        initial.append(start_url)
     for s in seed_urls or []:
-        if s and _in_scope(s) and not _is_static_asset_url(s) and s not in initial:
+        if _keep(s) and s not in initial:
             initial.append(s)
+    if not initial:
+        initial = [start_url]
     queue: deque[str] = deque(initial)
     found: list[str] = []
 
@@ -146,6 +182,8 @@ def crawl(
         if url in visited:
             continue
         if _is_static_asset_url(url):
+            continue
+        if hold_session and (url in skipped or _authenticated_fetch_would_end_session(url)):
             continue
         visited.add(url)
 

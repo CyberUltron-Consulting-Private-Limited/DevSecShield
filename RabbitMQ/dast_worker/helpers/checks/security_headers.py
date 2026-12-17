@@ -1,5 +1,5 @@
 import re
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 from rich.console import Console
@@ -20,7 +20,7 @@ console = Console(markup=False)
 
 _REQUEST_HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; DevSecShield-DAST/1.0)",
-    "Accept": "*/*",
+    "Accept": "text/html,application/xhtml+xml",
 }
 
 
@@ -125,6 +125,7 @@ def _posture(
     impact: Impact,
     category: DASTVulnerabilityGroup,
     owasp: list[OWASPTop10],
+    suggested_fix: str,
 ) -> DASTVulnerability:
     return DASTVulnerability(
         title=title,
@@ -132,7 +133,7 @@ def _posture(
         impact=impact,
         owasp_top_10=owasp,
         compliance_controls=[ComplianceControls.NIST80053_SC],
-        suggested_fix=description,
+        suggested_fix=suggested_fix,
         category=category,
         confidence=DASTConfidence.HIGH,
     )
@@ -155,6 +156,9 @@ def deterministic_header_findings(headers: dict) -> list[DASTVulnerability]:
                 Impact.MEDIUM,
                 DASTVulnerabilityGroup.SECURITY_HEADERS_AND_HARDENING,
                 [OWASPTop10.SECURITY_MISCONFIGURATION],
+                "Send Referrer-Policy: strict-origin-when-cross-origin on every response. "
+                "Set it on the reverse proxy or the application filter so a single action cannot omit it. "
+                "Use no-referrer where the full path must never leave the site.",
             )
         )
     if "cross-origin-opener-policy" not in normalized:
@@ -165,6 +169,9 @@ def deterministic_header_findings(headers: dict) -> list[DASTVulnerability]:
                 Impact.LOW,
                 DASTVulnerabilityGroup.SECURITY_HEADERS_AND_HARDENING,
                 [OWASPTop10.SECURITY_MISCONFIGURATION],
+                "Send Cross-Origin-Opener-Policy: same-origin on every document response, including redirects and error pages. "
+                "That severs the opener relationship, so a popup cannot keep a reference to this window. "
+                "Use same-origin-allow-popups only on the pages that must talk to a trusted popup.",
             )
         )
     policy = normalized.get("content-security-policy") or ""
@@ -181,6 +188,9 @@ def deterministic_header_findings(headers: dict) -> list[DASTVulnerability]:
                 Impact.HIGH,
                 DASTVulnerabilityGroup.XSS_AND_CLIENT_SIDE,
                 [OWASPTop10.INJECTION, OWASPTop10.SECURITY_MISCONFIGURATION],
+                "Remove 'unsafe-inline', 'unsafe-eval', and 'wasm-unsafe-eval' from script-src, script-src-elem, and default-src. "
+                "Serve scripts from files and allow each one with a nonce or a hash. "
+                "Replace eval and new Function with ordinary calls, and apply the same policy on every page.",
             )
         )
     nonprod = _nonprod_hosts(policy)
@@ -193,6 +203,9 @@ def deterministic_header_findings(headers: dict) -> list[DASTVulnerability]:
                 Impact.HIGH,
                 DASTVulnerabilityGroup.SECURITY_HEADERS_AND_HARDENING,
                 [OWASPTop10.SECURITY_MISCONFIGURATION],
+                "Remove staging, UAT, and sandbox hosts from connect-src, frame-src, frame-ancestors, and script-src. "
+                "A production response must name only production origins. "
+                "Keep the non-production hosts in the CSP used by those environments.",
             )
         )
     gaps = _cookie_gaps(normalized.get("set-cookie", ""))
@@ -204,6 +217,8 @@ def deterministic_header_findings(headers: dict) -> list[DASTVulnerability]:
                 Impact.HIGH if "Secure" in gaps or "HttpOnly" in gaps else Impact.MEDIUM,
                 DASTVulnerabilityGroup.SESSION_AND_STATE,
                 [OWASPTop10.IDENTIFICATION_AND_AUTHENTICATION_FAILURES],
+                "Set the " + ", ".join(gaps) + " attribute on every session cookie. "
+                "Secure keeps the cookie off plaintext HTTP, HttpOnly keeps it out of script, and SameSite limits which sites can send it.",
             )
         )
     return found
@@ -222,7 +237,15 @@ def fetch_http_headers(
     if extra_headers:
         headers.update(extra_headers)
     request = Request(url, headers=headers, method="GET")
-    with egress.urlopen(request, timeout=timeout) as response:
+    try:
+        opened = egress.urlopen(request, timeout=timeout)
+    except HTTPError as exc:
+        # A 4xx/5xx response still carries the headers the check exists to read.
+        # Raising here made every Wicket listener URL abort the whole scan.
+        if exc.headers:
+            return dict(exc.headers.items())
+        raise
+    with opened as response:
         return dict(response.headers.items())
 
 
@@ -245,7 +268,8 @@ def security_headers_check(
 class SecurityHeadersCheck(BaseTest, BaseUtilities):
 
     def __init__(self, url: str, vulnerability_model: type[BaseModel], timeout: int = 15,
-                 egress: ScanEgress | None = None, extra_headers: dict[str, str] | None = None):
+                 egress: ScanEgress | None = None, extra_headers: dict[str, str] | None = None,
+                 known_headers: dict[str, str] | None = None):
         if not url:
             raise ValueError("URL is required")
         if not url.startswith("http"):
@@ -255,10 +279,15 @@ class SecurityHeadersCheck(BaseTest, BaseUtilities):
         self.timeout = timeout
         self.egress = egress
         self.extra_headers = extra_headers
+        self.known_headers = known_headers
 
     def run(self) -> type[BaseModel]:
-        headers = fetch_http_headers(
-            self.url, timeout=self.timeout, egress=self.egress, extra_headers=self.extra_headers
+        headers = (
+            self.known_headers
+            if self.known_headers is not None
+            else fetch_http_headers(
+                self.url, timeout=self.timeout, egress=self.egress, extra_headers=self.extra_headers
+            )
         )
         findings = findings_from_headers(headers)
         try:

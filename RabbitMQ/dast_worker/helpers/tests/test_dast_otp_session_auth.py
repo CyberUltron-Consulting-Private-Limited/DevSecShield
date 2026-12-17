@@ -801,7 +801,7 @@ def test_otp_login_captures_target_origin_cookies_only() -> None:
     from helpers.agent import session_auth as sa
 
     src = inspect.getsource(sa.login_with_otp_form)
-    assert "context.cookies([origin])" in src
+    assert "context.cookies(_cookie_scope_urls(page, [origin]))" in src
     assert "context.cookies(cookie_urls)" not in src
 
 
@@ -1692,6 +1692,63 @@ def test_native_crawler_filters_static_assets_and_keeps_start_url_fallback() -> 
 
     urls = crawl("https://spa.example.com/", max_urls=10, egress=_FakeEgress())
     assert urls == ["https://spa.example.com/", "https://spa.example.com/about"]
+
+
+def test_authenticated_crawl_skips_login_and_signout_urls() -> None:
+    """A cookie-bearing GET of the login or sign-out URL must not be sent.
+
+    On a stateful portal that GET drops the page the login landed on, and the
+    following request is HTTP 404.
+    """
+    from helpers.crawler.native_crawler import _authenticated_fetch_would_end_session, crawl
+    from helpers.net.address_rule import OperatorAllowlist
+    from helpers.net.egress import ScanEgress
+
+    login = "https://bank.example/csr/mpts/auth/tokenlogin?0"
+    app = "https://bank.example/csr/mpts/app/InstitutionSelection?1"
+    signout = "https://bank.example/csr/mpts/app/InstitutionSelection?1-3.ILinkListener-signout"
+    bookmark_login = "https://bank.example/csr/mpts/app/bookmarkable/com.epms.web.page.Login"
+    assert _authenticated_fetch_would_end_session(login) is True
+    assert _authenticated_fetch_would_end_session(signout) is True
+    assert _authenticated_fetch_would_end_session(bookmark_login) is True
+    assert _authenticated_fetch_would_end_session(app) is False
+
+    fetched: list[str] = []
+
+    class _FakeResp:
+        headers = {"Content-Type": "text/html"}
+
+        def read(self) -> bytes:
+            return b'<a href="/csr/mpts/auth/tokenlogin?0">login</a>'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class _FakeEgress(ScanEgress):
+        def __init__(self) -> None:
+            super().__init__(
+                [app],
+                rules=OperatorAllowlist(()),
+                resolve=lambda _h: ["93.184.216.34"],
+            )
+
+        def urlopen(self, req, timeout=15):
+            fetched.append(req.full_url)
+            return _FakeResp()
+
+    urls = crawl(
+        app,
+        max_urls=10,
+        egress=_FakeEgress(),
+        extra_headers={"Cookie": "JSESSIONID=session"},
+        seed_urls=[login, signout, bookmark_login],
+        skip_urls=[login],
+    )
+    assert urls == [app]
+    assert fetched == [app]
 
 
 def test_otp_challenge_store_lifecycle_atomic_consume_and_redelivery_guard() -> None:
@@ -3810,6 +3867,94 @@ def test_password_form_autodetect_stateful_tokenlogin_and_double_slash_portal(
         parsed_yaml = yaml.safe_load(rendered)
         assert isinstance(parsed_yaml, dict)
         assert parsed_yaml["headless"][0]["steps"][0]["args"]["url"] == agt_auth.login_url
+    finally:
+        proxy.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_password_login_adopts_the_application_popup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A portal that opens the authenticated UI in a second window is scanned there.
+
+    The parent tab only says the application is in the popup. The session and
+    post-login URL must come from that window.
+    """
+    pytest.importorskip("playwright.sync_api")
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from helpers.agent.session_auth import login_with_password_form
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.startswith("/login"):
+                body = b"""<!doctype html><html><body>
+                <form method="POST" action="/login">
+                  <input type="text" id="useralias" name="useralias"/>
+                  <input type="password" id="passcode" name="passcode"/>
+                  <button type="submit" id="auth_common_button_label_login">Login</button>
+                </form></body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path.startswith("/app"):
+                if "SID=popup_ok" not in (self.headers.get("Cookie") or ""):
+                    self.send_response(302)
+                    self.send_header("Location", "/login")
+                    self.end_headers()
+                    return
+                body = b"""<!doctype html><html><body>
+                <h1>Welcome! Viman</h1><a href="/app/reports">Reports</a>
+                <a href="/logout">Signout</a></body></html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            n = int(self.headers.get("Content-Length") or "0")
+            self.rfile.read(n)
+            body = b"""<!doctype html><html><body>
+            <p>You have successfully logged-in. The application is available in the popup window.</p>
+            <script>window.open('/app', '_blank');</script>
+            </body></html>"""
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Set-Cookie", "SID=popup_ok; Path=/")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setenv("DAST_ALLOWED_PRIVATE", "127.0.0.1")
+    base = f"http://127.0.0.1:{port}"
+    egress = ScanEgress([f"{base}/"])
+    proxy = EgressProxy(egress)
+    try:
+        session = login_with_password_form(
+            f"{base}/login",
+            AuthRequirements(
+                auth_type="password",
+                login_url=f"{base}/login",
+                username="Viman",
+                password="popup-secret",
+                logged_in_indicator="Welcome! Viman",
+            ),
+            egress_proxy=proxy.url,
+            timeout_seconds=20,
+        )
+        assert "SID=popup_ok" in session.cookie_header
+        assert (session.post_login_url or "").startswith(f"{base}/app")
+        assert any(body for body in session.rendered_html.values() if "Welcome! Viman" in body)
     finally:
         proxy.close()
         srv.shutdown()
