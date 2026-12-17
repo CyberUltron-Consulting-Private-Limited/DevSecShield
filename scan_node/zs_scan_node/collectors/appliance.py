@@ -256,7 +256,7 @@ def collect(ctx: JobContext, config: dict, secrets: dict, scope: dict) -> str | 
 
 def test(ctx: JobContext, config: dict, secrets: dict, scope: dict) -> str:
     vendor = _vendor(config)
-    for target in _targets(ctx, scope, samples=True)[:5]:
+    for target in _targets(ctx, scope, samples=True):
         sample = {"target": target.label, "status": "ready", "reachable": False, "login": False, "privilege": None,
                   "note": ""}
         try:
