@@ -459,7 +459,107 @@ def deterministic_header_findings(
                 finding_code="DAST_INSECURE_COOKIE",
             )
         )
+
+    acao = (normalized.get("access-control-allow-origin") or "").strip()
+    if acao and acao != "*" and (";" in acao or "," in acao or "*" in acao):
+        found.append(
+            _posture(
+                "Invalid Access-Control-Allow-Origin wildcard or multi-origin list",
+                f"Access-Control-Allow-Origin contains a non-standard wildcard or multi-origin list ({acao[:180]}), "
+                "which browsers ignore under the Fetch specification.",
+                Impact.LOW,
+                DASTVulnerabilityGroup.SECURITY_HEADERS_AND_HARDENING,
+                [OWASPTop10.SECURITY_MISCONFIGURATION],
+                "Validate the request Origin header against an explicit server-side allowlist and echo a single exact "
+                "origin (scheme://host[:port]) in Access-Control-Allow-Origin along with Vary: Origin.",
+                cwe=["CWE-942"],
+                finding_code="DAST_INVALID_CORS_HEADER",
+            )
+        )
     return found
+
+
+_STATIC_ASSET_TAG_RE = re.compile(
+    r"""<(?:script\b[^>]*\bsrc|link\b[^>]*\bhref)\s*=\s*['"]([^'"\s>]+(?:\.js|\.css)(?:\?[^'"\s>]*)?)['"]""",
+    re.IGNORECASE,
+)
+
+
+def extract_same_origin_static_assets(html: str, page_url: str, *, limit: int = 5) -> list[str]:
+    """Extract up to ``limit`` distinct same-origin .js/.css URLs referenced by an HTML page."""
+    if not html or not page_url:
+        return []
+    base = urllib.parse.urlparse(page_url)
+    base_key = ((base.scheme or "").lower(), (base.hostname or "").lower(), base.port)
+    assets: list[str] = []
+    seen: set[str] = set()
+    for match in _STATIC_ASSET_TAG_RE.finditer(html):
+        raw = match.group(1).strip()
+        if not raw or raw.startswith("data:"):
+            continue
+        full = urllib.parse.urljoin(page_url, raw)
+        parsed = urllib.parse.urlparse(full)
+        if parsed.scheme not in ("http", "https"):
+            continue
+        if ((parsed.scheme or "").lower(), (parsed.hostname or "").lower(), parsed.port) != base_key:
+            continue
+        clean = parsed._replace(fragment="").geturl()
+        if clean not in seen:
+            seen.add(clean)
+            assets.append(clean)
+            if len(assets) >= limit:
+                break
+    return assets
+
+
+def check_static_asset_headers(
+    asset_urls: list[str],
+    *,
+    egress: ScanEgress | None,
+    timeout: int = 10,
+) -> list[DASTVulnerability]:
+    """Check sampled same-origin static .js/.css assets and emit at most ONE consolidated Low finding."""
+    if not asset_urls or egress is None:
+        return []
+    missing_xcto: list[str] = []
+    missing_hsts: list[str] = []
+    for asset_url in asset_urls[:5]:
+        req = Request(asset_url, headers=_REQUEST_HEADERS, method="GET")
+        try:
+            with egress.urlopen(req, timeout=timeout) as resp:
+                hdrs = _normalized_headers(_extract_response_headers(resp.headers))
+        except Exception:
+            continue
+        if (hdrs.get("x-content-type-options") or "").strip().lower() != "nosniff":
+            missing_xcto.append(asset_url)
+        if _is_https_url(asset_url) and "strict-transport-security" not in hdrs:
+            missing_hsts.append(asset_url)
+
+    affected = list(dict.fromkeys([*missing_xcto, *missing_hsts]))
+    if not affected:
+        return []
+    gaps: list[str] = []
+    if missing_xcto:
+        gaps.append("X-Content-Type-Options: nosniff")
+    if missing_hsts:
+        gaps.append("Strict-Transport-Security")
+    v = _posture(
+        "Security headers missing on static script/stylesheet assets",
+        f"Sampled static assets omit {', '.join(gaps)} (observed on {len(affected)} asset(s): "
+        + ", ".join(affected[:5])
+        + "). While HTML documents may set these headers at the application layer, static assets and error pages "
+        "should also inherit them from the web server or reverse proxy.",
+        Impact.LOW,
+        DASTVulnerabilityGroup.SECURITY_HEADERS_AND_HARDENING,
+        [OWASPTop10.SECURITY_MISCONFIGURATION],
+        "Configure X-Content-Type-Options: nosniff and Strict-Transport-Security at the reverse proxy or CDN "
+        "so static .js/.css files and error responses receive the same baseline hardening headers as HTML pages.",
+        cwe=["CWE-693"],
+        finding_code="DAST_STATIC_ASSET_MISSING_HEADERS",
+    )
+    v.affected_urls = affected
+    v.affected_url_count = len(affected)
+    return [v]
 
 
 def fetch_http_headers(

@@ -48,6 +48,17 @@ _PASSWORD_INPUT_RE = re.compile(
     r"""<input\b[^>]*\btype\s*=\s*['"]?password['"]?""",
     re.IGNORECASE,
 )
+# Legacy Apache Wicket <= 7.x listener URLs (removed in Wicket 8.0+)
+_WICKET_LEGACY_RE = re.compile(
+    r"\b(I(?:FormSubmit|Link|Behavior|Ajax)Listener-[A-Za-z0-9_.\-]{1,60})\b"
+)
+_SCRIPT_SRC_RE = re.compile(
+    r"""<script\b[^>]*\bsrc\s*=\s*['"]([^'"\s>]+)['"]""",
+    re.IGNORECASE,
+)
+_JQUERY_VER_RE = re.compile(r"jquery[-.](\d+)\.(\d+)\.(\d+)(?:\.min)?\.js\b", re.IGNORECASE)
+_ANGULARJS_VER_RE = re.compile(r"angular(?:js)?[-.]?(1\.\d+(?:\.\d+)?)(?:\.min)?\.js\b", re.IGNORECASE)
+_BOOTSTRAP3_VER_RE = re.compile(r"bootstrap[-./](3\.\d+(?:\.\d+)?)(?:\.min)?\.js\b", re.IGNORECASE)
 
 
 def _redact_query_values(query: str) -> str:
@@ -165,12 +176,79 @@ def analyze_page_html(html: str, url: str) -> list[DASTVulnerability]:
                 description="The page renders a password input field over plaintext HTTP, exposing credentials to interception on the network.",
                 impact=Impact.HIGH,
                 owasp_top_10=[OWASPTop10.CRYPTOGRAPHIC_FAILURES],
-                compliance_controls=[ComplianceControls.NIST80053_SC, ComplianceControls.PCIDSS_REQ4],
+                compliance_controls=[ComplianceControls.NIST80053_SC, ComplianceControls.PCI_DSS_REQ_4],
                 suggested_fix="Serve all authentication pages strictly over HTTPS and redirect HTTP requests to HTTPS with HSTS enabled.",
                 category=DASTVulnerabilityGroup.CRYPTO_AND_TRANSPORT,
                 confidence=DASTConfidence.HIGH,
                 cwe=["CWE-319"],
                 finding_codes=["DAST_PASSWORD_OVER_HTTP"],
+                verification_status="observed",
+            )
+        )
+
+    # 4. CWE-1104: Legacy Apache Wicket <= 7.x framework indicator (I*Listener URLs removed in Wicket 8+)
+    wicket_markers = sorted(set(_WICKET_LEGACY_RE.findall(html)))
+    if wicket_markers:
+        found.append(
+            DASTVulnerability(
+                title="Legacy Apache Wicket framework version indicator (EOL <= 7.x)",
+                description=(
+                    "The page emits Apache Wicket listener URLs containing interface names "
+                    f"({', '.join(wicket_markers[:5])}). Apache Wicket 8.0 removed I*Listener names from URLs, "
+                    "indicating Apache Wicket 7.x or earlier, which is End-of-Life and no longer receives security patches. "
+                    "Confirm the exact Wicket version with the application team."
+                ),
+                impact=Impact.MEDIUM,
+                owasp_top_10=[OWASPTop10.VULNERABLE_AND_OUTDATED_COMPONENTS],
+                compliance_controls=[ComplianceControls.NIST80053_SI, ComplianceControls.PCI_DSS_REQ_6],
+                suggested_fix=(
+                    "Confirm the deployed Apache Wicket version and upgrade to a currently supported release "
+                    "(Wicket 9.x or 10.x LTS) that receives upstream security fixes."
+                ),
+                category=DASTVulnerabilityGroup.SECURITY_HEADERS_AND_HARDENING,
+                confidence=DASTConfidence.MEDIUM,
+                cwe=["CWE-1104"],
+                finding_codes=["DAST_OUTDATED_FRAMEWORK"],
+                verification_status="observed",
+            )
+        )
+
+    # 5. CWE-1104: Outdated / EOL client-side JS libraries referenced in <script src>
+    outdated_libs: list[str] = []
+    for src_match in _SCRIPT_SRC_RE.finditer(html):
+        src = src_match.group(1).strip()
+        jq = _JQUERY_VER_RE.search(src)
+        if jq:
+            ver = (int(jq.group(1)), int(jq.group(2)), int(jq.group(3)))
+            if ver < (3, 5, 0):
+                outdated_libs.append(f"jQuery {ver[0]}.{ver[1]}.{ver[2]} ({src})")
+        ang = _ANGULARJS_VER_RE.search(src)
+        if ang:
+            outdated_libs.append(f"AngularJS {ang.group(1)} EOL ({src})")
+        bs3 = _BOOTSTRAP3_VER_RE.search(src)
+        if bs3:
+            outdated_libs.append(f"Bootstrap {bs3.group(1)} EOL ({src})")
+    if outdated_libs:
+        uniq_libs = list(dict.fromkeys(outdated_libs))
+        found.append(
+            DASTVulnerability(
+                title="Outdated or End-of-Life client-side JavaScript library detected",
+                description=(
+                    "The page loads outdated or End-of-Life JavaScript library version(s): "
+                    + ", ".join(uniq_libs[:5])
+                    + "."
+                ),
+                impact=Impact.MEDIUM,
+                owasp_top_10=[OWASPTop10.VULNERABLE_AND_OUTDATED_COMPONENTS],
+                compliance_controls=[ComplianceControls.NIST80053_SI, ComplianceControls.PCI_DSS_REQ_6],
+                suggested_fix=(
+                    "Upgrade the referenced client-side JavaScript libraries to currently supported, patched releases "
+                    "and track front-end dependencies via SBOM/SCA."
+                ),
+                category=DASTVulnerabilityGroup.SECURITY_HEADERS_AND_HARDENING,
+                confidence=DASTConfidence.HIGH,
+                cwe=["CWE-1104"],
+                finding_codes=["DAST_OUTDATED_JS_LIBRARY"],
                 verification_status="observed",
             )
         )

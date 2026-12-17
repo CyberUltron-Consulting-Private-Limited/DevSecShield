@@ -11,7 +11,9 @@ from helpers.checks.page_analysis import analyze_page_html
 from helpers.checks.security_headers import (
     HeaderSessionLostError,
     SecurityHeadersCheck,
+    check_static_asset_headers,
     deterministic_header_findings,
+    extract_same_origin_static_assets,
     fetch_http_headers,
     is_non_production_target,
 )
@@ -309,3 +311,67 @@ def test_wicket_page_versions_collapse_to_one_url_in_crawler(monkeypatch):
     assert any("InstitutionSelection" in u for u in urls)
     assert any("Welcome" in u for u in urls)
     assert not any("signout" in u.lower() for u in fetched)
+
+
+def test_legacy_wicket_and_outdated_js_fingerprinting():
+    csr_login_html = """
+    <html><head>
+      <script src="..//./scripts/jquery-3.5.1.min.js"></script>
+      <script src="../.././scripts/encryption.js"></script>
+    </head><body>
+      <form action="./tokenlogin?0-1.IFormSubmitListener-loginFrm">
+        <a href="./tokenlogin?0-1.ILinkListener-loginFrm-forgotToken">Forgot</a>
+      </form>
+    </body></html>
+    """
+    vulns = analyze_page_html(csr_login_html, "https://qar-customer.creditpluspinelabs.com/csr/mpts/auth/tokenlogin?0")
+    codes = {v.finding_codes[0] for v in vulns}
+    assert "DAST_OUTDATED_FRAMEWORK" in codes
+    # jQuery 3.5.1 is NOT vulnerable to the 2020 <3.5.0 CVEs -> must NOT false-positive
+    assert "DAST_OUTDATED_JS_LIBRARY" not in codes
+
+    old_js_html = '<script src="/static/jquery-3.4.1.min.js"></script><script src="/static/angular-1.7.9.min.js"></script>'
+    old_vulns = analyze_page_html(old_js_html, "https://app.example.com/login")
+    assert any(v.finding_codes == ["DAST_OUTDATED_JS_LIBRARY"] and "3.4.1" in v.description for v in old_vulns)
+
+
+def test_invalid_wildcard_cors_header_and_static_asset_check():
+    from email.message import Message
+
+    hdrs = {
+        "content-security-policy": "default-src 'self'; script-src 'self'; frame-ancestors 'self'",
+        "strict-transport-security": "max-age=31536000; includeSubDomains",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "strict-origin-when-cross-origin",
+        "cross-origin-opener-policy": "same-origin",
+        "access-control-allow-origin": "uat-customer-*.creditpluspinelabs.com; customer-*.creditpluspinelabs.com",
+    }
+    vulns = deterministic_header_findings(hdrs, url="https://qar-customer.creditpluspinelabs.com/csr/mpts/auth/tokenlogin")
+    assert [v.finding_codes for v in vulns] == [["DAST_INVALID_CORS_HEADER"]]
+    assert vulns[0].impact.value == "Low"
+
+    class _FakeResp:
+        def __init__(self):
+            self.headers = Message()
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    class _FakeEgress:
+        def urlopen(self, req, timeout=10):
+            return _FakeResp()
+
+    assets = extract_same_origin_static_assets(
+        '<script src="/scripts/app.js"></script><script src="https://cdn.other.com/x.js"></script><link rel="stylesheet" href="/css/site.css">',
+        "https://qar-customer.creditpluspinelabs.com/csr/mpts/auth/tokenlogin",
+    )
+    assert assets == [
+        "https://qar-customer.creditpluspinelabs.com/scripts/app.js",
+        "https://qar-customer.creditpluspinelabs.com/css/site.css",
+    ]
+    static_vulns = check_static_asset_headers(assets, egress=_FakeEgress())
+    assert len(static_vulns) == 1
+    assert static_vulns[0].finding_codes == ["DAST_STATIC_ASSET_MISSING_HEADERS"]
+    assert static_vulns[0].impact.value == "Low"
+    assert static_vulns[0].affected_url_count == 2

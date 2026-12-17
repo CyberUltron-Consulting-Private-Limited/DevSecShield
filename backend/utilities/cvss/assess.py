@@ -173,6 +173,22 @@ _CODE_VECTOR: dict[str, tuple[str, str]] = {
         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
         "Confirmed SQL injection (CWE-89) with active request/response proof. Unauthenticated network exploitation compromises database confidentiality, integrity, and availability.",
     ),
+    "DAST_OUTDATED_FRAMEWORK": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:L",
+        "End-of-Life web framework version indicator (CWE-1104) observed from response markup or URL structure. Attack Complexity is High because exploitability depends on the exact deployed patch level and exposed handlers; confidentiality, integrity, and availability impact are Low until version-specific CVEs are confirmed.",
+    ),
+    "DAST_OUTDATED_JS_LIBRARY": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N",
+        "Outdated or End-of-Life client-side JavaScript library (CWE-1104) referenced by the page. Attack Complexity is High and User Interaction is Required; confidentiality and integrity impact are Low.",
+    ),
+    "DAST_STATIC_ASSET_MISSING_HEADERS": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
+        "Static script or stylesheet assets omit baseline hardening headers such as X-Content-Type-Options: nosniff or Strict-Transport-Security (CWE-693). Attack Complexity is High and User Interaction is Required; impact is Low.",
+    ),
+    "DAST_INVALID_CORS_HEADER": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
+        "Access-Control-Allow-Origin uses a non-standard wildcard or multi-origin list (CWE-942), which browsers ignore. Indicates misconfigured CORS policy; impact is Low.",
+    ),
 }
 
 _CWE_VECTOR: dict[str, tuple[str, str]] = {
@@ -239,6 +255,10 @@ _CWE_VECTOR: dict[str, tuple[str, str]] = {
     "CWE-1021": (
         "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
         "This finding has no published CVSS vector. It is an improper restriction of rendered UI layers or cross-origin window isolation (CWE-1021). Attack Complexity is High and User Interaction is Required; impact is Low.",
+    ),
+    "CWE-1104": (
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N",
+        "This finding has no published CVSS vector. It identifies use of an unmaintained or outdated third-party component (CWE-1104). Attack Complexity is High and User Interaction is Required; confidentiality and integrity impact are Low.",
     ),
 }
 

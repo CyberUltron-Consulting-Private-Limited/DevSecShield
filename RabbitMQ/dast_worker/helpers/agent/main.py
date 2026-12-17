@@ -5,13 +5,19 @@ import urllib.parse
 import urllib.request
 import yaml
 from rich.console import Console
-from helpers.checks.security_headers import HeaderSessionLostError, SecurityHeadersCheck
+from helpers.checks.security_headers import (
+    HeaderSessionLostError,
+    SecurityHeadersCheck,
+    check_static_asset_headers,
+    deterministic_header_findings,
+    extract_same_origin_static_assets,
+)
 from helpers.crawler.crawler import Crawler, does_url_match_pattern
 from helpers.agent.BaseTest import BaseTest
 from helpers.schema import FinalVulnResponse, DASTVulnerability
 from helpers.agent.xss_agent import XSSAgent
 from helpers.agent.sqli_agent import SQLiAgent
-from helpers.checks.page_analysis import PageAnalysisCheck
+from helpers.checks.page_analysis import PageAnalysisCheck, analyze_page_html
 from helpers.progress_writer import StateUpdateWriter
 from helpers.agent.context import StartDASTScanData, AuthRequirements, validate_auth_for_worker
 import time
@@ -200,6 +206,7 @@ class DASTAgent():
         # Coverage telemetry (AWS Security Hub NOT_AVAILABLE pattern): never turn missing telemetry into findings
         self.headers_not_captured: list[str] = []
         self.active_probes_session_blocked: list[str] = []
+        self._sampled_static_assets: list[str] = []
         # The scan's network scope, checked again here with the backend's rule and pinned (helpers/net/egress.py):
         # set by run()/estimate_credits(); no scan connection is made without it.
         self.egress: ScanEgress | None = None
@@ -521,6 +528,10 @@ class DASTAgent():
                 style="dim red",
             )
         else:
+            for asset in extract_same_origin_static_assets(page_content, url, limit=5):
+                with self._errors_lock:
+                    if asset not in self._sampled_static_assets and len(self._sampled_static_assets) < 5:
+                        self._sampled_static_assets.append(asset)
             auth_login_template = ""
             try:
                 auth_login_template = get_auth_login_template(url, self.auth_requirements, session=self.captured_session)
@@ -808,6 +819,36 @@ class DASTAgent():
                     self._report_progress(completed, len(self.urls))
 
         
+        # STEP [ 3.5 ] : --------------- Passive audit of public login page & sampled static assets --------------------
+        if self.captured_session is not None and self.captured_session.login_page_url:
+            lp_url = self.captured_session.login_page_url
+            if self.captured_session.login_page_headers:
+                lp_hdr_vulns = deterministic_header_findings(
+                    self.captured_session.login_page_headers,
+                    url=lp_url,
+                    target_environment=self.target_environment,
+                )
+                self.vulnerabilities.extend(self._attach_url(parse_vuln_list(lp_hdr_vulns), lp_url))
+            if self.captured_session.login_page_html:
+                lp_html_vulns = analyze_page_html(self.captured_session.login_page_html, lp_url)
+                self.vulnerabilities.extend(self._attach_url(parse_vuln_list(lp_html_vulns), lp_url))
+                for asset in extract_same_origin_static_assets(self.captured_session.login_page_html, lp_url, limit=5):
+                    if asset not in self._sampled_static_assets and len(self._sampled_static_assets) < 5:
+                        self._sampled_static_assets.append(asset)
+
+        if self._sampled_static_assets and self.egress is not None:
+            static_vulns = check_static_asset_headers(
+                self._sampled_static_assets,
+                egress=self.egress,
+                timeout=min(int(self.runtime.http_timeout_seconds), 10),
+            )
+            if static_vulns:
+                parsed_static = parse_vuln_list(static_vulns)
+                for row in parsed_static:
+                    urls_for_row = row.get("affected_urls") or []
+                    row["url"] = urls_for_row[0] if urls_for_row else self.url
+                self.vulnerabilities.extend(parsed_static)
+
         # STEP [ 4 ] : ----------------------- Deduplicate & Return the Vulnerabilities ----------------------------------------
         raw_count = len(self.vulnerabilities)
         self.vulnerabilities = deduplicate_findings(self.vulnerabilities)

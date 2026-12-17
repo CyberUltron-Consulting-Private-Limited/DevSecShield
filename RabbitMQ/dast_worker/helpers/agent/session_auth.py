@@ -369,7 +369,13 @@ class CapturedSession:
     # to some portals (Pine Labs agent portal) is the logout page, so later
     # checks must reuse this snapshot instead of fetching the URL again.
     rendered_html: dict[str, str] = field(default_factory=dict, repr=False)
-    rendered_headers: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
+    rendered_headers: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
+    # Public pre-login page snapshot captured before credentials are entered so the
+    # login page's headers, framework markers, and script tags can be passively audited
+    # without re-fetching login_url after authentication (which can end stateful sessions).
+    login_page_url: str | None = field(default=None, repr=False)
+    login_page_html: str | None = field(default=None, repr=False)
+    login_page_headers: dict[str, Any] | None = field(default=None, repr=False)
 
     def rendered_html_for(self, url: str) -> str | None:
         return self.rendered_html.get(_page_key(url))
@@ -2254,8 +2260,11 @@ def login_with_password_form(
     indicator = (auth.logged_in_indicator or "").strip()
     raw_password = str(auth.password)
     rendered_html: dict[str, str] = {}
-    rendered_headers: dict[str, dict[str, str]] = {}
-    document_headers: dict[str, dict[str, str]] = {}
+    rendered_headers: dict[str, dict[str, Any]] = {}
+    document_headers: dict[str, dict[str, Any]] = {}
+    login_page_url: str | None = None
+    login_page_html: str | None = None
+    login_page_headers: dict[str, Any] | None = None
 
     try:
         with sync_playwright() as p:
@@ -2287,11 +2296,30 @@ def login_with_password_form(
                         key = _page_key(resp.url or "")
                         if not key:
                             return
-                        document_headers[key] = {
-                            str(name): str(value)
-                            for name, value in (resp.headers or {}).items()
-                            if name and value is not None
-                        }
+                        hdr_map: dict[str, Any] = {}
+                        set_cookies: list[str] = []
+                        if hasattr(resp, "headers_array"):
+                            try:
+                                for item in resp.headers_array() or []:
+                                    n = str(item.get("name") or "")
+                                    v = item.get("value")
+                                    if not n or v is None:
+                                        continue
+                                    if n.lower() == "set-cookie":
+                                        set_cookies.append(str(v))
+                                    else:
+                                        hdr_map[n] = str(v)
+                            except Exception:
+                                hdr_map = {}
+                        if not hdr_map:
+                            hdr_map = {
+                                str(name): str(value)
+                                for name, value in (resp.headers or {}).items()
+                                if name and value is not None
+                            }
+                        elif set_cookies:
+                            hdr_map["Set-Cookie"] = set_cookies
+                        document_headers[key] = hdr_map
                     except Exception:
                         pass
 
@@ -2332,6 +2360,12 @@ def login_with_password_form(
                     return origins_list
 
                 pre_url = page.url or auth.login_url
+                login_page_url = pre_url
+                try:
+                    login_page_html = page.content() or ""
+                except Exception:
+                    login_page_html = None
+                login_page_headers = document_headers.get(_page_key(pre_url))
                 pre_cookies, pre_ls = _snapshot_browser_state(context, page, _snapshot_origins())
                 pre_ss = _snapshot_session_storage(page)
                 pre_headers = dict(observed_auth_headers)
@@ -2508,6 +2542,9 @@ def login_with_password_form(
         post_login_url=post_login_url,
         rendered_html=rendered_html,
         rendered_headers=rendered_headers,
+        login_page_url=login_page_url,
+        login_page_html=login_page_html,
+        login_page_headers=login_page_headers,
     )
     if not session.has_material():
         raise DastAuthError(
