@@ -177,6 +177,7 @@ assert.equal(mixedGroupScope("databases", { key_manager: 2 }, 2), "2 HSMs or key
   const zip = installCommand("docker", { ...opts, ...loaded, archive: "scan-node-1.0.10.zip", pull: false })
   assert.ok(zip.includes("unzip -o scan-node-1.0.10.zip"), zip)
   assert.ok(zip.includes("./install.sh") && zip.includes("ZS_DOCKER_VOLUME="), zip)
+  assert.ok(zip.includes(".\\install.ps1") && zip.includes("Windows Server"), zip)
   assert.ok(!zip.includes("docker load") && !zip.includes(".py"), zip)
   // the image the scan_node_image.sh archive is saved under is the one the command runs (SCAN_NODE_IMAGE default)
   const script = readFileSync(join("..", "scripts", "release", "scan_node_image.sh"), "utf8")
@@ -219,7 +220,7 @@ assert.equal(mixedGroupScope("databases", { key_manager: 2 }, 2), "2 HSMs or key
 {
   const image = { kind: "image" as const, label: "Scan node image", available: true, filename: "scan-node-1.0.0.tar.gz",
     size: 66_270_412, sha256: "3f9a1c2b7d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcd", message: null }
-  assert.equal(downloadLabel("image", image), "Download scan node image (63.2 MB, sha256 3f9a1c2b7d4e…)")
+  assert.equal(downloadLabel("image", image), "Download Linux and Windows scan node (63.2 MB, sha256 3f9a1c2b7d4e…)")
   assert.equal(downloadLabel("ova-kit", null), "Download OVA build kit")
   assert.equal(downloadLabel("ami-kit", { ...image, kind: "ami-kit", available: false, size: null, sha256: null }), "Download AMI build kit")
   // Staging QA 14 Nov: the 10 KB OVA kit, 5 KB AMI kit and 8 KB Helm chart were labelled "0.0 MB"

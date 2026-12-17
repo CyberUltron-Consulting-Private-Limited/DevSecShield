@@ -85,5 +85,53 @@ def _ssh_selftest() -> bool:
     sys.exit(0 if len(ctx.samples) == len(targets) else 1)
 
 
-if not _syn_selftest() and not _ssh_selftest():
+def _feature_selftest() -> bool:
+    """Prove the compiled binary: reverse tunnel, or the five-try update with rollback.
+
+    ZS_FEATURE_SELFTEST=tunnel keeps the tunnel up for ZS_FEATURE_HOLD seconds.
+    ZS_FEATURE_SELFTEST=update-bad rejects a wrong sha256 and leaves the current file untouched.
+    ZS_FEATURE_SELFTEST=update-rollback runs ZS_UPDATE_PROBE (commands split by |) and restores
+    the previous file after five failures.
+    """
+    mode = (os.environ.get("ZS_FEATURE_SELFTEST") or "").strip()
+    if not mode:
+        return False
+    if mode == "tunnel":
+        import time
+
+        from zs_scan_node.tunnel import start_tunnel
+
+        thread = start_tunnel()
+        if thread is None:
+            print("TUNNEL_OFF", flush=True)
+            sys.exit(1)
+        time.sleep(float(os.environ.get("ZS_FEATURE_WAIT") or "4"))
+        print("TUNNEL_STARTED", flush=True)
+        time.sleep(float(os.environ.get("ZS_FEATURE_HOLD") or "25"))
+        print("TUNNEL_HOLD_DONE", flush=True)
+        sys.exit(0)
+    if mode == "update-bad":
+        from zs_scan_node.updater import apply_update
+
+        try:
+            apply_update(os.environ["ZS_UPDATE_CURRENT"], os.environ["ZS_UPDATE_NEW"], os.environ["ZS_UPDATE_SHA"])
+        except ValueError as exc:
+            print(f"UPDATE_REJECTED {exc}", flush=True)
+            sys.exit(0)
+        print("UPDATE_ACCEPTED", flush=True)
+        sys.exit(1)
+    if mode == "update-rollback":
+        from zs_scan_node.updater import apply_update
+
+        probe = [part for part in (os.environ.get("ZS_UPDATE_PROBE") or "").split("|") if part]
+        err = apply_update(
+            os.environ["ZS_UPDATE_CURRENT"], os.environ["ZS_UPDATE_NEW"], os.environ["ZS_UPDATE_SHA"], probe or None,
+        )
+        print(err or "UPDATE_OK", flush=True)
+        sys.exit(0)
+    print("UNKNOWN_FEATURE", flush=True)
+    sys.exit(1)
+
+
+if not _feature_selftest() and not _syn_selftest() and not _ssh_selftest():
     main()
