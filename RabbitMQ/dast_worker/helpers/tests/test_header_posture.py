@@ -9,10 +9,13 @@ from helpers.agent.main import DASTAgent, deduplicate_findings
 from helpers.agent.session_auth import CapturedSession
 from helpers.checks.page_analysis import analyze_page_html
 from helpers.checks.security_headers import (
+    HeaderSessionLostError,
     SecurityHeadersCheck,
     deterministic_header_findings,
+    fetch_http_headers,
     is_non_production_target,
 )
+from helpers.crawler.native_crawler import canonical_crawl_key, crawl as native_crawl
 from helpers.general.dir_load import load_dir_to_documents
 from helpers.schema import FinalVulnResponse
 
@@ -197,7 +200,112 @@ def test_deduplicate_findings_merges_site_wide_repeats():
 def test_active_probe_session_loss_detector():
     login_doc = Document(page_content="<form><input type='password' name='pwd'></form>")
     expired_doc = Document(page_content="<div>Your session expired. Please log in again.</div>")
+    tomcat_404 = Document(page_content="<!doctype html><html><head><title>HTTP Status 404 – Not Found</title></head><body><h1>HTTP Status 404 – Not Found</h1></body></html>")
+    auth_redir = Document(page_content="<html><body>Redirected</body></html>", metadata={"source": "https://qar-customer.creditpluspinelabs.com/auth"})
     app_doc = Document(page_content="<div>Welcome Viman</div>")
     assert _documents_look_logged_out([login_doc]) is True
     assert _documents_look_logged_out([expired_doc]) is True
+    assert _documents_look_logged_out([tomcat_404]) is True
+    assert _documents_look_logged_out([auth_redir]) is True
     assert _documents_look_logged_out([app_doc]) is False
+
+
+def test_csr_multi_set_cookie_ignores_blank_and_max_age_zero_cookies():
+    csr_headers = {
+        "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+        "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
+        "x-frame-options": "DENY",
+        "x-content-type-options": "nosniff",
+        "set-cookie": [
+            "JSESSIONID=redacted; Path=/csr; Secure; HttpOnly; SameSite=Lax",
+            "=secure; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/csr",
+            "=httpOnly; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/csr",
+        ],
+    }
+    findings = deterministic_header_findings(
+        csr_headers,
+        url="https://qar-customer.creditpluspinelabs.com/csr/mpts/app/InstitutionSelection",
+        target_environment="auto",
+    )
+    titles = {f.title for f in findings}
+    assert not any("Session cookie" in t for t in titles)
+    assert titles == {
+        "Content-Security-Policy allows unsafe script execution",
+        "Referrer-Policy header is missing",
+        "Cross-Origin-Opener-Policy header is missing",
+    }
+
+    # A real insecure cookie alongside a hardened one IS still caught
+    mixed_headers = dict(csr_headers)
+    mixed_headers["set-cookie"] = [
+        "JSESSIONID=redacted; Path=/csr; Secure; HttpOnly; SameSite=Lax",
+        "session_extra=abc123; Path=/csr",
+    ]
+    mixed_findings = deterministic_header_findings(
+        mixed_headers,
+        url="https://qar-customer.creditpluspinelabs.com/csr/mpts/app/InstitutionSelection",
+    )
+    assert any("Session cookie is missing" in f.title for f in mixed_findings)
+
+
+def test_header_fetch_redirect_to_auth_404_raises_session_lost_and_skips_grading():
+    from email.message import Message
+    from urllib.error import HTTPError
+    import pytest
+
+    class _FakeEgress:
+        def urlopen(self, req, timeout=15):
+            hdrs = Message()
+            raise HTTPError(
+                url="https://qar-customer.creditpluspinelabs.com/auth",
+                code=404,
+                msg="Not Found",
+                hdrs=hdrs,
+                fp=None,
+            )
+
+    target = "https://qar-customer.creditpluspinelabs.com/csr/mpts/app/InstitutionSelection"
+    with pytest.raises(HeaderSessionLostError):
+        fetch_http_headers(target, timeout=5, egress=_FakeEgress(), extra_headers={"Cookie": "JSESSIONID=x"})
+
+    ctx = StartDASTScanData(
+        target_url=target,
+        auth=AuthRequirements(
+            auth_type="password",
+            login_url="https://qar-customer.creditpluspinelabs.com/csr/mpts/auth/tokenlogin?0",
+            username="Infosec",
+            password="secret",
+        ),
+    )
+    agent = DASTAgent(dast_context=ctx)
+    agent.egress = _FakeEgress()
+    assert agent._run_headers(target) == []
+    assert target in agent.headers_not_captured
+    assert target in agent.active_probes_session_blocked
+
+
+def test_wicket_page_versions_collapse_to_one_url_in_crawler(monkeypatch):
+    base = "https://qar-customer.creditpluspinelabs.com/csr/mpts/app/InstitutionSelection"
+    assert canonical_crawl_key(base) == canonical_crawl_key(f"{base}?1")
+    assert canonical_crawl_key(base) == canonical_crawl_key(f"{base}?1-3.IFormSubmitListener-institutionSelectPanel-modelForm")
+    # Normal app query params stay distinct
+    assert canonical_crawl_key(f"{base}?tab=a") != canonical_crawl_key(f"{base}?tab=b")
+
+    html = (
+        f'<a href="{base}?1">Same page</a>'
+        f'<form action="{base}?1-3.IFormSubmitListener-institutionSelectPanel-modelForm"></form>'
+        f'<a href="{base}?1-3.ILinkListener-signout">Sign Out</a>'
+        f'<a href="https://qar-customer.creditpluspinelabs.com/csr/mpts/app/Welcome">Welcome</a>'
+    )
+    fetched: list[str] = []
+
+    def _fake_fetch(url, egress, timeout=10, extra_headers=None):
+        fetched.append(url)
+        return html if "InstitutionSelection" in url else "<html><body>Welcome</body></html>"
+
+    monkeypatch.setattr("helpers.crawler.native_crawler.fetch", _fake_fetch)
+    urls = native_crawl(base, max_urls=10, egress=object(), extra_headers={"Cookie": "JSESSIONID=x"})
+    assert len(urls) == 2
+    assert any("InstitutionSelection" in u for u in urls)
+    assert any("Welcome" in u for u in urls)
+    assert not any("signout" in u.lower() for u in fetched)

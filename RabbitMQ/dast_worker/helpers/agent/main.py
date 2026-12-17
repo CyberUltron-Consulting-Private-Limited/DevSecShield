@@ -5,7 +5,7 @@ import urllib.parse
 import urllib.request
 import yaml
 from rich.console import Console
-from helpers.checks.security_headers import SecurityHeadersCheck
+from helpers.checks.security_headers import HeaderSessionLostError, SecurityHeadersCheck
 from helpers.crawler.crawler import Crawler, does_url_match_pattern
 from helpers.agent.BaseTest import BaseTest
 from helpers.schema import FinalVulnResponse, DASTVulnerability
@@ -250,6 +250,17 @@ class DASTAgent():
             console.print(f"Security headers check completed for {url}",style="bold green")
             console.print(f"Number of vulnerabilities found: {len(parsed)}",style="bold green")
             return self._attach_url(parsed, url)
+        except HeaderSessionLostError as exc:
+            with self._errors_lock:
+                if url not in self.headers_not_captured:
+                    self.headers_not_captured.append(url)
+                if url not in self.active_probes_session_blocked:
+                    self.active_probes_session_blocked.append(url)
+            console.print(
+                f"Skipping header check for {url}: {self._scrubbed_error_text(exc)}",
+                style="dim yellow",
+            )
+            return []
         except Exception as e:
             console.print(
                 f"Error in security headers check for {url}: {self._scrubbed_error_text(e)}",

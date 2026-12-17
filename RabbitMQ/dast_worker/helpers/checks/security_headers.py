@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import urllib.parse
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
@@ -79,8 +80,69 @@ _UNSAFE_SCRIPT = ("'unsafe-inline'", "'unsafe-eval'", "'wasm-unsafe-eval'")
 _HSTS_MAX_AGE_RE = re.compile(r"max-age\s*=\s*(\d+)", re.IGNORECASE)
 
 
-def _normalized_headers(headers: dict) -> dict[str, str]:
-    return {str(name).lower(): str(value) for name, value in (headers or {}).items()}
+class HeaderSessionLostError(RuntimeError):
+    """Raised when a header check is redirected to an auth/logout page or error page after session loss."""
+
+
+_AUTH_REDIRECT_SEGMENTS = frozenset({
+    "auth", "login", "signin", "sign-in", "logon", "tokenlogin", "logout", "signout", "sign-out", "logoff",
+})
+_EXPIRED_YEAR_RE = re.compile(r"\b1970\b")
+
+
+def _normalized_headers(headers: dict) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for name, value in (headers or {}).items():
+        key = str(name).lower()
+        if key == "set-cookie":
+            if isinstance(value, (list, tuple)):
+                out[key] = [str(v) for v in value if v is not None]
+            else:
+                out[key] = [line for line in str(value).splitlines() if line.strip()]
+        else:
+            out[key] = str(value)
+    return out
+
+
+def _extract_response_headers(msg: Any) -> dict[str, Any]:
+    """Build a header dict from urllib's HTTPMessage while preserving ALL Set-Cookie headers."""
+    if msg is None:
+        return {}
+    out: dict[str, Any] = {}
+    for name, value in msg.items():
+        if str(name).lower() == "set-cookie":
+            continue
+        out[str(name)] = str(value)
+    if hasattr(msg, "get_all"):
+        cookies = msg.get_all("Set-Cookie") or []
+        if cookies:
+            out["Set-Cookie"] = [str(c) for c in cookies if c is not None]
+    return out
+
+
+def _looks_like_auth_redirect_or_session_error(
+    requested_url: str,
+    final_url: str,
+    status_code: int,
+    *,
+    authenticated: bool,
+) -> bool:
+    req_path = (urllib.parse.urlparse(requested_url or "").path or "/").rstrip("/").lower()
+    fin_path = (urllib.parse.urlparse(final_url or "").path or "/").rstrip("/").lower()
+    redirected = bool(fin_path and fin_path != req_path)
+    fin_segments = {seg for seg in fin_path.split("/") if seg}
+    req_segments = {seg for seg in req_path.split("/") if seg}
+    landed_on_auth = bool(
+        (fin_segments & _AUTH_REDIRECT_SEGMENTS)
+        and not (req_segments & _AUTH_REDIRECT_SEGMENTS)
+    )
+    if redirected and landed_on_auth:
+        return True
+    if redirected and status_code in (401, 403, 404):
+        return True
+    if authenticated and status_code in (401, 403):
+        return True
+    return False
 
 
 def _csp_directives(policy: str) -> dict[str, str]:
@@ -140,11 +202,24 @@ def _is_https_url(url: str | None) -> bool:
     return (urllib.parse.urlparse(url).scheme or "").lower() == "https"
 
 
-def _cookie_gaps(set_cookie: str) -> list[str]:
+def _single_cookie_gaps(set_cookie: str) -> list[str]:
     parts = [part.strip() for part in (set_cookie or "").split(";") if part.strip()]
     if not parts or "=" not in parts[0]:
         return []
-    flags = {part.split("=", 1)[0].lower() for part in parts[1:]}
+    cookie_name, _, _cookie_val = parts[0].partition("=")
+    # Ignore malformed blank-name cookies (e.g., "=secure; Max-Age=0" / "=httpOnly; Max-Age=0")
+    if not cookie_name.strip():
+        return []
+    # Ignore deletion/expiration cookies (Max-Age=0 or Expires in 1970)
+    for attr in parts[1:]:
+        k, _, v = attr.partition("=")
+        kl = k.strip().lower()
+        vl = v.strip()
+        if kl == "max-age" and vl in ("0", "-1"):
+            return []
+        if kl == "expires" and _EXPIRED_YEAR_RE.search(vl):
+            return []
+    flags = {part.split("=", 1)[0].strip().lower() for part in parts[1:]}
     missing = []
     if "secure" not in flags:
         missing.append("Secure")
@@ -153,6 +228,22 @@ def _cookie_gaps(set_cookie: str) -> list[str]:
     if "samesite" not in flags:
         missing.append("SameSite")
     return missing
+
+
+def _cookie_gaps(set_cookie: Any) -> list[str]:
+    """Return missing cookie flags across all valid non-deletion Set-Cookie headers."""
+    if isinstance(set_cookie, (list, tuple)):
+        entries = [str(item) for item in set_cookie if item]
+    elif isinstance(set_cookie, str) and set_cookie.strip():
+        entries = [line for line in set_cookie.splitlines() if line.strip()]
+    else:
+        return []
+    missing_all: list[str] = []
+    for entry in entries:
+        for flag in _single_cookie_gaps(entry):
+            if flag not in missing_all:
+                missing_all.append(flag)
+    return missing_all
 
 
 def _posture(
@@ -384,16 +475,31 @@ def fetch_http_headers(
     if extra_headers:
         headers.update(extra_headers)
     request = Request(url, headers=headers, method="GET")
+    authenticated = bool(extra_headers)
     try:
         opened = egress.urlopen(request, timeout=timeout)
     except HTTPError as exc:
-        # A 4xx/5xx response still carries the headers the check exists to read.
-        # Raising here made every Wicket listener URL abort the whole scan.
+        final_url = getattr(exc, "url", None) or (exc.geturl() if hasattr(exc, "geturl") else url)
+        if _looks_like_auth_redirect_or_session_error(
+            url, str(final_url or ""), int(getattr(exc, "code", 0) or 0), authenticated=authenticated
+        ):
+            raise HeaderSessionLostError(
+                f"Header check for {url} redirected to {final_url} (HTTP {exc.code}); session lost"
+            ) from None
+        # A direct 4xx/5xx response without an auth redirect still carries headers to inspect.
         if exc.headers:
-            return dict(exc.headers.items())
+            return _extract_response_headers(exc.headers)
         raise
     with opened as response:
-        return dict(response.headers.items())
+        final_url = response.geturl() if hasattr(response, "geturl") else url
+        status_code = int(getattr(response, "status", 200) or 200)
+        if _looks_like_auth_redirect_or_session_error(
+            url, str(final_url or ""), status_code, authenticated=authenticated
+        ):
+            raise HeaderSessionLostError(
+                f"Header check for {url} redirected to {final_url} (HTTP {status_code}); session lost"
+            )
+        return _extract_response_headers(response.headers)
 
 
 def security_headers_check(

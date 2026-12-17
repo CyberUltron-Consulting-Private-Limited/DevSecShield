@@ -110,6 +110,21 @@ def _is_static_asset_url(url: str) -> bool:
 
 
 _LOGIN_SEGMENTS = frozenset({"login", "signin", "sign-in", "logon", "tokenlogin"})
+# Apache Wicket page versions (?0, ?1) and listener callbacks (?1-3.IFormSubmitListener-..., ?1-3.ILinkListener-...)
+_WICKET_QUERY_RE = re.compile(r"^\d+(?:-\d+\.[A-Za-z0-9_.\-]+)?$")
+
+
+def canonical_crawl_key(url: str) -> str:
+    """Collapse Apache Wicket page-version and form/link listener query strings onto one page key.
+
+    Leaves ordinary query strings (e.g. ``?id=42``, ``?tab=orders``) intact so distinct
+    parameterized endpoints are still crawled separately.
+    """
+    parsed = urllib.parse.urlparse(url or "")
+    query = (parsed.query or "").strip()
+    if query and _WICKET_QUERY_RE.match(query):
+        return urllib.parse.urlunparse((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path, "", "", ""))
+    return urllib.parse.urlunparse((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path, parsed.params, query, ""))
 
 
 def _authenticated_fetch_would_end_session(url: str) -> bool:
@@ -151,6 +166,7 @@ def crawl(
         return urllib.parse.urlparse(candidate).netloc == base_domain
 
     visited: set[str] = set()
+    queued_keys: set[str] = set()
     hold_session = bool(extra_headers)
     skipped = {u for u in (skip_urls or []) if u}
 
@@ -164,11 +180,15 @@ def crawl(
     initial: list[str] = []
     if _keep(start_url):
         initial.append(start_url)
+        queued_keys.add(canonical_crawl_key(start_url))
     for s in seed_urls or []:
-        if _keep(s) and s not in initial:
+        s_key = canonical_crawl_key(s)
+        if _keep(s) and s_key not in queued_keys:
             initial.append(s)
+            queued_keys.add(s_key)
     if not initial:
         initial = [start_url]
+        queued_keys.add(canonical_crawl_key(start_url))
     queue: deque[str] = deque(initial)
     found: list[str] = []
 
@@ -178,14 +198,15 @@ def crawl(
 
     while queue and len(visited) < max_urls:
         url = queue.popleft()
+        url_key = canonical_crawl_key(url)
 
-        if url in visited:
+        if url_key in visited:
             continue
         if _is_static_asset_url(url):
             continue
         if hold_session and (url in skipped or _authenticated_fetch_would_end_session(url)):
             continue
-        visited.add(url)
+        visited.add(url_key)
 
         print(f"[+] ({len(visited)}/{max_urls}) Crawling: {url}")
 
@@ -196,13 +217,17 @@ def crawl(
 
         child_urls = extract_urls(html, url)
         for child in child_urls:
-            if child in visited or _is_static_asset_url(child):
+            child_key = canonical_crawl_key(child)
+            if child_key in visited or _is_static_asset_url(child):
+                continue
+            if hold_session and (child in skipped or _authenticated_fetch_would_end_session(child)):
                 continue
             # Stay within the same domain (and same origin when auth headers are attached)
             if not _in_scope(child):
                 continue
-            if child not in queue:
+            if child_key not in queued_keys:
                 queue.append(child)
+                queued_keys.add(child_key)
 
     if not found:
         found.append(start_url)

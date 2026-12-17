@@ -24,24 +24,30 @@ console = Console(markup=False)
 _LOGGED_OUT_PATTERNS = (
     re.compile(r"<input\b[^>]*\btype\s*=\s*['\"]?password['\"]?", re.IGNORECASE),
     re.compile(r"\b(?:session\s+(?:expired|timed\s*out|invalid)|please\s+log\s*in\s+again|logged\s+out)\b", re.IGNORECASE),
+    re.compile(r"<title>\s*HTTP\s+Status\s+(?:401|403|404)\b", re.IGNORECASE),
+    re.compile(r"<h1>\s*(?:HTTP\s+Status\s+)?(?:401\s+Unauthorized|403\s+Forbidden|404\s*(?:[-–—]\s*)?Not\s+Found)\b", re.IGNORECASE),
 )
+_AUTH_PATH_RE = re.compile(r"/(?:auth|login|signin|tokenlogin|logout|signout)(?:$|[/?#])", re.IGNORECASE)
 
 
 def _documents_look_logged_out(
     documents: list[Document],
     captured_session: CapturedSession | None = None,
 ) -> bool:
-    """Return True when active-probe output only shows a login or session-expired page.
+    """Return True when active-probe output only shows a login, auth-redirect, or bare 401/403/404 page.
 
     Follows Invicti / Burp / OWASP ZAP session-loss detection so active XSS/SQLi probes
-    never report findings against a logout redirect or login screen.
+    never report findings against a logout redirect, /auth 404 error page, or login screen.
     """
     if not documents:
         return False
+    for doc in documents:
+        source = str((doc.metadata or {}).get("source") or "")
+        if source.startswith(("http://", "https://")) and _AUTH_PATH_RE.search(source):
+            return True
     combined = "\n".join(doc.page_content or "" for doc in documents)
     if not combined.strip():
         return False
-    # If the page shows a password input or explicit session-expired notice, the session dropped.
     for pat in _LOGGED_OUT_PATTERNS:
         if pat.search(combined):
             return True
