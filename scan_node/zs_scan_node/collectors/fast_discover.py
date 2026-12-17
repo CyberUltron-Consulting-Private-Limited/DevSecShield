@@ -12,8 +12,10 @@ needs the host network (``--network host``) and a high open-file limit.
 from __future__ import annotations
 
 import errno
+import select
 import selectors
 import socket
+import sys
 import time
 from typing import Any, Callable
 
@@ -31,10 +33,38 @@ from zs_scan_node.collectors.network import (
 # asked for: try the widest fan-out, then half, then smaller, if the host
 # refuses more sockets. 16384 in flight at a 2s timeout is about 8,000
 # completions a second, which clears 21 ports on a /16 in a few minutes.
+# On Windows, CPython's select() enforces FD_SETSIZE=512, so in-flight sockets
+# stay <= 500 and both writable + exceptional sets are polled (Windows signals
+# refused non-blocking connects in xlist, not wlist).
 CAPS = (16384, 8192, 4096, 2048)
+WIN_MAX_CAP = 500
 CONNECT_TIMEOUT = 2.0
-_SHRINK = {errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM}
-_REFUSED = {errno.ECONNREFUSED, errno.ECONNRESET}
+_SHRINK = {
+    errno.EMFILE,
+    errno.ENFILE,
+    errno.ENOBUFS,
+    errno.ENOMEM,
+    *(v for v in (getattr(errno, "WSAENOBUFS", None), getattr(errno, "WSAEMFILE", None)) if v is not None),
+}
+_REFUSED = {
+    errno.ECONNREFUSED,
+    errno.ECONNRESET,
+    *(v for v in (getattr(errno, "WSAECONNREFUSED", None), getattr(errno, "WSAECONNRESET", None)) if v is not None),
+}
+_IN_PROGRESS = {
+    errno.EINPROGRESS,
+    errno.EALREADY,
+    errno.EWOULDBLOCK,
+    *(
+        v
+        for v in (
+            getattr(errno, "WSAEWOULDBLOCK", None),
+            getattr(errno, "WSAEINPROGRESS", None),
+            getattr(errno, "WSAEALREADY", None),
+        )
+        if v is not None
+    ),
+}
 
 
 def lower_cap(cap: int) -> int:
@@ -45,16 +75,17 @@ def lower_cap(cap: int) -> int:
     return CAPS[-1]
 
 
-def _finish(sock: socket.socket, inflight: dict, sel: selectors.BaseSelector) -> str:
+def _finish(sock: socket.socket, inflight: dict, sel: selectors.BaseSelector | None) -> str:
     """'open', 'closed', or 'silent' once a non-blocking connect has settled."""
     try:
         err = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
     except OSError:
         err = errno.EIO
-    try:
-        sel.unregister(sock)
-    except (KeyError, ValueError):
-        pass
+    if sel is not None:
+        try:
+            sel.unregister(sock)
+        except (KeyError, ValueError):
+            pass
     inflight.pop(sock, None)
     sock.close()
     if err == 0:
@@ -69,6 +100,8 @@ def sweep_connects(
     timeout: float,
     cap: int,
     stop: Callable[[], bool] | None = None,
+    *,
+    _use_win_select: bool | None = None,
 ) -> tuple[dict[tuple[str, int], str], int]:
     """Probe every ``(ip, port)``. Returns states and the cap that survived.
 
@@ -78,10 +111,14 @@ def sweep_connects(
     states: dict[tuple[str, int], str] = {}
     if not pairs:
         return states, cap
+    win_select = (sys.platform == "win32") if _use_win_select is None else _use_win_select
+    if win_select:
+        cap = min(cap, WIN_MAX_CAP)
+    min_cap = 128 if win_select else CAPS[-1]
     pending = list(pairs)
     index = 0
     inflight: dict[socket.socket, tuple[str, int, float]] = {}
-    sel = selectors.DefaultSelector()
+    sel = None if win_select else selectors.DefaultSelector()
     try:
         while index < len(pending) or inflight:
             if stop is not None and stop():
@@ -95,8 +132,8 @@ def sweep_connects(
                     sock.setblocking(False)
                     err = sock.connect_ex((ip, port))
                 except OSError as exc:
-                    if exc.errno in _SHRINK and cap > CAPS[-1]:
-                        cap = lower_cap(cap)
+                    if exc.errno in _SHRINK and cap > min_cap:
+                        cap = max(min_cap, cap // 2) if win_select else lower_cap(cap)
                         continue
                     states[(ip, port)] = "silent"
                     index += 1
@@ -110,31 +147,44 @@ def sweep_connects(
                     sock.close()
                     states[(ip, port)] = "closed"
                     continue
-                if err in _SHRINK and cap > CAPS[-1]:
+                if err in _SHRINK and cap > min_cap:
                     sock.close()
-                    cap = lower_cap(cap)
+                    cap = max(min_cap, cap // 2) if win_select else lower_cap(cap)
                     index -= 1
                     continue
-                if err not in (errno.EINPROGRESS, errno.EALREADY, errno.EWOULDBLOCK):
+                if err not in _IN_PROGRESS:
                     sock.close()
                     states[(ip, port)] = "silent"
                     continue
                 inflight[sock] = (ip, port, now)
-                sel.register(sock, selectors.EVENT_WRITE)
+                if sel is not None:
+                    sel.register(sock, selectors.EVENT_WRITE)
             if not inflight:
                 continue
-            waited = sel.select(timeout=0.05)
+            if win_select:
+                socks = list(inflight)
+                try:
+                    _r, writable, errored = select.select([], socks, socks, 0.05)
+                except ValueError:
+                    # OS FD_SETSIZE lower than expected: poll in smaller slices
+                    cap = max(min_cap, cap // 2)
+                    _r, writable, errored = select.select([], socks[:cap], socks[:cap], 0.05)
+                ready = set(writable) | set(errored)
+            else:
+                assert sel is not None
+                waited = sel.select(timeout=0.05)
+                ready = {key.fileobj for key, _mask in waited}
             now = time.monotonic()
-            ready = {key.fileobj for key, _mask in waited}
             for sock in list(inflight):
                 ip, port, started = inflight[sock]
                 if sock in ready:
                     states[(ip, port)] = _finish(sock, inflight, sel)
                 elif now - started >= timeout:
-                    try:
-                        sel.unregister(sock)
-                    except (KeyError, ValueError):
-                        pass
+                    if sel is not None:
+                        try:
+                            sel.unregister(sock)
+                        except (KeyError, ValueError):
+                            pass
                     inflight.pop(sock, None)
                     sock.close()
                     states[(ip, port)] = "silent"
@@ -142,12 +192,14 @@ def sweep_connects(
         for sock in list(inflight):
             ip, port, _started = inflight[sock]
             states.setdefault((ip, port), "silent")
-            try:
-                sel.unregister(sock)
-            except (KeyError, ValueError):
-                pass
+            if sel is not None:
+                try:
+                    sel.unregister(sock)
+                except (KeyError, ValueError):
+                    pass
             sock.close()
-        sel.close()
+        if sel is not None:
+            sel.close()
     return states, cap
 
 
@@ -222,32 +274,37 @@ def run_fast_discovery(ctx: Any, scope: dict) -> str | None:
             by_ip[ip] = [(p, states.get((ip, p["port"]), "silent")) for p in ports]
         return by_ip
 
-    first = one_pass(addresses, True)
-    answered = {
-        ip for ip, rows in first.items()
-        if any(state in ("open", "closed") for _p, state in rows)
-    }
-    silent_ips = [ip for ip, rows in first.items() if ip not in answered]
-    if silent_ips and (use_syn or answered) and not stop():
-        second = one_pass([(ip, "full") for ip in silent_ips], False)
-        first.update(second)
+    chunk_size = 4096 if use_syn else 256
+    for offset in range(0, len(addresses), chunk_size):
+        if stop():
+            break
+        chunk = addresses[offset:offset + chunk_size]
+        first = one_pass(chunk, True)
+        answered = {
+            ip for ip, rows in first.items()
+            if any(state in ("open", "closed") for _p, state in rows)
+        }
+        silent_ips = [ip for ip, rows in first.items() if ip not in answered]
+        if silent_ips and (use_syn or answered) and not stop():
+            second = one_pass([(ip, "full") for ip in silent_ips], False)
+            first.update(second)
 
-    for ip, _mode in addresses:
-        rows = first.get(ip)
-        if rows is None:
-            continue
-        open_eps = [
-            Endpoint(ip, p["port"], p["protocol"], p["label"])
-            for p, state in rows if state == "open"
-        ]
-        host_meta: dict[str, Any] = _classify_open_ports(open_eps) if open_eps else {}
-        for ep in open_eps:
-            facts = {"port": ep.port, "protocol": ep.protocol, "label": ep.label, **host_meta}
-            ctx.emit(
-                "open_port", ip, ep.where, name=f"{ep.label or ep.protocol} {ep.where}",
-                protocol=ep.protocol, facts=facts,
-            )
-        ctx.outcome(ip, "ok", started=time.monotonic(), assets=len(open_eps))
-        ctx.address_done()
-        open_endpoints += len(open_eps)
+        for ip, _mode in chunk:
+            rows = first.get(ip)
+            if rows is None:
+                continue
+            open_eps = [
+                Endpoint(ip, p["port"], p["protocol"], p["label"])
+                for p, state in rows if state == "open"
+            ]
+            host_meta: dict[str, Any] = _classify_open_ports(open_eps) if open_eps else {}
+            for ep in open_eps:
+                facts = {"port": ep.port, "protocol": ep.protocol, "label": ep.label, **host_meta}
+                ctx.emit(
+                    "open_port", ip, ep.where, name=f"{ep.label or ep.protocol} {ep.where}",
+                    protocol=ep.protocol, facts=facts,
+                )
+            ctx.outcome(ip, "ok", started=time.monotonic(), assets=len(open_eps))
+            ctx.address_done()
+            open_endpoints += len(open_eps)
     return f"{open_endpoints} open endpoints"

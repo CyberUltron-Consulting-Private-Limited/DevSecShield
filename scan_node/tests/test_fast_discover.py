@@ -119,3 +119,24 @@ def test_linux_ssh_test_has_no_five_sample_cap(monkeypatch, tmp_path):
     assert summary == "0 of 25 samples ready"
     assert [s["target"] for s in ctx.samples] == targets
     assert all(s["status"] == "auth_failed" and s["reachable"] is True for s in ctx.samples)
+
+
+def test_sweep_windows_select_clamps_to_fd_setsize_and_sees_open_and_closed():
+    from zs_scan_node.collectors.fast_discover import WIN_MAX_CAP
+
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    server.listen(8)
+    port = server.getsockname()[1]
+    try:
+        states, cap = sweep_connects(
+            [("127.0.0.1", port), ("127.0.0.1", 1)],
+            timeout=0.5,
+            cap=16384,
+            _use_win_select=True,
+        )
+    finally:
+        server.close()
+    assert cap == WIN_MAX_CAP
+    assert states[("127.0.0.1", port)] == "open"
+    assert states[("127.0.0.1", 1)] == "closed"

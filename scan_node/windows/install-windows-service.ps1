@@ -22,7 +22,7 @@ param(
     [string]$ProxyUrl    = "",
     [string]$NoProxy     = "localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
     [string]$InstallRoot = "C:\ProgramData\ZeroShield\scan-node",
-    [string]$NodeVersion = "1.0.9",
+    [string]$NodeVersion = "1.0.10",
     [string]$NodeBuild   = "",
     [string]$CaCertPath  = "",
     [switch]$UseWindowsCaStore

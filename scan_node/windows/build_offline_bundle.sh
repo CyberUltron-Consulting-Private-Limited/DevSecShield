@@ -13,7 +13,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WIN_DIR="$ROOT_DIR/scan_node/windows"
 OUT_DIR="$ROOT_DIR/dist/scan-node"
-VERSION="${1:-1.0.9}"
+VERSION="${1:-1.0.10}"
 COMMIT="$(git -C "$ROOT_DIR" rev-parse HEAD)"
 
 PYTHON_URL="https://www.python.org/ftp/python/3.11.9/python-3.11.9-amd64.exe"
