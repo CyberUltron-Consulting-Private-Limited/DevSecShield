@@ -35,6 +35,18 @@ line2"}
     assert parsed["vulnerabilities"][0]["description"] == "line1\nline2"
 
 
+def test_a_markdown_fence_inside_a_snippet_is_kept():
+    reply = """</reasoning>{
+      "vulnerabilities": [{
+        "title": "public bucket",
+        "suggested_fix": "block public access\\n```\\nrestrict_public_buckets = true\\n```"
+      }]
+    }"""
+    parsed = _load_model_json("<reasoning>craft JSON\n" + reply)
+    assert parsed["vulnerabilities"][0]["title"] == "public bucket"
+    assert "restrict_public_buckets" in parsed["vulnerabilities"][0]["suggested_fix"]
+
+
 def test_a_reply_with_no_object_raises():
     try:
         _load_model_json("<reasoning>no findings yet</reasoning>")
