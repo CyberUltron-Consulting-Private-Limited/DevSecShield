@@ -615,8 +615,8 @@ export function installCommand(
       ...proxyAuthCreate(opts.proxyUser),
       ...(opts.pull ? [] : archive.endsWith(".zip") ? [
         "# Check and unpack the scan node you downloaded. Nothing runs if the check fails.",
-        "# The zip is one binary plus this installer. It contains no Python source.",
-        "# Root and the host network are required so discovery can send SYN packets.",
+        "# The zip contains the Linux binary and the Windows binary. It contains no Python source.",
+        "# Linux: root and the host network are required so discovery can send SYN packets.",
         `${checkFile(archive, img.archiveSha256)} && \\`,
         `unzip -o ${archive} && \\`,
         `sudo ZS_API_URL=${shQuote(opts.apiUrl)} ZS_REGISTRATION_TOKEN=${shQuote(opts.token)} \\`,
@@ -624,6 +624,8 @@ export function installCommand(
         ...(opts.insecureHttp ? ["  ZS_ALLOW_INSECURE_HTTP=1 \\"] : []),
         ...(proxy ? [`  HTTPS_PROXY=${shQuote(proxy)} \\`] : []),
         "  ./install.sh",
+        "# Windows Server, Administrator PowerShell, same zip, after Expand-Archive:",
+        `# $env:ZS_API_URL=${shQuote(opts.apiUrl)}; $env:ZS_REGISTRATION_TOKEN=${shQuote(opts.token)}; .\\install.ps1`,
       ] : [
         "# Check, load and run the image file you downloaded (Download scan node image); nothing is loaded or run if",
         "# the check fails. --pull never: the image just loaded, never one from a registry.",
@@ -885,7 +887,7 @@ export function downloadKinds(method: DeployMethod): NodeArtifact["kind"][] {
 }
 
 const DOWNLOAD_LABEL: Record<NodeArtifact["kind"], string> = {
-  image: "Download scan node image",
+  image: "Download Linux and Windows scan node",
   "helm-chart": "Download Helm chart",
   "ova-kit": "Download OVA build kit",
   "ami-kit": "Download AMI build kit",

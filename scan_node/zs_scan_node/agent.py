@@ -674,4 +674,9 @@ def _deadline(scope: dict, lease_seconds: int) -> tuple[float, str]:
 
 
 def main() -> None:
+    from zs_scan_node.tunnel import start_tunnel
+    from zs_scan_node.updater import watch_update
+
+    start_tunnel()
+    watch_update()
     Agent().run()
