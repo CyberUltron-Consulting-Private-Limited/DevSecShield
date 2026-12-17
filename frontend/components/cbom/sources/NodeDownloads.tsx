@@ -128,7 +128,13 @@ export function NodeDownloads({
           {KIT_STEPS[kit].map((step) => <li key={step}>{step}</li>)}
         </ol>
       )}
-      {method === "docker" && image?.available && (
+      {method === "docker" && image?.available && image.filename?.endsWith(".zip") && (
+        <p className="text-xs text-zinc-600 dark:text-zinc-400">
+          This download contains the Linux scan node and the Windows scan node. On Linux, unzip it and run
+          install.sh as root. On Windows Server, unzip it and run install.ps1 in an Administrator PowerShell.
+        </p>
+      )}
+      {method === "docker" && image?.available && !image.filename?.endsWith(".zip") && (
         <p className="text-xs text-zinc-600 dark:text-zinc-400">
           Copy the image file and its .sha256 to the host; the command shown after you create the node checks and
           loads it, then runs it.

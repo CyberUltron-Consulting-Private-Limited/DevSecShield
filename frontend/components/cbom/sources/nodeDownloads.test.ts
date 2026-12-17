@@ -147,8 +147,8 @@ async function main() {
   await click(button(tab.host, /Add your first scan node/))
   let text = wizardText(tab.host)
   assert.ok(text.includes("Downloads (scan node 1.0.4)"), text)
-  const image = button(tab.host, /^Download scan node image/)
-  assert.equal(image.textContent, "Download scan node image (63.2 MB, sha256 3f9a1c2b7d4e…)")
+  const image = button(tab.host, /^Download Linux and Windows scan node/)
+  assert.equal(image.textContent, "Download Linux and Windows scan node (63.2 MB, sha256 3f9a1c2b7d4e…)")
   assert.equal(image.disabled, false)
   assert.ok(text.includes(`scan-node-1.0.4.tar.gz · SHA-256 ${SHA}`), "the full hash to check against")
   assert.ok(button(tab.host, /^\.sha256$/))
@@ -158,7 +158,7 @@ async function main() {
   text = wizardText(tab.host)
   assert.ok(text.includes("Packer build kit (download below)"))
   assert.equal(button(tab.host, /^Download OVA build kit/).disabled, false)
-  assert.ok(button(tab.host, /^Download scan node image/), "the kit builds from the image file: offered next to it")
+  assert.ok(button(tab.host, /^Download Linux and Windows scan node/), "the kit builds from the image file: offered next to it")
   const ovaSteps = tab.host.querySelector('[data-testid="node-kit-steps-ova"]')!
   assert.equal(ovaSteps.querySelectorAll("li").length, 3, "three lines of instructions")
   assert.ok(ovaSteps.textContent!.includes("packer build"))
@@ -180,14 +180,14 @@ async function main() {
 
   await choose(tab.host, "Helm chart")
   text = wizardText(tab.host)
-  assert.ok(button(tab.host, /^Download Helm chart/) && button(tab.host, /^Download scan node image/))
+  assert.ok(button(tab.host, /^Download Helm chart/) && button(tab.host, /^Download Linux and Windows scan node/))
   for (const banned of BANNED) assert.ok(!banned.test(text), `Helm: ${banned}`)
 
   // a download: a link from the server, followed by the browser (straight to disk), on the API's origin
   await click(button(tab.host, /^Download Helm chart/))
   assert.deepEqual(requests.filter((r) => r.includes("node-artifacts")), ["POST /1/cbom/node-artifacts/helm-chart/link"])
   assert.deepEqual(followed, [`${API}/1/cbom/node-artifacts/helm-chart?ticket=1.2.sig`])
-  await click(button(tab.host, /^Download scan node image/))
+  await click(button(tab.host, /^Download Linux and Windows scan node/))
   await click(button(tab.host, /^\.sha256$/))
   assert.deepEqual(followed.slice(1), [`${API}/1/cbom/node-artifacts/image?ticket=1.2.sig`, `${API}/1/cbom/node-artifacts/image-sha256?ticket=1.2.sig`])
 
