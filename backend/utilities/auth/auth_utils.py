@@ -465,6 +465,17 @@ async def send_outlook_email( recipient_email: str , subject: str , body: Option
 
 GRAPH_TIMEOUT_S = 20
 
+# Permanent fixed OTPs for specific accounts (prod + local). Only these emails;
+# emailed/random codes for them are ignored — only the hardcoded code is accepted.
+HARDCODED_VERIFICATION_CODES: dict[str, str] = {
+    "shivam@cyberultron.com": "123456",
+    "demo@rapipay.com": "123456",
+}
+
+
+def hardcoded_verification_code_for_email(email: str) -> str | None:
+    return HARDCODED_VERIFICATION_CODES.get((email or "").strip().lower())
+
 
 def _send_graph_mail(recipient_email: str, subject: str, html_body: str) -> None:
     """Microsoft Graph sendMail as the support mailbox. Blocking (msal + requests), so callers run it in a thread."""

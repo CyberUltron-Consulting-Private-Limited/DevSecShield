@@ -262,6 +262,52 @@ class CertificateMaterialScanner(Scanner):
             },
         )
 
+    # --- opaque keystore containers (no password parse) ------------------- #
+
+    def _scan_keystores(self, ctx: ScanContext, seen: set[str]) -> None:
+        """Inventory ``.jks`` / ``.p12`` / ``.pfx`` as opaque credentials.
+
+        Research decision (see fixture ``SOURCE.md`` + LEDGER): cbomkit-theia's
+        certificates plugin does **not** decrypt PKCS#12/JKS; OpenSSL
+        ``PKCS12_parse`` requires a password. We never invent passwords — emit
+        related-crypto-material with ``materialKind=credential`` + container
+        format props so the chart can show keystore presence without fake
+        ``notValidAfter`` claims.
+        """
+        for path in _iter_files(ctx.root, _KEYSTORE_EXTS):
+            rel = path.relative_to(ctx.root).as_posix()
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                continue
+            if not raw:
+                continue
+            ext = path.suffix.lower()
+            if ext == ".jks":
+                if not raw.startswith(_JKS_MAGIC):
+                    continue
+                fmt = "jks"
+            else:
+                # PKCS#12 / PFX are ASN.1 DER; require SEQUENCE tag + length.
+                if raw[0] != _PKCS12_ASN1_SEQ:
+                    continue
+                fmt = "pkcs12"
+            self._emit_material(
+                ctx,
+                seen,
+                "credential",
+                rel,
+                None,
+                extra={
+                    "crypto:containerFormat": fmt,
+                    "crypto:parseStatus": "opaque",
+                    "crypto:parseNote": (
+                        "keystore inventoried without password; "
+                        "contents not decrypted"
+                    ),
+                },
+            )
+
     def _emit_pem(
         self,
         ctx: ScanContext,

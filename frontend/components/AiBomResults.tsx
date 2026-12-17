@@ -271,6 +271,13 @@ export default function AiBomResults({
     return buildRefAliasMap(fromMeta?.nodes);
   }, [scanMetadata]);
 
+  const relatedRefAliases = useMemo(() => {
+    const fromMeta = (scanMetadata as AiBomScanMetadata | null)?.ai_bom_graph as
+      | { nodes?: { id?: string; label?: string }[] }
+      | undefined;
+    return buildRefAliasMap(fromMeta?.nodes);
+  }, [scanMetadata]);
+
   const filteredFindings = useMemo(() => {
     if (!findingsList) return [];
     return findingsList.filter((f, i) => {
@@ -485,6 +492,71 @@ export default function AiBomResults({
       const saved = await downloadServedVex(tid, "ai_bom", sid);
       const said = downloadOutcome("VEX", saved);
       toast[said.level](said.text);
+      queryClient.invalidateQueries({ queryKey: ["ai_bom-conversation-data"] });
+    } catch (err) {
+      showErrorToast(err, "Failed to download VEX");
+    }
+  };
+
+  const handleDownloadSignature = async () => {
+    try {
+      let sig = (scanMetadata as AiBomScanMetadata | null)?.bom_signature;
+      if (!sig) {
+        const res = await postCertInSign(tid, "ai_bom", sid);
+        sig = res.bom_signature;
+        queryClient.invalidateQueries({ queryKey: ["ai_bom-conversation-data"] });
+      }
+      downloadBlob(
+        new Blob([JSON.stringify(sig, null, 2)], { type: "application/json" }),
+        `ai-bom-signature-${scan_id}.json`,
+      );
+      toast.success("BOM signature downloaded");
+    } catch (err) {
+      showErrorToast(err, "Failed to download BOM signature");
+    }
+  };
+
+  const handleDownloadEvidencePack = async () => {
+    try {
+      const blob = await getCertInEvidencePack(tid, "ai_bom", sid);
+      downloadBlob(blob, `certin-evidence-pack-ai_bom-${scan_id}.zip`);
+      toast.success("Evidence pack downloaded");
+      queryClient.invalidateQueries({ queryKey: ["ai_bom-conversation-data"] });
+    } catch (err) {
+      showErrorToast(err, "Failed to download evidence pack");
+    }
+  };
+
+  const downloadBlob = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCertInAttest = async (
+    frameworkKey: string,
+    requirementId: string,
+    file: File,
+  ) => {
+    if (Number.isNaN(tid) || Number.isNaN(sid) || !tid || !sid) {
+      throw new Error("Missing team or scan id");
+    }
+    await postCertInAttestation(tid, "ai_bom", sid, frameworkKey, requirementId, file);
+    queryClient.invalidateQueries({ queryKey: ["ai_bom-conversation-data"] });
+  };
+
+  const handleDownloadVex = async () => {
+    try {
+      const cached = (scanMetadata as AiBomScanMetadata | null)?.vex_json;
+      const vex = cached ?? (await getCertInVex(tid, "ai_bom", sid));
+      downloadBlob(
+        new Blob([JSON.stringify(vex, null, 2)], { type: "application/json" }),
+        `ai-bom-vex-${scan_id}.json`,
+      );
+      toast.success("VEX downloaded");
       queryClient.invalidateQueries({ queryKey: ["ai_bom-conversation-data"] });
     } catch (err) {
       showErrorToast(err, "Failed to download VEX");

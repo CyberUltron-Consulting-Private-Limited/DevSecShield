@@ -283,6 +283,20 @@ export default function CbomResults({
     return buildRefAliasMap(nodes);
   }, [data, scanMetadata]);
 
+  const relatedRefAliases = useMemo(() => {
+    const fromData = (data as Record<string, unknown> | null)?.cbom_graph as
+      | { nodes?: { id?: string; label?: string }[] }
+      | undefined;
+    const fromMeta = (scanMetadata as Record<string, unknown> | null)?.cbom_graph as
+      | { nodes?: { id?: string; label?: string }[] }
+      | undefined;
+    const nodes =
+      fromData?.nodes && fromData.nodes.length > 0
+        ? fromData.nodes
+        : fromMeta?.nodes;
+    return buildRefAliasMap(nodes);
+  }, [data, scanMetadata]);
+
   const filteredFindings = useMemo(() => {
     if (!findingsList) return [];
     return findingsList.filter((f, i) => {
@@ -520,6 +534,71 @@ export default function CbomResults({
     try {
       const blob = await getCertInEvidencePack(tid, "cbom", sid);
       saveBlob(blob, `certin-evidence-pack-cbom-${scan_id}.zip`);
+      toast.success("Evidence pack downloaded");
+      queryClient.invalidateQueries({ queryKey: ["cbom-conversation-data"] });
+    } catch (err) {
+      showErrorToast(err, "Failed to download evidence pack");
+    }
+  };
+
+  const downloadBlob = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCertInAttest = async (
+    frameworkKey: string,
+    requirementId: string,
+    file: File,
+  ) => {
+    if (Number.isNaN(tid) || Number.isNaN(sid) || !tid || !sid) {
+      throw new Error("Missing team or scan id");
+    }
+    await postCertInAttestation(tid, "cbom", sid, frameworkKey, requirementId, file);
+    queryClient.invalidateQueries({ queryKey: ["cbom-conversation-data"] });
+  };
+
+  const handleDownloadVex = async () => {
+    try {
+      const cached = (scanMetadata as CbomScanMetadata | null)?.vex_json;
+      const vex = cached ?? (await getCertInVex(tid, "cbom", sid));
+      downloadBlob(
+        new Blob([JSON.stringify(vex, null, 2)], { type: "application/json" }),
+        `cbom-vex-${scan_id}.json`,
+      );
+      toast.success("VEX downloaded");
+      queryClient.invalidateQueries({ queryKey: ["cbom-conversation-data"] });
+    } catch (err) {
+      showErrorToast(err, "Failed to download VEX");
+    }
+  };
+
+  const handleDownloadSignature = async () => {
+    try {
+      let sig = (scanMetadata as CbomScanMetadata | null)?.bom_signature;
+      if (!sig) {
+        const res = await postCertInSign(tid, "cbom", sid);
+        sig = res.bom_signature;
+        queryClient.invalidateQueries({ queryKey: ["cbom-conversation-data"] });
+      }
+      downloadBlob(
+        new Blob([JSON.stringify(sig, null, 2)], { type: "application/json" }),
+        `cbom-signature-${scan_id}.json`,
+      );
+      toast.success("BOM signature downloaded");
+    } catch (err) {
+      showErrorToast(err, "Failed to download BOM signature");
+    }
+  };
+
+  const handleDownloadEvidencePack = async () => {
+    try {
+      const blob = await getCertInEvidencePack(tid, "cbom", sid);
+      downloadBlob(blob, `certin-evidence-pack-cbom-${scan_id}.zip`);
       toast.success("Evidence pack downloaded");
       queryClient.invalidateQueries({ queryKey: ["cbom-conversation-data"] });
     } catch (err) {

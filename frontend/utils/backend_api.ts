@@ -2659,6 +2659,71 @@ const getCertInEvidencePack = async (
   return response.data as Blob;
 };
 
+/** CERT-In Phase 4 — attestation / sign / VEX / evidence-pack (BOM types). */
+export type CertInBomScanType = "ai_bom" | "cbom" | "sbom_sca";
+
+const postCertInAttestation = async (
+  team_id: number,
+  scan_type: CertInBomScanType,
+  scan_id: number,
+  framework: string,
+  requirement_id: string,
+  file: File,
+  note?: string,
+) => {
+  const form = new FormData();
+  form.append("framework", framework);
+  form.append("requirement_id", requirement_id);
+  form.append("file", file);
+  if (note) form.append("note", note);
+  const response = await api.post(
+    `/${team_id}/${scan_type}/scan/${scan_id}/attestations`,
+    form,
+    { headers: { "Content-Type": "multipart/form-data" } },
+  );
+  toast.success("Attestation uploaded");
+  return response.data as {
+    attestations: Record<string, unknown>;
+    compliance: Record<string, unknown>;
+  };
+};
+
+const postCertInSign = async (
+  team_id: number,
+  scan_type: CertInBomScanType,
+  scan_id: number,
+) => {
+  const response = await api.post(
+    `/${team_id}/${scan_type}/scan/${scan_id}/sign`,
+  );
+  return response.data as { bom_signature: Record<string, unknown> };
+};
+
+const getCertInVex = async (
+  team_id: number,
+  scan_type: CertInBomScanType,
+  scan_id: number,
+  refresh = false,
+) => {
+  const response = await api.get(
+    `/${team_id}/${scan_type}/scan/${scan_id}/vex`,
+    { params: refresh ? { refresh: true } : undefined },
+  );
+  return response.data as Record<string, unknown>;
+};
+
+const getCertInEvidencePack = async (
+  team_id: number,
+  scan_type: CertInBomScanType,
+  scan_id: number,
+): Promise<Blob> => {
+  const response = await api.get(
+    `/${team_id}/${scan_type}/scan/${scan_id}/evidence-pack`,
+    { responseType: "blob" },
+  );
+  return response.data as Blob;
+};
+
 /** Team-scoped: POST /{team_id}/cbom/scan/{scan_id}/reinitialize with FormData */
 const reinitializeCBOMScanWithPayload = async (
   team_id: number,

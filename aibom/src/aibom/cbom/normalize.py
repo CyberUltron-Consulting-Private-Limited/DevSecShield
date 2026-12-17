@@ -131,6 +131,40 @@ def _pqc_suggested_fix(props: dict[str, Any]) -> str:
     )
 
 
+def _risk_score_for(comp: AIComponent, result: ScanResult) -> float:
+    """0–10 differentiated risk from stacked flag weight + impact floor."""
+    impact = _impact_for(comp, result)
+    base = {"Critical": 7.5, "High": 5.5, "Medium": 3.5, "Low": 1.2}.get(impact, 1.2)
+    raw = float((result.scores or {}).get("by_component", {}).get(comp.bom_ref, 0.0) or 0.0)
+    # raw weights typically land 0–16; fold into remaining headroom above the floor.
+    score = base + raw * 0.25
+    return round(min(10.0, max(0.0, score)), 1)
+
+
+def _finding_description(comp: AIComponent, result: ScanResult) -> str:
+    """Join flag messages for a component (HoverCard / finding Dialog copy)."""
+    props = comp.properties or {}
+    flags = result.flags_for(comp.bom_ref)
+    return "; ".join(f.message for f in flags if f.message) or (
+        f"Inventoried crypto asset ({props.get('crypto:assetType') or comp.kind})."
+    )
+
+
+def _pqc_suggested_fix(props: dict[str, Any]) -> str:
+    """Remediation string for a quantum-vulnerable algorithm (mirrors adapter)."""
+    target = props.get("crypto:pqcMigrationTarget")
+    if props.get("crypto:quantumVulnerable") == "true" and target:
+        return (
+            "Plan migration to post-quantum cryptography "
+            f"({target}); NIST deprecates quantum-vulnerable public-key "
+            "cryptography after 2030 and disallows it after 2035."
+        )
+    return (
+        "Keep this cryptographic asset in the organization's crypto inventory "
+        "and post-quantum migration plan."
+    )
+
+
 def _finding(comp: AIComponent, result: ScanResult) -> dict[str, Any]:
     """One crypto asset -> a CBOM finding row (carries every chart field)."""
     props = comp.properties or {}
