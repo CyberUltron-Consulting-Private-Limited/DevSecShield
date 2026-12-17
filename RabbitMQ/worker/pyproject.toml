@@ -21,7 +21,7 @@ dependencies = [
     # SOCKS (PySocks): garak's REST generator reaches the network only through the scan's guarded proxy (#53)
     "requests[socks]>=2.32.3",
     "rich>=13.5.3",
-    "semgrep==1.168.0",
+    "semgrep==1.189.0",
     "sqlmodel>=0.0.27",
     "tree-sitter>=0.25.2",
     "clinithread-aibom",
