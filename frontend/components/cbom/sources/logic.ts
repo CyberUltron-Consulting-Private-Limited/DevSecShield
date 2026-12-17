@@ -613,13 +613,24 @@ export function installCommand(
     const { archive } = nodeFiles(img)
     return [
       ...proxyAuthCreate(opts.proxyUser),
-      ...(opts.pull ? [] : [
+      ...(opts.pull ? [] : archive.endsWith(".zip") ? [
+        "# Check and unpack the scan node you downloaded. Nothing runs if the check fails.",
+        "# The zip is one binary plus this installer. It contains no Python source.",
+        "# Root and the host network are required so discovery can send SYN packets.",
+        `${checkFile(archive, img.archiveSha256)} && \\`,
+        `unzip -o ${archive} && \\`,
+        `sudo ZS_API_URL=${shQuote(opts.apiUrl)} ZS_REGISTRATION_TOKEN=${shQuote(opts.token)} \\`,
+        `  ZS_DOCKER_VOLUME=${shQuote(names.volume)} \\`,
+        ...(opts.insecureHttp ? ["  ZS_ALLOW_INSECURE_HTTP=1 \\"] : []),
+        ...(proxy ? [`  HTTPS_PROXY=${shQuote(proxy)} \\`] : []),
+        "  ./install.sh",
+      ] : [
         "# Check, load and run the image file you downloaded (Download scan node image); nothing is loaded or run if",
         "# the check fails. --pull never: the image just loaded, never one from a registry.",
         `${checkFile(archive, img.archiveSha256)} && \\`,
         `docker load -i ${archive} && \\`,
       ]),
-      ...dockerRunLines(opts, !opts.pull),
+      ...(opts.pull || !archive.endsWith(".zip") ? dockerRunLines(opts, !opts.pull) : []),
     ].join("\n")
   }
   if (method === "helm") {

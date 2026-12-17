@@ -195,7 +195,7 @@ export default function DiscoveredInventoryTab({
     onSuccess: (res) => {
       setLastTestAll(res);
       toast.success(
-        `All-asset reachability started: ${res.network_subnets_queued} subnet TLS/SSH/DB probes queued, ${res.server_tests_queued} server test(s), ${res.idp_tests.length} IdP test(s), ${res.draft_sources_created} draft source(s) synced.`
+        `Reachability recheck started: ${res.hosts_checked} host(s), ${res.hosts_reachable} still answering, ${res.hosts_credential_blocked} blocked on a missing login. ${res.network_subnets_queued} subnet handshake(s) and ${res.discovery_jobs_queued} sweep(s) queued.`
       );
       query.refetch();
       queryClient.invalidateQueries({ queryKey: cbomSourcesKeys.all(teamId) });
@@ -368,9 +368,10 @@ export default function DiscoveredInventoryTab({
           data-testid="test-all-result-banner"
         >
           <span>
-            <strong>All-Asset Reachability Queued:</strong> {lastTestAll.network_subnets_queued} active /24 TLS/SSH/Cert/DB-TLS/LDAPS/K8s-TLS probes ·{" "}
-            {lastTestAll.server_tests_queued} server auth test(s) · {lastTestAll.idp_tests.length} IdP test(s) ·{" "}
-            {lastTestAll.draft_sources_created} draft source(s) created ({lastTestAll.draft_sources_updated} updated).
+            <strong>Reachability recheck:</strong> {lastTestAll.hosts_checked} host(s) checked ·{" "}
+            {lastTestAll.hosts_reachable} still answering · {lastTestAll.hosts_credential_blocked} blocked on a missing login ·{" "}
+            {lastTestAll.network_subnets_queued} subnet handshake(s) · {lastTestAll.discovery_jobs_queued} sweep(s) ·{" "}
+            {lastTestAll.server_tests_queued} login test(s) where a credential is saved.
           </span>
           <Button variant="ghost" size="sm" className="h-6 text-xs cursor-pointer" onClick={() => setLastTestAll(null)}>
             Dismiss
@@ -379,7 +380,7 @@ export default function DiscoveredInventoryTab({
       )}
 
       {/* Live Scan Node & Sweep Status Banner */}
-      {(offlineNodes.length > 0 || activeJobs.length > 0 || Object.keys(pendingJobs).length > 0 || (disc && disc.total > 0 && disc.remaining > 0)) && (
+      {(offlineNodes.length > 0 || activeJobs.length > 0 || Object.keys(pendingJobs).length > 0 || (disc && disc.total > 0)) && (
         <div
           className={`rounded-lg border px-4 py-3 text-sm flex flex-wrap items-center justify-between gap-3 ${
             offlineNodes.length > 0
@@ -391,7 +392,7 @@ export default function DiscoveredInventoryTab({
           <div className="flex items-start gap-2.5 min-w-0">
             {offlineNodes.length > 0 ? (
               <WifiOff className="h-4 w-4 mt-0.5 shrink-0 text-amber-500" />
-            ) : (
+            ) : disc && disc.status === "success" && disc.remaining === 0 && activeJobs.length === 0 ? null : (
               <Loader2 className="h-4 w-4 mt-0.5 shrink-0 animate-spin text-blue-500" />
             )}
             <div className="space-y-1">
@@ -403,6 +404,17 @@ export default function DiscoveredInventoryTab({
                   </span>{" "}
                   is currently offline
                   {offlineNodes[0]?.last_heartbeat_at ? ` (last heartbeat: ${offlineNodes[0].last_heartbeat_at})` : ""}.
+                </p>
+              ) : disc && disc.status === "success" && disc.remaining === 0 && activeJobs.length === 0 ? (
+                <p className="font-medium">
+                  Latest sweep is finished
+                  {nodes[0]?.name ? (
+                    <>
+                      {" "}
+                      on <span className="font-mono">{nodes.map((n) => n.name).join(", ")}</span>
+                    </>
+                  ) : null}
+                  . Expired sweeps are not shown.
                 </p>
               ) : (
                 <p className="font-medium">
@@ -425,11 +437,23 @@ export default function DiscoveredInventoryTab({
                 disc &&
                 disc.total > 0 && (
                   <p className="text-xs opacity-90">
-                    Sweep job #{disc.job_id} ({disc.status}):{" "}
-                    <strong>
-                      {disc.done.toLocaleString()} / {disc.total.toLocaleString()}
-                    </strong>{" "}
-                    addresses checked ({disc.pct}%) — <strong>{disc.remaining.toLocaleString()}</strong> remaining.
+                    {disc.status === "success" && disc.remaining === 0 ? (
+                      <>
+                        Latest sweep job #{disc.job_id} finished:{" "}
+                        <strong>
+                          {disc.done.toLocaleString()} / {disc.total.toLocaleString()}
+                        </strong>{" "}
+                        addresses checked (100%).
+                      </>
+                    ) : (
+                      <>
+                        Sweep job #{disc.job_id} ({disc.status}):{" "}
+                        <strong>
+                          {disc.done.toLocaleString()} / {disc.total.toLocaleString()}
+                        </strong>{" "}
+                        addresses checked ({disc.pct}%) — <strong>{disc.remaining.toLocaleString()}</strong> remaining.
+                      </>
+                    )}
                   </p>
                 )
               )}

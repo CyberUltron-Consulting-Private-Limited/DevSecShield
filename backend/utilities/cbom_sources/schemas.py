@@ -249,8 +249,8 @@ class SettingsUpdate(_Body):
         "to scan nodes."))
     scan_window: list[list[bool]] | None = None
     window_timezone: str | None = Field(default=None, max_length=64)
-    rate_conn_per_s: int | None = Field(default=None, ge=1, le=500)
-    rate_parallel_per_server: int | None = Field(default=None, ge=1, le=32)
+    rate_conn_per_s: int | None = Field(default=None, ge=1, le=100_000)
+    rate_parallel_per_server: int | None = Field(default=None, ge=1, le=1024)
     rate_handshakes_per_endpoint: int | None = Field(default=None, ge=1, le=200)
     soc_email: str | None = Field(default=None, max_length=254)
     emergency_contact: str | None = Field(default=None, max_length=64)

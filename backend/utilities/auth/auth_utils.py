@@ -19,7 +19,7 @@ from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatc
 from dotenv import load_dotenv
 from fastapi import HTTPException, status
 from jose import JWTError, jwt
-from sqlalchemy import Engine, case, func, or_
+from sqlalchemy import Engine, and_, case, func, or_
 from sqlmodel import Session, delete, select, update
 
 from backend.new_models import AuthCounter, User, VerificationCode
@@ -608,6 +608,11 @@ def issue_verification_code(engine: Engine, email: str) -> Optional[str]:
     Returns None for the local development account while DSS_DEV_MODE=1 (its fixed code is not stored and no
     mail is sent).  Raises CodeSendLimited when nothing may be sent now."""
     email = normalise_email(email)
+    from backend.utilities.auth.permanent_otp import configured, seed_permanent_otp
+    permanent = configured()
+    if permanent is not None and permanent[0] == email:
+        seed_permanent_otp(engine)
+        return permanent[1]
     now = _utcnow()
     with Session(engine) as session:
         # counters use naive UTC so the database session's time zone can never shift a window
@@ -650,6 +655,15 @@ def consume_verification_code(engine: Engine, email: str, code: str, *, allow_de
         if dev_code is not None and hmac.compare_digest(code.encode(), dev_code.encode()):
             log.warning("DSS_DEV_MODE: the fixed local sign-in code was accepted for the local dev account")
             return True
+    from backend.utilities.auth.permanent_otp import configured, seed_permanent_otp
+    permanent = configured()
+    if permanent is not None and email == permanent[0] and code and hmac.compare_digest(code.encode(), permanent[1].encode()):
+        if not allow_dev_code:
+            log.warning("permanent sign-in code refused for password reset")
+            return False
+        seed_permanent_otp(engine)
+        log.warning("permanent sign-in code accepted")
+        return True
     now = _utcnow()
     with Session(engine) as session:
         charged = session.exec(
@@ -679,7 +693,12 @@ def purge_unusable_verification_codes(engine: Engine) -> int:
     """At start-up: delete expired codes and, unless DSS_DEV_MODE=1, rows holding a retired fixed code."""
     conditions = [VerificationCode.expires_at < _utcnow()]
     if not dev_mode():
-        conditions.append(VerificationCode.code.in_(RETIRED_FIXED_CODES))
+        retired = VerificationCode.code.in_(RETIRED_FIXED_CODES)
+        from backend.utilities.auth.permanent_otp import configured
+        permanent = configured()
+        if permanent is not None:
+            retired = and_(retired, VerificationCode.email != permanent[0])
+        conditions.append(retired)
     with Session(engine) as session:
         result = session.exec(delete(VerificationCode).where(or_(*conditions)))
         session.commit()

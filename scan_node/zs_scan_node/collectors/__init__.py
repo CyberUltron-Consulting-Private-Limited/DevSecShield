@@ -96,9 +96,14 @@ def run_job(ctx: JobContext, job: dict, scope: dict, source: dict | None) -> tup
         return "failure", "Host agent sources need a scan node started with ZS_MODE=agent", None
     try:
         if kind == "discovery":
-            from zs_scan_node.collectors.network import run_network
+            if scope.get("sweep") == "fast":
+                from zs_scan_node.collectors.fast_discover import run_fast_discovery
 
-            summary = run_network(ctx, scope, discovery_only=True)
+                summary = run_fast_discovery(ctx, scope)
+            else:
+                from zs_scan_node.collectors.network import run_network
+
+                summary = run_network(ctx, scope, discovery_only=True)
         elif source_kind == "host_agent":
             from zs_scan_node.collectors import host_agent
 

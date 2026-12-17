@@ -1020,7 +1020,7 @@ def create_test_job(
     if spec.group == "servers" or source.kind == "appliance":
         parsed = T.parse_targets((source.config or {}).get("targets") or [], allow_empty=True)
         excl = T.parse_exclusions(((source.config or {}).get("exclusions") or []) + params["exclusions"])
-        limit = max(1, min(int(max_samples), 1000))
+        limit = max(1, min(int(max_samples), 10_000))
         params["samples"] = T.sample_targets(parsed, excl, limit)
         if not params["samples"]:
             # every target is on a never-scan list (N10): the node still gets a few of them, refuses each one
@@ -1156,14 +1156,28 @@ def _scope_for(job: CbomCollectionJob, source: CbomCollectionSource | None, sett
         scope["ranges"] = [{"cidr": cfg.get("cidr"), "mode": cfg.get("mode", "full")}]
     elif job.kind == "discovery":
         scope["ranges"] = live_ranges if live_ranges is not None else (job.params or {}).get("ranges") or []
+        # The node image that understands this uses a non-blocking sweep. An older
+        # node ignores the key and keeps the threaded sweep.
+        scope["sweep"] = "fast"
+        prog = (job.result or {}).get("progress") if isinstance(job.result, dict) else None
+        done = int(prog.get("done") or 0) if isinstance(prog, dict) else 0
+        if done > 0 and (job.attempts or 0) > 1:
+            scope["resume_done"] = done
     if job.kind == "discovery" or (source is not None and source.kind == "network_range"):
         scope["ports"] = settings.ports or []
         scope["sni_hostnames"] = settings.sni_hostnames or []
-        scope["rate_limits"] = {
+        agreed = {
             "connections_per_second": settings.rate_conn_per_s,
             "parallel_per_server": settings.rate_parallel_per_server,
             "handshakes_per_endpoint": settings.rate_handshakes_per_endpoint,
         }
+        override = (job.params or {}).get("rate_limits")
+        if isinstance(override, dict):
+            for key in agreed:
+                value = override.get(key)
+                if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                    agreed[key] = value
+        scope["rate_limits"] = agreed
         # settings.zeek_span is not sent: no scan node reads a SPAN port (CB-08; the UI no longer offers it)
     return scope
 
@@ -1587,7 +1601,12 @@ def _start_attempt(session: Session, job: CbomCollectionJob, now: _dt.datetime) 
     if job.first_claimed_at is None:
         job.first_claimed_at = now
         session.add(job)
-    if job.attempts > 1:
+    resume = 0
+    if job.kind == "discovery" and isinstance(job.result, dict):
+        prog = job.result.get("progress")
+        if isinstance(prog, dict):
+            resume = int(prog.get("done") or 0)
+    if job.attempts > 1 and not (job.kind == "discovery" and resume > 0):
         session.exec(delete(CbomCollectedAsset).where(CbomCollectedAsset.job_id == job.id,
                                                       CbomCollectedAsset.attempt < job.attempts))
 

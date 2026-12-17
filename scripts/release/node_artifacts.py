@@ -146,7 +146,8 @@ def main(argv: list[str] | None = None) -> int:
         write_sidecar(chart)
         print(f"{chart.name}\t{chart.stat().st_size}\t{sha256_file(chart)}")
         return 0
-    image = out / f"scan-node-{args.version}.tar.gz"
+    zip_image = out / f"scan-node-{args.version}.zip"
+    image = zip_image if zip_image.is_file() else out / f"scan-node-{args.version}.tar.gz"
     if not image.is_file():
         raise SystemExit(f"node_artifacts: {image} is missing (scripts/release/scan_node_image.sh build {args.version})")
     write_sidecar(image)

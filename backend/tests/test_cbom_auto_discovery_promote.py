@@ -384,6 +384,41 @@ def test_discovered_inventory_tracks_unreachable_hosts_and_validated_source(api,
     assert d["discovery_status"]["remaining"] == 45534
 
 
+def test_finished_sweep_hides_older_expired_progress(api, world):
+    """Production shape: job 96 expired at 7060/65535, job 99 success with counts and no progress."""
+    from sqlmodel import Session
+    from backend.new_models import CbomCollectionJob
+
+    nid = _make_node(api, world)
+    now = dt.datetime.utcnow()
+    with Session(world[0]) as s:
+        s.add(CbomCollectionJob(
+            team_id=1, node_id=nid, kind="discovery", status="expired",
+            created_at=now, finished_at=now,
+            result={"progress": {"done": 7060, "total": 65535, "attempt": 1, "at": "2026-12-14T13:27:20Z"}},
+        ))
+        s.add(CbomCollectionJob(
+            team_id=1, node_id=nid, kind="discovery", status="success",
+            created_at=now, finished_at=now,
+            result={"summary": "0 open endpoints", "counts": {"total": 65535, "ok": 65535, "failed": 0, "skipped": 0}},
+        ))
+        s.commit()
+        finished_id = s.exec(
+            select(CbomCollectionJob.id).where(CbomCollectionJob.status == "success")
+        ).one()
+
+    r = api("GET", "/1/cbom/sources/inventory/discovered")
+    assert r.status_code == 200, r.text
+    disc = r.json()["discovery_status"]
+    assert disc["job_id"] == finished_id
+    assert disc["status"] == "success"
+    assert disc["done"] == 65535
+    assert disc["total"] == 65535
+    assert disc["remaining"] == 0
+    assert disc["pct"] == 100.0
+    assert "7060" not in r.text
+
+
 def test_inventory_test_all_creates_drafts_for_all_asset_types_and_queues_probes(api, world):
     from sqlmodel import Session, select
     from backend.new_models import CbomCollectionJob, CbomCollectionSource
@@ -411,6 +446,10 @@ def test_inventory_test_all_creates_drafts_for_all_asset_types_and_queues_probes
     assert res["draft_sources_created"] >= 6  # linux, windows, ad, db, k8s, 2 active /24 network ranges
     assert res["network_subnets_queued"] == 2  # 10.9.18.0/24 and 10.9.57.0/24
     assert res["server_tests_queued"] == 1     # linux node_key test queued
+    assert res["hosts_checked"] == 5
+    assert res["hosts_reachable"] == 5
+    assert res["hosts_credential_blocked"] >= 1
+    assert res["discovery_jobs_queued"] == 1
 
     with Session(world[0]) as s:
         sources = s.exec(select(CbomCollectionSource).where(CbomCollectionSource.team_id == 1)).all()
@@ -429,6 +468,29 @@ def test_inventory_test_all_creates_drafts_for_all_asset_types_and_queues_probes
         collect_jobs = s.exec(select(CbomCollectionJob).where(CbomCollectionJob.team_id == 1, CbomCollectionJob.kind == "collect")).all()
         assert len(collect_jobs) == 2
         assert all(j.weight_c == 0 for j in collect_jobs)
+        assert all((j.params or {}).get("rate_limits", {}).get("connections_per_second") == 100_000 for j in collect_jobs)
+        sweeps = s.exec(select(CbomCollectionJob).where(
+            CbomCollectionJob.team_id == 1, CbomCollectionJob.kind == "discovery",
+            CbomCollectionJob.status == "pending",
+        )).all()
+        assert len(sweeps) == 1
+        assert (sweeps[0].params or {}).get("rate_limits", {}).get("parallel_per_server") == 256
+        for job in collect_jobs:
+            job.status = "success"
+            job.finished_at = utcnow()
+            s.add(job)
+        s.commit()
+
+    again = api("POST", "/1/cbom/sources/inventory/test-all")
+    assert again.status_code == 200, again.text
+    assert again.json()["network_subnets_queued"] == 2
+    assert again.json()["discovery_jobs_queued"] == 1
+    with Session(world[0]) as s:
+        live = s.exec(select(CbomCollectionJob).where(
+            CbomCollectionJob.team_id == 1, CbomCollectionJob.kind == "collect",
+            CbomCollectionJob.status == "pending",
+        )).all()
+        assert len(live) == 2
 
     # Every created draft source must serialize cleanly through the public sources API (Servers, K8s & DBs tabs)
     for grp in ("servers", "databases", "kubernetes", "network"):
