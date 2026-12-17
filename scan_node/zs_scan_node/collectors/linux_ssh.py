@@ -1177,7 +1177,14 @@ def test(ctx: JobContext, config: dict, secrets: dict, scope: dict) -> str:
                                 "privilege": None, "note": str(exc)})
         return str(exc)
     tier = int(config.get("tier") or 1)
-    for target in _targets(ctx, scope, samples=True)[:5]:
+    targets = _targets(ctx, scope, samples=True)
+    if not targets:
+        return f"{sum(1 for s in ctx.samples if s['status'] == 'ready')} of {len(ctx.samples)} samples ready"
+    guarded = "password" in creds
+    want_parallel = max(1, int(config.get("parallel") or 32))
+    workers = 1 if guarded else min(want_parallel, max(1, len(targets)), 64)
+
+    def _one(target: Target) -> dict:
         sample = {"target": target.label, "status": "ready", "reachable": False, "login": False,
                   "privilege": None if tier < 2 else False, "note": ""}
         try:
@@ -1189,7 +1196,15 @@ def test(ctx: JobContext, config: dict, secrets: dict, scope: dict) -> str:
             reachable, note = target_error(exc)
             # after a login the server was reached, whatever broke later (a socket error mid-session included)
             sample.update(status="error", reachable=True if sample["login"] else reachable, note=ctx.scrubber.text(note))
-        ctx.samples.append(sample)
+        return sample
+
+    if workers == 1:
+        for target in targets:
+            ctx.samples.append(_one(target))
+    else:
+        with cf.ThreadPoolExecutor(max_workers=workers) as pool:
+            for sample in pool.map(_one, targets):
+                ctx.samples.append(sample)
     ready = sum(1 for s in ctx.samples if s["status"] == "ready")
     return f"{ready} of {len(ctx.samples)} samples ready"
 

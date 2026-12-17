@@ -673,7 +673,7 @@ def test(ctx: JobContext, config: dict, secrets: dict, scope: dict) -> str:
     reasons: dict[str, str] = {}
     targets, skipped = expand_targets(scope.get("targets") or [], ctx.never_scan, reasons=reasons)
     skipped_never_scan(ctx, skipped, reasons, samples=True)
-    for target in targets[:5]:
+    for target in targets:
         try:
             _test_one(ctx, target, config, password)
         except LeaseLost:

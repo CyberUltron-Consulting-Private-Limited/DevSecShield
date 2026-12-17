@@ -20,6 +20,136 @@ set_llm_cache(SQLiteCache(database_path=_LLM_CACHE_DB))
 console.print(f"LLM response cache enabled at {_LLM_CACHE_DB}", style="dim green")
 
 
+_JSON_RETRY_NOTE = (
+    "Your previous reply was not one JSON object. Reply again with only one JSON object. "
+    "Do not include reasoning, markdown, or any text before or after the object."
+)
+
+
+def _message_text(text) -> str:
+    """Model replies are a string, or a list of blocks. gpt-oss puts the answer after a reasoning block."""
+    if isinstance(text, str):
+        return text
+    if isinstance(text, list):
+        parts = []
+        for block in text:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict):
+                parts.append(str(block.get("text") or block.get("content") or ""))
+            else:
+                parts.append(str(block))
+        return "\n".join(part for part in parts if part)
+    return str(text)
+
+
+def _load_model_json(content: str):
+    """The first JSON object in a model reply.
+
+    gpt-oss often leads with <reasoning> and then the object, and it sometimes omits the closing
+    reasoning tag, a comma between values, or escapes a newline inside a string. A reply with no
+    object at all still raises, so the caller can retry once.
+    """
+    if "<reasoning>" in content and "</reasoning>" in content:
+        content = content.split("</reasoning>", 1)[-1]
+    elif content.lstrip().startswith("<reasoning>"):
+        # Unclosed reasoning still usually continues into the object. Drop the tag and keep the rest.
+        content = content.split("<reasoning>", 1)[-1]
+    fence = content.find("```")
+    if fence != -1:
+        fenced = content[fence + 3 :]
+        if fenced.startswith("json"):
+            fenced = fenced[4:]
+        close = fenced.rfind("```")
+        if close != -1:
+            fenced = fenced[:close]
+        if "{" in fenced:
+            content = fenced
+    start = content.find("{")
+    if start == -1:
+        raise ValueError("JSON object not found in model response")
+    blob = content[start:]
+    try:
+        payload = json.loads(blob)
+        if isinstance(payload, dict):
+            return payload
+    except json.JSONDecodeError:
+        pass
+    repaired = _repair_model_json(blob)
+    try:
+        payload = json.loads(repaired)
+        if isinstance(payload, dict):
+            return payload
+    except json.JSONDecodeError:
+        pass
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(repaired):
+        if char != "{":
+            continue
+        try:
+            payload, _end = decoder.raw_decode(repaired[index:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict):
+            return payload
+    raise ValueError("JSON object not found in model response")
+
+
+def _repair_model_json(text: str) -> str:
+    """String-aware cleanup: raw newlines inside strings, comments, trailing commas, and a missing
+    comma between two JSON values."""
+    import re
+    out: list[str] = []
+    in_string = False
+    escaped = False
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if in_string:
+            if escaped:
+                out.append(char)
+                escaped = False
+            elif char == "\\":
+                out.append(char)
+                escaped = True
+            elif char == '"':
+                out.append(char)
+                in_string = False
+            elif char == "\n":
+                out.append("\\n")
+            elif char == "\r":
+                out.append("\\r")
+            elif ord(char) < 32:
+                out.append(" ")
+            else:
+                out.append(char)
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            out.append(char)
+            index += 1
+            continue
+        if char == "/" and index + 1 < length and text[index + 1] == "/":
+            index += 2
+            while index < length and text[index] != "\n":
+                index += 1
+            continue
+        if char == "/" and index + 1 < length and text[index + 1] == "*":
+            index += 2
+            while index + 1 < length and not (text[index] == "*" and text[index + 1] == "/"):
+                index += 1
+            index = min(length, index + 2)
+            continue
+        out.append(char)
+        index += 1
+    repaired = "".join(out)
+    repaired = re.sub(r",\s*([}\]])", r"\1", repaired)
+    repaired = re.sub(r'([}\]"])\s*(?=[{\["])', r"\1,", repaired)
+    return repaired.replace(": None", ": null").replace(": True", ": true").replace(": False", ": false")
+
+
 class _JsonSchemaOutputParser(BaseOutputParser):
     """Parses LLM text output into a Pydantic model via JSON extraction.
     Includes fuzzy matching for enum values that the LLM may slightly misformat.
@@ -137,15 +267,8 @@ class _JsonSchemaOutputParser(BaseOutputParser):
         return fixed
 
     def parse(self, text: str):
-        content = text
-        # Strip <reasoning>...</reasoning> blocks if present
-        if "<reasoning>" in content and "</reasoning>" in content:
-            content = content.split("</reasoning>", 1)[-1].strip()
-        start = content.find("{")
-        end = content.rfind("}")
-        if start == -1 or end == -1 or end <= start:
-            raise ValueError("JSON object not found in model response")
-        payload = json.loads(content[start : end + 1])
+        content = _message_text(text)
+        payload = _load_model_json(content)
         # First attempt: strict validation
         try:
             return self.output_model.model_validate(payload)
